@@ -1,0 +1,132 @@
+// Shared on-chain helpers for the keeper scripts.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { AnchorProvider, BN, Program, Wallet } from "@anchor-lang/core";
+import { Connection, Keypair, PublicKey } from "@solana/web3.js";
+import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+
+export { BN };
+
+const root = (p: string) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
+
+export function env(name: string, fallback?: string): string {
+  const v = process.env[name] ?? fallback;
+  if (v === undefined) throw new Error(`missing env var ${name}`);
+  return v;
+}
+
+export function loadKeypair(path: string): Keypair {
+  const p = path.replace(/^~/, process.env.HOME ?? "~");
+  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8"))));
+}
+
+/** RPC_URL, KEYPAIR (signer for this script) */
+export function connect(keypairEnv = "KEYPAIR") {
+  const connection = new Connection(env("RPC_URL", "http://127.0.0.1:8899"), "confirmed");
+  const signer = loadKeypair(env(keypairEnv, "~/.config/solana/id.json"));
+  const provider = new AnchorProvider(connection, new Wallet(signer), { commitment: "confirmed" });
+  const tokenomics = new Program(JSON.parse(readFileSync(root("target/idl/buyback_splitter.json"), "utf8")), provider);
+  const locks = new Program(JSON.parse(readFileSync(root("target/idl/token_locks.json"), "utf8")), provider);
+  return { connection, signer, provider, tokenomics, locks };
+}
+
+export const SEEDS = {
+  config: "config",
+  revenue: "revenue",
+  rewards: "rewards",
+  nftReserve: "nft_reserve",
+  buyback: "buyback",
+  lp: "lp",
+  airdrop: "airdrop",
+  nftRegistry: "nft_registry",
+  dev: "dev",
+  dist: "dist",
+} as const;
+
+export const KIND_WEEKLY = 0;
+export const KIND_DAILY = 1;
+
+export const PUMP_PROGRAM_ID = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+export const PUMPSWAP_PROGRAM_ID = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
+
+export function pdas(programId: PublicKey) {
+  const p = (...seeds: (string | Buffer | Uint8Array)[]) =>
+    PublicKey.findProgramAddressSync(
+      seeds.map((s) => (typeof s === "string" ? Buffer.from(s) : Buffer.from(s))),
+      programId,
+    )[0];
+  return {
+    config: p(SEEDS.config),
+    revenue: p(SEEDS.revenue),
+    rewards: p(SEEDS.rewards),
+    nftReserve: p(SEEDS.nftReserve),
+    buyback: p(SEEDS.buyback),
+    lp: p(SEEDS.lp),
+    airdrop: p(SEEDS.airdrop),
+    nftRegistry: p(SEEDS.nftRegistry),
+    dev: p(SEEDS.dev),
+    distribution: (kind: number, epoch: bigint) => {
+      const e = Buffer.alloc(8);
+      e.writeBigUInt64LE(epoch);
+      return p(SEEDS.dist, Buffer.from([kind]), e);
+    },
+  };
+}
+
+export async function tokenProgramOf(connection: Connection, mint: PublicKey): Promise<PublicKey> {
+  const info = await connection.getAccountInfo(mint);
+  if (!info) throw new Error(`mint ${mint.toBase58()} not found`);
+  return info.owner;
+}
+
+export function ata(owner: PublicKey, mint: PublicKey, tokenProgram: PublicKey): PublicKey {
+  return getAssociatedTokenAddressSync(mint, owner, true, tokenProgram);
+}
+
+export function wsolAta(owner: PublicKey): PublicKey {
+  return getAssociatedTokenAddressSync(NATIVE_MINT, owner, true, TOKEN_PROGRAM_ID);
+}
+
+/** Mirrors programs/buyback_splitter/src/pumpswap.rs */
+export function canonicalPool(mint: PublicKey, tokenProgram: PublicKey) {
+  const [poolAuthority] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pool-authority"), mint.toBuffer()],
+    PUMP_PROGRAM_ID,
+  );
+  const idx = Buffer.alloc(2); // index 0, u16 LE
+  const [pool] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pool"), idx, poolAuthority.toBuffer(), mint.toBuffer(), NATIVE_MINT.toBuffer()],
+    PUMPSWAP_PROGRAM_ID,
+  );
+  const [lpMint] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pool_lp_mint"), pool.toBuffer()],
+    PUMPSWAP_PROGRAM_ID,
+  );
+  return {
+    poolAuthority,
+    pool,
+    lpMint,
+    baseVault: ata(pool, mint, tokenProgram),
+    quoteVault: wsolAta(pool),
+    globalConfig: PublicKey.findProgramAddressSync([Buffer.from("global_config")], PUMPSWAP_PROGRAM_ID)[0],
+    eventAuthority: PublicKey.findProgramAddressSync([Buffer.from("__event_authority")], PUMPSWAP_PROGRAM_ID)[0],
+  };
+}
+
+export async function spendableLamports(connection: Connection, acc: PublicKey): Promise<bigint> {
+  const bal = BigInt(await connection.getBalance(acc));
+  const rent = BigInt(await connection.getMinimumBalanceForRentExemption(0));
+  return bal > rent ? bal - rent : 0n;
+}
+
+export async function tokenAmount(connection: Connection, acc: PublicKey): Promise<bigint> {
+  try {
+    const r = await connection.getTokenAccountBalance(acc);
+    return BigInt(r.value.amount);
+  } catch {
+    return 0n;
+  }
+}
+
+export const toBN = (v: bigint | number) => new BN(v.toString());
+export const hexToBytes = (h: string) => Array.from(Buffer.from(h, "hex"));

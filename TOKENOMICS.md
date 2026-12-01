@@ -1,0 +1,123 @@
+# Tokenomics engine — design & runbook
+
+Two on-chain programs plus an off-chain keeper:
+
+| Component | Path | Purpose |
+|---|---|---|
+| `buyback_splitter` | `programs/buyback_splitter` | Revenue split, buybacks, LP add + burn, weekly rewards, daily airdrops, alpha-NFT drip |
+| `token_locks` | `programs/token_locks` | 1-year treasury timelock (handed to governance later), dev vesting paid on the 1st of each month |
+| keeper | `keeper/` | Holder scoring (size × age × activity), merkle roots, cranks, Jupiter buybacks, LP deposits |
+
+## Money flow
+
+```text
+ creator fees / project SOL
+            │
+            ▼
+   revenue_vault (PDA) ── split_revenue (anyone can crank)
+            │
+            ├─ 50% rewards ─┬─ 90% → rewards_vault ─── weekly SOL to holders (merkle)
+            │               └─ 10% → nft_reserve ───── 50 alpha NFTs × 0.2% each
+            │
+            ├─ 40% buyback ─┬─ 2/3 → buyback_vault ── execute_buyback (keeper, Jupiter CPI)
+            │               └─ 1/3 → lp_vault (SOL)                 │
+            │                                                       ▼
+            │                          bought tokens ── route_bought_tokens (anyone)
+            │                          ├─ 50% → lp_vault (tokens) ── deposit_lp_and_burn → PumpSwap, LP burned
+            │                          ├─ 25% → rewards_vault ─────── weekly token rewards (merkle)
+            │                          └─ 25% → airdrop_vault ─────── daily website-connect airdrop (merkle)
+            │
+            ├─  5% → governance treasury = the token_locks 1-year TimeLock (SOL locked with it)
+            └─  5% → dev_vault ── release_dev_sol: each month's SOL pays out 00:00 UTC on the 1st of the next month
+```
+
+Of every 10 SOL in: 4.5 weekly rewards · 0.5 NFT reserve · 2.67 buyback swap · 1.33 LP · 0.5 treasury · 0.5 dev.
+
+Fixed in code (holders can verify they can never change): the 50/40/5/5 split, NFT reserve 10% of rewards SOL, 50 NFTs, LP SOL 1/3, LP tokens 50%, airdrop/rewards 50/50 of the rest.
+Admin-tunable within hard bounds: swap size cap, slippage guard, epoch cadence, challenge period, claim window.
+
+Sinks: the treasury address is set **once** (`set_treasury`, must be a `token_locks` TimeLock) and can never be redirected. The dev wallet is set once by the admin (`set_dev_beneficiary`); after that only the dev can change it (`rotate_dev_beneficiary`). `split_revenue` refuses to run until both are set.
+
+## Decisions I made that you should confirm
+
+1. **Incoming SOL split 50 / 40 / 5 / 5** (rewards / buyback / treasury / dev) — hard-coded per your spec. Rounding dust goes to the buyback side.
+2. **LP ratio** — your draft code sent 12.5% of SOL to LP and 1/7 of tokens. Your written spec says 1/3 SOL to LP, 2/3 swapped, and half of the bought tokens (≈ the value of that 1/3 SOL) paired with it. **I implemented the written spec.** At deposit time, whichever side is short at the live pool price limits the deposit; the extra stays in the LP vault for the next deposit.
+3. **Weekly rewards** pay SOL *and* tokens (the 25% token share from buybacks).
+4. **Scoring defaults** (all in `keeper/src/scoring.ts`): score = time-weighted balance × age bonus (up to 2× at 90 days) × activity bonus (up to +25% game, +25% community, by percentile). Activity multiplies holdings, so point-farming with an empty wallet earns nothing. Per-wallet cap is off by default (`maxShareBps`).
+5. **Daily airdrop** = 3.33%/day of the free airdrop vault, split across wallets that signed in to the game site that day, +10%/streak day (max 7), holders only.
+6. **Treasury SOL goes into the same 1-year TimeLock** as the treasury tokens, so it is locked and later governed together.
+7. **Dev SOL vests monthly**: SOL received during a calendar month (UTC) is released on the 1st of the next month; anyone can crank the release.
+8. **Dev token vesting is non-revocable** and fully funded at creation. The treasury timelock can only be extended, never shortened.
+
+## What changed vs. your draft (bugs fixed)
+
+| Issue in draft | Fix |
+|---|---|
+| Anyone could call `initialize` first and become authority | Only the program's upgrade authority can initialize |
+| Weekly/daily vault token accounts unvalidated — a wrong account would be locked in config | All vaults are ATAs of program PDAs, enforced by constraints |
+| LP burn used the classic Token program; PumpSwap LP mints are Token-2022 | Burn uses the LP mint's own token program |
+| Nothing actually swapped SOL for the token | `execute_buyback`: Jupiter CPI with size cap, min-out, router-tampering checks, and a pool-reserve price guard after graduation |
+| `mark_graduated` was admin-trusted | `register_graduation` is permissionless and verifies the canonical PumpSwap pool by PDA derivation + owner |
+| `wsol_mint` not checked; Token-2022 project mints unsupported | Native mint pinned; both token programs supported |
+| SOL PDAs could fail on first small transfer (below rent) | All SOL PDAs pre-funded to rent-exempt at init |
+
+## How rewards stay trustworthy
+
+Scoring happens off-chain (weighting by game and community activity has to), so the chain enforces limits on it:
+
+- **Fully funded roots** — a root can't be published for more SOL/tokens than the vault holds uncommitted.
+- **Cadence floor** — weekly ≥ 6 days apart, daily ≥ 20 hours (hard minimums 1 day / 1 hour).
+- **Challenge period** — 6 h (weekly) / 1 h (daily) after publish, the admin multisig can revoke a bad root before any claim.
+- **Audit trail** — every root carries a `data_uri` pointing to the full leaf set + scoring inputs. Anyone can recompute it.
+- **Exactly-once, to the right wallet** — the bitmap stops double claims; payouts go only to the wallet inside the leaf, so the keeper can push payments (it pays the fees) and holders can also claim themselves.
+- Unclaimed amounts return to the pool when a distribution expires (90 days weekly / 30 days daily).
+
+## Keeper runbook
+
+```bash
+cd keeper && npm install
+export RPC_URL=<paid mainnet RPC> TOKEN_MINT=<mint>
+```
+
+| When | Command | Signer |
+|---|---|---|
+| Once | `KEEPER=.. PUBLISHER=.. node scripts/setup.ts init` | upgrade authority |
+| Once | `node scripts/setup.ts treasury [--amount <raw tokens>] --authority <multisig>` (creates the 1-year lock and pins it as the 5% SOL treasury) | upgrade authority / admin |
+| Once | `node scripts/setup.ts dev-beneficiary --wallet <dev>` (receives the 5% dev SOL monthly) | admin |
+| Once | `node scripts/setup.ts vesting --amount <raw> --beneficiary <dev> --start 2027-01 --months 12` | same |
+| Once | `node scripts/setup.ts handover --multisig <squads>` then `accept_admin` from Squads | admin |
+| Hourly | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
+| ~10 min | `VESTING_ACCOUNTS=<pda> node scripts/crank.ts` (also releases dev SOL from the 1st) | keeper |
+| As SOL accrues | `node scripts/buyback.ts` (send via Jito / protected RPC) | keeper |
+| After graduation | `node scripts/lp.ts` | keeper |
+| Weekly | `weekly.ts` → upload JSON → `weekly.ts --publish --uri` → `push-claims.ts` | publisher |
+| Daily | `daily.ts --connects …` → upload → `--publish --uri` → `push-claims.ts` | publisher |
+| NFTs minted | `register_nfts` ×2 (25 mints each), then `finalize_nfts` | admin |
+
+Inputs from your platforms:
+- `activity.json` (weekly) — `[{wallet, gamePoints, communityPoints}]`, exported from the game site and community hub.
+- `connects-<day>.json` (daily) — `[{wallet, streakDays}]`; include only wallets that proved ownership with Sign-In-With-Solana.
+
+## Launch checklist — must do before mainnet
+
+1. **Verify PumpSwap assumptions** (I could not test against a live pool):
+   `RPC_URL=<mainnet> node scripts/verify-pumpswap.ts <any already-graduated pump mint>` — every line must say OK.
+   Re-check the `deposit` account order: `anchor idl fetch pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`.
+2. **Fork test** buyback + LP on a mainnet fork (you have `surfpool`) with a real graduated coin.
+3. **Revenue source**: a PDA can't sign Pump's creator-fee claim. Use a Squads multisig as the coin creator and forward claimed fees to `revenue_vault` (crank-able), or set the fee recipient to the revenue PDA if Pump's fee-sharing settings allow an arbitrary address.
+4. **Treasury & dev tokens**: Pump.fun gives the whole supply to the bonding curve, so there's no pre-mint. These allocations must come from your dev buy at launch, then be deposited into the timelock and vesting.
+5. **Key management**: admin = Squads multisig; keeper and publisher are separate hot keys with small SOL balances.
+6. **Make `token_locks` immutable** after verifying the deployed build (`solana program set-upgrade-authority <id> --final`). Put `buyback_splitter`'s upgrade authority on the multisig.
+7. **Exclusion list** for scoring: CEX wallets, team wallets, and any market-maker wallets (`--exclude`). Program vaults, the pool and the bonding curve are excluded automatically.
+8. **Independent audit** of both programs before significant funds flow through them.
+9. **Legal** — paying holders SOL pro-rata to holdings can look like a security in some jurisdictions. Get counsel to review before launch.
+
+## Tests
+
+```bash
+anchor build                                   # both programs
+cargo test -p buyback_splitter -p token_locks  # 13 unit + 10 LiteSVM integration tests
+cd keeper && npm test && npx tsc --noEmit      # 9 keeper tests + typecheck
+```
+
+The merkle leaf encoding is pinned by the same test vector in Rust (`math.rs`) and TypeScript (`keeper/test`), so on-chain and off-chain hashing can't drift apart.

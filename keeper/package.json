@@ -1,0 +1,27 @@
+{
+  "name": "tokenomics-keeper",
+  "private": true,
+  "type": "module",
+  "description": "Off-chain keeper: holder scoring, merkle roots, cranks, buybacks",
+  "scripts": {
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit",
+    "setup": "node scripts/setup.ts",
+    "crank": "node scripts/crank.ts",
+    "weekly": "node scripts/weekly.ts",
+    "daily": "node scripts/daily.ts",
+    "push-claims": "node scripts/push-claims.ts",
+    "buyback": "node scripts/buyback.ts",
+    "lp": "node scripts/lp.ts",
+    "verify-pumpswap": "node scripts/verify-pumpswap.ts"
+  },
+  "dependencies": {
+    "@anchor-lang/core": "^1.2.2",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^5.9.3"
+  }
+}

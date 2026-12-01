@@ -1,0 +1,129 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { base58Decode, base58Encode } from "../src/base58.ts";
+import { buildDistribution, buildTree, leafHash, verifyProof } from "../src/merkle.ts";
+import {
+  DEFAULT_WEEKLY,
+  cappedShares,
+  computeHolderStates,
+  weeklyPayouts,
+  type WeeklyParams,
+} from "../src/scoring.ts";
+import { DEFAULT_DAILY, dailyPayouts } from "../src/daily.ts";
+
+const DAY = 86_400;
+const wallet = (n: number) => base58Encode(new Uint8Array(32).fill(n));
+
+test("leaf hash matches the Rust on-chain vector", () => {
+  const h = leafHash(0, 42n, 3, new Uint8Array(32).fill(7), 1_000_000_000n, 5_000_000n);
+  // Same vector asserted in programs/buyback_splitter/src/math.rs
+  assert.equal(h.toString("hex"), "1688af14d0deee910276de5a05fd93e5ad5793187c21f1da6c4324c2fd19f7ad");
+});
+
+test("base58 roundtrip", () => {
+  const k = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+  assert.equal(base58Encode(base58Decode(k)), k);
+  assert.equal(base58Encode(new Uint8Array(32)), "11111111111111111111111111111111");
+});
+
+test("every proof verifies for odd and even tree sizes", () => {
+  for (const n of [1, 2, 3, 5, 8, 13, 100]) {
+    const leaves = Array.from({ length: n }, (_, i) =>
+      leafHash(1, 9n, i, new Uint8Array(32).fill(i % 256), 0n, BigInt(i + 1)),
+    );
+    const { root, proofs } = buildTree(leaves);
+    leaves.forEach((l, i) => assert.ok(verifyProof(proofs[i], root, l), `n=${n} i=${i}`));
+    if (n > 1) assert.ok(!verifyProof(proofs[0], root, leaves[1]));
+  }
+});
+
+test("distribution file totals", () => {
+  const d = buildDistribution(0, 1n, [
+    { claimant: wallet(1), sol: 10n, tokens: 5n },
+    { claimant: wallet(2), sol: 20n, tokens: 0n },
+  ], {});
+  assert.equal(d.totalSol, "30");
+  assert.equal(d.totalTokens, "5");
+  assert.equal(d.numLeaves, 2);
+});
+
+const base: WeeklyParams = {
+  ...DEFAULT_WEEKLY,
+  epochStart: 100 * DAY,
+  epochEnd: 107 * DAY,
+  minTwab: 1_000n,
+  excluded: [],
+};
+
+test("TWAB counts only the time actually held", () => {
+  const s = computeHolderStates(
+    [
+      { wallet: "a", ts: 50 * DAY, balance: 7_000n }, // held all epoch
+      { wallet: "b", ts: 106 * DAY, balance: 7_000n }, // bought 1 day before end
+    ],
+    base,
+  );
+  assert.equal(s.get("a")!.twab, 7_000n);
+  assert.equal(s.get("b")!.twab, 1_000n);
+});
+
+test("age: buying blends in at age 0, selling cuts age proportionally", () => {
+  const s = computeHolderStates(
+    [
+      { wallet: "diamond", ts: 17 * DAY, balance: 1_000n }, // 90 days old at epoch end
+      { wallet: "topup", ts: 17 * DAY, balance: 1_000n },
+      { wallet: "topup", ts: 107 * DAY - 1, balance: 2_000n }, // doubles bag at the end
+      { wallet: "seller", ts: 17 * DAY, balance: 1_000n },
+      { wallet: "seller", ts: 107 * DAY - 1, balance: 500n }, // sells half at the end
+    ],
+    base,
+  );
+  assert.ok(Math.abs(s.get("diamond")!.ageDays - 90) < 0.01);
+  assert.ok(Math.abs(s.get("topup")!.ageDays - 45) < 0.01);
+  assert.ok(Math.abs(s.get("seller")!.ageDays - 45) < 0.01);
+});
+
+test("weekly payouts: size, age and activity all matter; exclusions & minimums apply", () => {
+  const events = [
+    { wallet: wallet(1), ts: 10 * DAY, balance: 100_000n }, // old holder
+    { wallet: wallet(2), ts: 99 * DAY, balance: 100_000n }, // new holder, same size
+    { wallet: wallet(3), ts: 99 * DAY, balance: 100_000n }, // new holder, very active
+    { wallet: wallet(4), ts: 10 * DAY, balance: 500n }, // below minTwab
+    { wallet: wallet(9), ts: 10 * DAY, balance: 10_000_000n }, // excluded (e.g. the pool)
+  ];
+  const activity = [{ wallet: wallet(3), gamePoints: 500, communityPoints: 40 }];
+  const p = { ...base, excluded: [wallet(9)] };
+  const { scored, payouts } = weeklyPayouts(events, activity, p, 1_000_000_000n, 1_000_000n);
+  const by = new Map(payouts.map((x) => [x.claimant, x]));
+  assert.equal(payouts.length, 3);
+  assert.ok(!by.has(wallet(4)) && !by.has(wallet(9)));
+  assert.ok(by.get(wallet(1))!.sol > by.get(wallet(2))!.sol, "age bonus");
+  assert.ok(by.get(wallet(3))!.sol > by.get(wallet(2))!.sol, "activity bonus");
+  assert.equal(scored.find((s) => s.wallet === wallet(3))!.activityMult, 1.5);
+  const sumSol = payouts.reduce((a, b) => a + b.sol, 0n);
+  assert.ok(sumSol <= 1_000_000_000n && sumSol > 999_999_990n);
+});
+
+test("whale cap redistributes excess", () => {
+  const s = cappedShares([90, 5, 5], 5_000);
+  assert.ok(Math.abs(s[0] - 0.5) < 1e-9 && Math.abs(s[1] - 0.25) < 1e-9);
+  assert.ok(Math.abs(s.reduce((a, b) => a + b, 0) - 1) < 1e-9);
+});
+
+test("daily airdrop: holders only, streak bonus, budget slice", () => {
+  const p = { ...DEFAULT_DAILY, minHolding: 100n, maxPerWallet: 1_000_000n, excluded: [] };
+  const payouts = dailyPayouts(
+    [
+      { wallet: wallet(1), streakDays: 7, holding: 1_000n },
+      { wallet: wallet(2), streakDays: 1, holding: 1_000n },
+      { wallet: wallet(3), streakDays: 30, holding: 0n }, // not a holder
+      { wallet: wallet(1), streakDays: 7, holding: 1_000n }, // duplicate
+    ],
+    3_000_000n,
+    p,
+  );
+  assert.equal(payouts.length, 2);
+  const total = payouts.reduce((a, b) => a + b.tokens, 0n);
+  assert.ok(total <= 99_900n); // 3.33% of 3_000_000
+  assert.ok(payouts[0].tokens > payouts[1].tokens);
+});

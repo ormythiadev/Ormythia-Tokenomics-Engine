@@ -1,0 +1,111 @@
+use anchor_lang::prelude::*;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PDA seeds
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[constant]
+pub const CONFIG_SEED: &[u8] = b"config";
+/// SOL intake. Point creator-fee forwarding / any project revenue here.
+#[constant]
+pub const REVENUE_SEED: &[u8] = b"revenue";
+/// Weekly-rewards SOL vault; also token authority of the weekly-rewards token ATA.
+#[constant]
+pub const REWARDS_SEED: &[u8] = b"rewards";
+/// 10% of rewards SOL, reserved for the 50 commemorative alpha NFTs.
+#[constant]
+pub const NFT_RESERVE_SEED: &[u8] = b"nft_reserve";
+/// Buyback SOL vault (2/3 of buyback SOL); owner of the swap wSOL + bought-token ATAs.
+#[constant]
+pub const BUYBACK_SEED: &[u8] = b"buyback";
+/// LP vault (1/3 of buyback SOL + 50% of bought tokens); PumpSwap depositor and LP burner.
+#[constant]
+pub const LP_SEED: &[u8] = b"lp";
+/// Token authority of the daily-airdrop token ATA.
+#[constant]
+pub const AIRDROP_SEED: &[u8] = b"airdrop";
+/// Developer SOL share; accrues per calendar month, releasable on the 1st of the next month.
+#[constant]
+pub const DEV_SEED: &[u8] = b"dev";
+#[constant]
+pub const NFT_REGISTRY_SEED: &[u8] = b"nft_registry";
+#[constant]
+pub const DISTRIBUTION_SEED: &[u8] = b"dist";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tokenomics ratios — hard-coded on purpose so holders can verify they can
+// never be changed by the admin.
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub const BPS_DENOMINATOR: u64 = 10_000;
+/// Top-level split of incoming SOL: 50% rewards / 40% buyback / 5% treasury / 5% dev.
+pub const REWARDS_BPS: u64 = 5_000;
+pub const BUYBACK_BPS: u64 = 4_000;
+pub const TREASURY_BPS: u64 = 500;
+pub const DEV_BPS: u64 = 500;
+const _: () = assert!(REWARDS_BPS + BUYBACK_BPS + TREASURY_BPS + DEV_BPS == BPS_DENOMINATOR);
+/// Share of rewards SOL diverted to the NFT reserve (10%).
+pub const NFT_RESERVE_BPS: u64 = 1_000;
+/// Number of commemorative alpha NFTs. Each earns 1/50 of the reserve = 0.2% of rewards SOL.
+pub const NFT_COUNT: usize = 50;
+/// Buyback SOL → LP: 1 part in 3. The other 2/3 is swapped for the project token.
+pub const LP_SOL_NUMERATOR: u64 = 1;
+pub const LP_SOL_DENOMINATOR: u64 = 3;
+/// Bought tokens → LP: 50% (tokens bought with 2/3 SOL, half of them ≈ value of the 1/3 LP SOL).
+pub const LP_TOKEN_BPS: u64 = 5_000;
+/// Remaining bought tokens → daily airdrop share (the rest goes to weekly rewards).
+pub const AIRDROP_TOKEN_BPS: u64 = 5_000;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Distribution kinds
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub const KIND_WEEKLY: u8 = 0;
+pub const KIND_DAILY: u8 = 1;
+pub const NUM_KINDS: usize = 2;
+
+/// Account creation via CPI is capped at 10 KiB; the claim bitmap must fit beneath that.
+pub const MAX_LEAVES: u32 = 78_000;
+pub const DATA_URI_LEN: usize = 96;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Safety bounds for admin-settable parameters
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub const MAX_SLIPPAGE_BPS_CAP: u16 = 2_000;
+pub const MIN_SLIPPAGE_BPS: u16 = 10;
+pub const MIN_WEEKLY_INTERVAL: i64 = 24 * 60 * 60;
+pub const MIN_DAILY_INTERVAL: i64 = 60 * 60;
+pub const MAX_CHALLENGE_PERIOD: i64 = 3 * 24 * 60 * 60;
+pub const MIN_CLAIM_WINDOW: i64 = 7 * 24 * 60 * 60;
+pub const MAX_CLAIM_WINDOW: i64 = 365 * 24 * 60 * 60;
+/// Lamports the swap router may spend from the buyback PDA (e.g. temp-account rent).
+pub const MAX_ROUTER_LAMPORT_SPEND: u64 = 10_000_000;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// External programs
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Pump.fun bonding-curve program.
+pub const PUMP_PROGRAM_ID: Pubkey = pubkey!("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+/// PumpSwap AMM program.
+pub const PUMPSWAP_PROGRAM_ID: Pubkey = pubkey!("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
+/// Jupiter v6 aggregator — default buyback router.
+pub const JUPITER_V6_PROGRAM_ID: Pubkey = pubkey!("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
+/// token_locks program — the governance treasury must be one of its TimeLock accounts.
+pub const TOKEN_LOCKS_PROGRAM_ID: Pubkey = pubkey!("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE");
+/// Anchor discriminator of token_locks `TimeLock` = sha256("account:TimeLock")[..8].
+pub const TIMELOCK_DISCRIMINATOR: [u8; 8] = [254, 6, 114, 1, 127, 220, 253, 110];
+pub const WSOL_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
+
+/// PumpSwap `deposit` Anchor discriminator = sha256("global:deposit")[..8].
+pub const PUMPSWAP_DEPOSIT_DISCRIMINATOR: [u8; 8] = [242, 35, 198, 137, 82, 225, 242, 182];
+
+// PumpSwap / Pump.fun PDA seeds used to derive the canonical graduation pool.
+pub const PUMP_POOL_AUTHORITY_SEED: &[u8] = b"pool-authority";
+pub const PUMPSWAP_POOL_SEED: &[u8] = b"pool";
+pub const PUMPSWAP_LP_MINT_SEED: &[u8] = b"pool_lp_mint";
+pub const PUMPSWAP_GLOBAL_CONFIG_SEED: &[u8] = b"global_config";
+pub const EVENT_AUTHORITY_SEED: &[u8] = b"__event_authority";
+/// Graduated Pump.fun coins migrate into pool index 0.
+pub const CANONICAL_POOL_INDEX: u16 = 0;

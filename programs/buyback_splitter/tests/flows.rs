@@ -1,0 +1,859 @@
+//! End-to-end tests against the compiled SBF programs (run `anchor build` first).
+//!
+//! Covers: init access control, revenue split, token routing, merkle weekly
+//! rewards + daily airdrops (funding, challenge period, double-claim, bad proofs,
+//! cadence), NFT drip, treasury timelock, and 1st-of-month dev vesting.
+//!
+//! Not covered here (needs a mainnet fork, e.g. surfpool): `execute_buyback`
+//! through Jupiter and `deposit_lp_and_burn` into a real PumpSwap pool.
+
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::instruction::Instruction;
+use anchor_lang::solana_program::program_pack::Pack;
+use anchor_lang::solana_program::system_instruction;
+use anchor_lang::{AccountDeserialize, Discriminator, InstructionData, ToAccountMetas};
+use anchor_spl::associated_token::{
+    get_associated_token_address_with_program_id as ata, spl_associated_token_account,
+};
+use anchor_spl::token::spl_token;
+use buyback_splitter::constants::*;
+use buyback_splitter::math;
+use buyback_splitter::state::{Config, NftRegistry, Params};
+use litesvm::LiteSVM;
+use solana_keypair::Keypair;
+use solana_signer::Signer;
+use solana_transaction::Transaction;
+
+const SOL: u64 = 1_000_000_000;
+const DAY: i64 = 86_400;
+const T0: i64 = 1_796_083_200; // 2026-12-01 00:00:00 UTC
+
+fn pda(seeds: &[&[u8]]) -> Pubkey {
+    Pubkey::find_program_address(seeds, &buyback_splitter::ID).0
+}
+fn locks_pda(seeds: &[&[u8]]) -> Pubkey {
+    Pubkey::find_program_address(seeds, &token_locks::ID).0
+}
+
+struct Env {
+    svm: LiteSVM,
+    admin: Keypair,
+    keeper: Keypair,
+    publisher: Keypair,
+    dev: Keypair,
+    treasury: Pubkey,
+    mint: Pubkey,
+}
+
+fn default_params() -> Params {
+    Params {
+        max_swap_lamports: 5 * SOL,
+        max_slippage_bps: 300,
+        allow_pre_graduation_buyback: true,
+        min_epoch_interval: [6 * DAY, 20 * 3600],
+        challenge_period: [6 * 3600, 3600],
+        claim_window: [90 * DAY, 30 * DAY],
+    }
+}
+
+impl Env {
+    fn new() -> Self {
+        let mut svm = LiteSVM::new();
+        svm.add_program_from_file(buyback_splitter::ID, "../../target/deploy/buyback_splitter.so")
+            .expect("run `anchor build` first");
+        svm.add_program_from_file(token_locks::ID, "../../target/deploy/token_locks.so")
+            .expect("run `anchor build` first");
+        let admin = Keypair::new();
+        let keeper = Keypair::new();
+        let publisher = Keypair::new();
+        for k in [&admin, &keeper, &publisher] {
+            svm.airdrop(&k.pubkey(), 1_000 * SOL).unwrap();
+        }
+        set_clock(&mut svm, T0);
+        set_upgrade_authority(&mut svm, buyback_splitter::ID, Some(admin.pubkey()));
+
+        let mut env = Env {
+            svm,
+            admin,
+            keeper,
+            publisher,
+            dev: Keypair::new(),
+            treasury: Pubkey::default(),
+            mint: Pubkey::default(),
+        };
+        env.mint = env.create_mint(6, 1_000_000_000_000_000);
+        env
+    }
+
+    fn send(&mut self, ixs: &[Instruction], signers: &[&Keypair]) -> std::result::Result<(), String> {
+        let payer = signers[0].pubkey();
+        let tx = Transaction::new_signed_with_payer(ixs, Some(&payer), signers, self.svm.latest_blockhash());
+        let r = self.svm.send_transaction(tx).map(|_| ()).map_err(|e| format!("{:?}", e.meta.logs));
+        self.svm.expire_blockhash();
+        r
+    }
+
+    fn create_mint(&mut self, decimals: u8, supply_to_admin: u64) -> Pubkey {
+        let mint = Keypair::new();
+        let rent = self.svm.minimum_balance_for_rent_exemption(spl_token::state::Mint::LEN);
+        let admin = self.admin.pubkey();
+        let admin_ata = ata(&admin, &mint.pubkey(), &spl_token::ID);
+        let ixs = [
+            system_instruction::create_account(&admin, &mint.pubkey(), rent, spl_token::state::Mint::LEN as u64, &spl_token::ID),
+            spl_token::instruction::initialize_mint2(&spl_token::ID, &mint.pubkey(), &admin, None, decimals).unwrap(),
+            spl_associated_token_account::instruction::create_associated_token_account_idempotent(&admin, &admin, &mint.pubkey(), &spl_token::ID),
+            spl_token::instruction::mint_to(&spl_token::ID, &mint.pubkey(), &admin_ata, &admin, &[], supply_to_admin).unwrap(),
+        ];
+        let admin_kp = self.admin.insecure_clone();
+        self.send(&ixs, &[&admin_kp, &mint]).unwrap();
+        mint.pubkey()
+    }
+
+    fn create_ata(&mut self, owner: &Pubkey, mint: &Pubkey) -> Pubkey {
+        let admin = self.admin.insecure_clone();
+        let ix = spl_associated_token_account::instruction::create_associated_token_account_idempotent(
+            &admin.pubkey(), owner, mint, &spl_token::ID,
+        );
+        self.send(&[ix], &[&admin]).unwrap();
+        ata(owner, mint, &spl_token::ID)
+    }
+
+    fn give_tokens(&mut self, owner: &Pubkey, amount: u64) -> Pubkey {
+        let mint = self.mint;
+        let to = self.create_ata(owner, &mint);
+        let admin = self.admin.insecure_clone();
+        let from = ata(&admin.pubkey(), &mint, &spl_token::ID);
+        let ix = spl_token::instruction::transfer(&spl_token::ID, &from, &to, &admin.pubkey(), &[], amount).unwrap();
+        self.send(&[ix], &[&admin]).unwrap();
+        to
+    }
+
+    fn token_balance(&self, acc: &Pubkey) -> u64 {
+        let a = self.svm.get_account(acc).unwrap();
+        spl_token::state::Account::unpack(&a.data).unwrap().amount
+    }
+
+    fn lamports(&self, acc: &Pubkey) -> u64 {
+        self.svm.get_balance(acc).unwrap_or(0)
+    }
+
+    fn config(&self) -> Config {
+        let a = self.svm.get_account(&pda(&[CONFIG_SEED])).unwrap();
+        Config::try_deserialize(&mut a.data.as_slice()).unwrap()
+    }
+
+    fn registry(&self) -> NftRegistry {
+        let a = self.svm.get_account(&pda(&[NFT_REGISTRY_SEED])).unwrap();
+        NftRegistry::try_deserialize(&mut a.data.as_slice()).unwrap()
+    }
+
+    fn init_ix(&self, signer: &Pubkey) -> Instruction {
+        Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::Initialize {
+                admin: *signer,
+                config: pda(&[CONFIG_SEED]),
+                nft_registry: pda(&[NFT_REGISTRY_SEED]),
+                revenue_vault: pda(&[REVENUE_SEED]),
+                rewards_vault: pda(&[REWARDS_SEED]),
+                nft_reserve: pda(&[NFT_RESERVE_SEED]),
+                buyback_vault: pda(&[BUYBACK_SEED]),
+                lp_vault: pda(&[LP_SEED]),
+                dev_vault: pda(&[DEV_SEED]),
+                airdrop_vault: pda(&[AIRDROP_SEED]),
+                token_mint: self.mint,
+                token_program: spl_token::ID,
+                program: buyback_splitter::ID,
+                program_data: Pubkey::find_program_address(
+                    &[buyback_splitter::ID.as_ref()],
+                    &anchor_lang::solana_program::bpf_loader_upgradeable::ID,
+                )
+                .0,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: buyback_splitter::instruction::Initialize {
+                params: default_params(),
+                keeper: self.keeper.pubkey(),
+                publisher: self.publisher.pubkey(),
+            }
+            .data(),
+        }
+    }
+
+    /// Initialize + wire the 5% treasury (a real 1-year TimeLock) and 5% dev sinks.
+    fn initialize(&mut self) {
+        self.initialize_bare();
+        let admin = self.admin.insecure_clone();
+        let seed = 99u64;
+        let lock = locks_pda(&[token_locks::TIMELOCK_SEED, admin.pubkey().as_ref(), &seed.to_le_bytes()]);
+        let create = Instruction {
+            program_id: token_locks::ID,
+            accounts: token_locks::accounts::CreateTimeLock {
+                creator: admin.pubkey(),
+                timelock: lock,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: token_locks::instruction::CreateTimelock { seed, unlock_ts: T0 + 365 * DAY, authority: admin.pubkey() }.data(),
+        };
+        self.send(&[create], &[&admin]).unwrap();
+        self.set_treasury(lock).unwrap();
+        let dev = self.dev.pubkey();
+        let ix = Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::SetDevBeneficiary { config: pda(&[CONFIG_SEED]), admin: admin.pubkey() }
+                .to_account_metas(None),
+            data: buyback_splitter::instruction::SetDevBeneficiary { beneficiary: dev }.data(),
+        };
+        self.send(&[ix], &[&admin]).unwrap();
+        self.treasury = lock;
+    }
+
+    fn initialize_bare(&mut self) {
+        let admin = self.admin.insecure_clone();
+        let ix = self.init_ix(&admin.pubkey());
+        self.send(&[ix], &[&admin]).unwrap();
+    }
+
+    fn set_treasury(&mut self, treasury: Pubkey) -> std::result::Result<(), String> {
+        let admin = self.admin.insecure_clone();
+        let ix = Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::SetTreasury { config: pda(&[CONFIG_SEED]), admin: admin.pubkey(), treasury }
+                .to_account_metas(None),
+            data: buyback_splitter::instruction::SetTreasury {}.data(),
+        };
+        self.send(&[ix], &[&admin])
+    }
+
+    fn release_dev(&mut self) -> std::result::Result<(), String> {
+        let k = self.keeper.insecure_clone(); // permissionless
+        let ix = Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::ReleaseDevSol {
+                config: pda(&[CONFIG_SEED]),
+                dev_vault: pda(&[DEV_SEED]),
+                dev_beneficiary: self.config().dev_beneficiary,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: buyback_splitter::instruction::ReleaseDevSol {}.data(),
+        };
+        self.send(&[ix], &[&k])
+    }
+
+    fn fund_revenue(&mut self, amount: u64) {
+        let admin = self.admin.insecure_clone();
+        let ix = system_instruction::transfer(&admin.pubkey(), &pda(&[REVENUE_SEED]), amount);
+        self.send(&[ix], &[&admin]).unwrap();
+    }
+
+    fn split_ix(&self) -> Instruction {
+        Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::SplitRevenue {
+                config: pda(&[CONFIG_SEED]),
+                nft_registry: pda(&[NFT_REGISTRY_SEED]),
+                revenue_vault: pda(&[REVENUE_SEED]),
+                rewards_vault: pda(&[REWARDS_SEED]),
+                nft_reserve: pda(&[NFT_RESERVE_SEED]),
+                buyback_vault: pda(&[BUYBACK_SEED]),
+                lp_vault: pda(&[LP_SEED]),
+                dev_vault: pda(&[DEV_SEED]),
+                treasury: self.config().treasury,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: buyback_splitter::instruction::SplitRevenue {}.data(),
+        }
+    }
+
+    fn split(&mut self) -> std::result::Result<(), String> {
+        let k = self.keeper.insecure_clone();
+        let ix = self.split_ix();
+        self.send(&[ix], &[&k])
+    }
+
+    fn route_ix(&self, payer: &Pubkey) -> Instruction {
+        let m = self.mint;
+        let (bb, lp, rw, ad) = (pda(&[BUYBACK_SEED]), pda(&[LP_SEED]), pda(&[REWARDS_SEED]), pda(&[AIRDROP_SEED]));
+        Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::RouteBoughtTokens {
+                config: pda(&[CONFIG_SEED]),
+                buyback_vault: bb,
+                buyback_token: ata(&bb, &m, &spl_token::ID),
+                lp_vault: lp,
+                lp_token: ata(&lp, &m, &spl_token::ID),
+                rewards_vault: rw,
+                rewards_token: ata(&rw, &m, &spl_token::ID),
+                airdrop_vault: ad,
+                airdrop_token: ata(&ad, &m, &spl_token::ID),
+                token_mint: m,
+                payer: *payer,
+                token_program: spl_token::ID,
+                associated_token_program: anchor_spl::associated_token::ID,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: buyback_splitter::instruction::RouteBoughtTokens {}.data(),
+        }
+    }
+
+    /// Simulates a completed buyback by dropping tokens into the buyback ATA, then routes.
+    fn buy_and_route(&mut self, tokens: u64) {
+        self.give_tokens(&pda(&[BUYBACK_SEED]), tokens);
+        let k = self.keeper.insecure_clone();
+        let ix = self.route_ix(&k.pubkey());
+        self.send(&[ix], &[&k]).unwrap();
+    }
+
+    fn vault_for(kind: u8) -> Pubkey {
+        if kind == KIND_WEEKLY { pda(&[REWARDS_SEED]) } else { pda(&[AIRDROP_SEED]) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish(
+        &mut self,
+        kind: u8,
+        epoch: u64,
+        num_leaves: u32,
+        root: [u8; 32],
+        total_sol: u64,
+        total_tokens: u64,
+    ) -> std::result::Result<(), String> {
+        let vault = Self::vault_for(kind);
+        let p = self.publisher.insecure_clone();
+        let ix = Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::PublishDistribution {
+                config: pda(&[CONFIG_SEED]),
+                publisher: p.pubkey(),
+                distribution: pda(&[DISTRIBUTION_SEED, &[kind], &epoch.to_le_bytes()]),
+                vault,
+                vault_token: ata(&vault, &self.mint, &spl_token::ID),
+                token_mint: self.mint,
+                token_program: spl_token::ID,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: buyback_splitter::instruction::PublishDistribution {
+                kind,
+                epoch,
+                num_leaves,
+                merkle_root: root,
+                total_sol,
+                total_tokens,
+                data_uri: "ipfs://bafy-test".into(),
+            }
+            .data(),
+        };
+        self.send(&[ix], &[&p])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn claim(
+        &mut self,
+        kind: u8,
+        epoch: u64,
+        index: u32,
+        claimant: &Pubkey,
+        sol: u64,
+        tokens: u64,
+        proof: Vec<[u8; 32]>,
+    ) -> std::result::Result<(), String> {
+        let vault = Self::vault_for(kind);
+        let k = self.keeper.insecure_clone(); // push-claim paid by keeper
+        let ix = Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::Claim {
+                config: pda(&[CONFIG_SEED]),
+                distribution: pda(&[DISTRIBUTION_SEED, &[kind], &epoch.to_le_bytes()]),
+                vault,
+                vault_token: ata(&vault, &self.mint, &spl_token::ID),
+                claimant: *claimant,
+                claimant_token: ata(claimant, &self.mint, &spl_token::ID),
+                payer: k.pubkey(),
+                token_mint: self.mint,
+                token_program: spl_token::ID,
+                associated_token_program: anchor_spl::associated_token::ID,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: buyback_splitter::instruction::Claim {
+                kind,
+                epoch,
+                index,
+                sol_amount: sol,
+                token_amount: tokens,
+                proof,
+            }
+            .data(),
+        };
+        self.send(&[ix], &[&k])
+    }
+}
+
+fn set_clock(svm: &mut LiteSVM, ts: i64) {
+    let mut c: Clock = svm.get_sysvar();
+    c.unix_timestamp = ts;
+    svm.set_sysvar(&c);
+}
+
+/// LiteSVM deploys with no upgrade authority; patch ProgramData so `initialize`
+/// sees a real one (bincode: u32 tag=3, u64 slot, Option<Pubkey>).
+fn set_upgrade_authority(svm: &mut LiteSVM, program: Pubkey, auth: Option<Pubkey>) {
+    let pd = Pubkey::find_program_address(&[program.as_ref()], &anchor_lang::solana_program::bpf_loader_upgradeable::ID).0;
+    let mut acc = svm.get_account(&pd).unwrap();
+    match auth {
+        Some(a) => {
+            acc.data[12] = 1;
+            acc.data[13..45].copy_from_slice(a.as_ref());
+        }
+        None => acc.data[12] = 0,
+    }
+    svm.set_account(pd, acc).unwrap();
+}
+
+/// Minimal merkle builder mirroring keeper/src/merkle.ts (sorted pairs, odd node promoted).
+fn build_tree(leaves: &[[u8; 32]]) -> ([u8; 32], Vec<Vec<[u8; 32]>>) {
+    let mut layers = vec![leaves.to_vec()];
+    while layers.last().unwrap().len() > 1 {
+        let prev = layers.last().unwrap();
+        let next: Vec<[u8; 32]> = prev
+            .chunks(2)
+            .map(|c| if c.len() == 2 { math::node_hash(&c[0], &c[1]) } else { c[0] })
+            .collect();
+        layers.push(next);
+    }
+    let root = layers.last().unwrap()[0];
+    let proofs = (0..leaves.len())
+        .map(|mut i| {
+            let mut p = vec![];
+            for layer in &layers[..layers.len() - 1] {
+                let sib = i ^ 1;
+                if sib < layer.len() {
+                    p.push(layer[sib]);
+                }
+                i /= 2;
+            }
+            p
+        })
+        .collect();
+    (root, proofs)
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+
+#[test]
+fn initialize_only_by_upgrade_authority() {
+    let mut env = Env::new();
+    let rando = Keypair::new();
+    env.svm.airdrop(&rando.pubkey(), 10 * SOL).unwrap();
+    let ix = env.init_ix(&rando.pubkey());
+    assert!(env.send(&[ix], &[&rando]).is_err(), "front-run init must fail");
+    env.initialize();
+    let c = env.config();
+    assert_eq!(c.admin, env.admin.pubkey());
+    assert_eq!(c.token_mint, env.mint);
+    assert_eq!(c.router_program, JUPITER_V6_PROGRAM_ID);
+    // re-init impossible
+    let admin = env.admin.insecure_clone();
+    let ix = env.init_ix(&admin.pubkey());
+    assert!(env.send(&[ix], &[&admin]).is_err());
+}
+
+#[test]
+fn revenue_split_50_40_5_5() {
+    let mut env = Env::new();
+    env.initialize();
+    let treasury = env.treasury;
+    let targets = [
+        pda(&[REWARDS_SEED]),
+        pda(&[NFT_RESERVE_SEED]),
+        pda(&[BUYBACK_SEED]),
+        pda(&[LP_SEED]),
+        treasury,
+        pda(&[DEV_SEED]),
+    ];
+    let before: Vec<u64> = targets.iter().map(|k| env.lamports(k)).collect();
+    env.fund_revenue(10 * SOL);
+    env.split().unwrap();
+    let d: Vec<u64> = targets.iter().zip(&before).map(|(k, b)| env.lamports(k) - b).collect();
+    // rewards 50% (4.5 + 0.5 NFT) | buyback 40% (2/3 swap, 1/3 LP) | treasury 5% | dev 5%
+    assert_eq!(d, vec![4_500_000_000, 500_000_000, 2_666_666_667, 1_333_333_333, 500_000_000, 500_000_000]);
+    assert_eq!(d.iter().sum::<u64>(), 10 * SOL);
+    assert_eq!(env.registry().total_deposited, 500_000_000);
+    let c = env.config();
+    assert_eq!((c.total_to_treasury, c.total_to_dev, c.dev_pending), (500_000_000, 500_000_000, 500_000_000));
+    // Revenue vault drained to its rent floor; nothing left to split.
+    assert!(env.split().is_err());
+}
+
+#[test]
+fn split_requires_sinks_and_treasury_is_one_time_timelock() {
+    let mut env = Env::new();
+    env.initialize_bare();
+    env.fund_revenue(SOL);
+    let admin = env.admin.insecure_clone();
+    // Can't split before treasury + dev are set (split_ix reads treasury=default)
+    assert!(env.split().is_err());
+    // Treasury must be a token_locks TimeLock — a plain wallet is rejected
+    assert!(env.set_treasury(admin.pubkey()).is_err());
+    // A token_locks Vesting (wrong account type) is rejected too — covered by discriminator check
+    assert_eq!(token_locks::TimeLock::DISCRIMINATOR, TIMELOCK_DISCRIMINATOR);
+    let mut env = Env::new();
+    env.initialize();
+    // Second set is refused (can't redirect the treasury later)
+    let other = env.treasury;
+    assert!(env.set_treasury(other).is_err());
+    env.fund_revenue(SOL);
+    env.split().unwrap();
+}
+
+#[test]
+fn dev_sol_releases_on_the_first_of_next_month() {
+    let mut env = Env::new();
+    env.initialize(); // clock = 2026-12-01
+    env.fund_revenue(20 * SOL);
+    env.split().unwrap(); // 1 SOL to dev, December bucket
+    assert!(env.release_dev().is_err(), "December SOL is locked until Jan 1");
+
+    let jan_1_2027 = 1_798_761_600;
+    set_clock(&mut env.svm, jan_1_2027 - 1);
+    assert!(env.release_dev().is_err(), "Dec 31 23:59:59 → still locked");
+    set_clock(&mut env.svm, jan_1_2027);
+    env.release_dev().unwrap();
+    assert_eq!(env.lamports(&env.dev.pubkey()), SOL);
+
+    // January revenue waits for Feb 1
+    env.fund_revenue(20 * SOL);
+    env.split().unwrap();
+    assert!(env.release_dev().is_err());
+
+    // Dev rotates wallet; only the dev can do it
+    let new_dev = Keypair::new().pubkey();
+    let dev = env.dev.insecure_clone();
+    env.svm.airdrop(&dev.pubkey(), SOL).unwrap();
+    let rotate = |signer: Pubkey| Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::RotateDevBeneficiary { config: pda(&[CONFIG_SEED]), dev_beneficiary: signer }
+            .to_account_metas(None),
+        data: buyback_splitter::instruction::RotateDevBeneficiary { new_beneficiary: new_dev }.data(),
+    };
+    let admin = env.admin.insecure_clone();
+    assert!(env.send(&[rotate(admin.pubkey())], &[&admin]).is_err());
+    env.send(&[rotate(dev.pubkey())], &[&dev]).unwrap();
+
+    set_clock(&mut env.svm, 1_801_440_000); // 2027-02-01 00:00 UTC
+    env.release_dev().unwrap();
+    assert_eq!(env.lamports(&new_dev), SOL);
+    assert_eq!(env.config().total_dev_released, 2 * SOL);
+}
+
+#[test]
+fn bought_tokens_route_50_25_25() {
+    let mut env = Env::new();
+    env.initialize();
+    env.buy_and_route(1_000_000);
+    let m = env.mint;
+    assert_eq!(env.token_balance(&ata(&pda(&[LP_SEED]), &m, &spl_token::ID)), 500_000);
+    assert_eq!(env.token_balance(&ata(&pda(&[REWARDS_SEED]), &m, &spl_token::ID)), 250_000);
+    assert_eq!(env.token_balance(&ata(&pda(&[AIRDROP_SEED]), &m, &spl_token::ID)), 250_000);
+    assert_eq!(env.token_balance(&ata(&pda(&[BUYBACK_SEED]), &m, &spl_token::ID)), 0);
+}
+
+#[test]
+fn weekly_rewards_merkle_lifecycle() {
+    let mut env = Env::new();
+    env.initialize();
+    env.fund_revenue(10 * SOL); // → 4.5 SOL to rewards vault
+    env.split().unwrap();
+    env.buy_and_route(4_000_000); // → 1_000_000 tokens to rewards vault
+
+    let holders: Vec<Pubkey> = (0..5).map(|_| Keypair::new().pubkey()).collect();
+    let pay: Vec<(u64, u64)> = vec![
+        (1 * SOL, 200_000),
+        (SOL / 2, 100_000),
+        (SOL / 4, 50_000),
+        (SOL / 10, 20_000),
+        (SOL / 20, 10_000),
+    ];
+    let leaves: Vec<[u8; 32]> = holders
+        .iter()
+        .zip(&pay)
+        .enumerate()
+        .map(|(i, (h, (s, t)))| math::leaf_hash(KIND_WEEKLY, 1, i as u32, h, *s, *t))
+        .collect();
+    let (root, proofs) = build_tree(&leaves);
+    let total_sol: u64 = pay.iter().map(|p| p.0).sum();
+    let total_tok: u64 = pay.iter().map(|p| p.1).sum();
+
+    // Over-commit is rejected
+    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 100 * SOL, total_tok).is_err());
+    // Wrong epoch is rejected
+    assert!(env.publish(KIND_WEEKLY, 2, 5, root, total_sol, total_tok).is_err());
+    env.publish(KIND_WEEKLY, 1, 5, root, total_sol, total_tok).unwrap();
+    assert_eq!(env.config().rewards_sol_committed, total_sol);
+
+    // Challenge period: claims not open yet
+    assert!(env.claim(KIND_WEEKLY, 1, 0, &holders[0], pay[0].0, pay[0].1, proofs[0].clone()).is_err());
+    set_clock(&mut env.svm, T0 + 6 * 3600);
+
+    for i in 0..5 {
+        env.claim(KIND_WEEKLY, 1, i as u32, &holders[i], pay[i].0, pay[i].1, proofs[i].clone())
+            .unwrap();
+        assert_eq!(env.lamports(&holders[i]), pay[i].0);
+        assert_eq!(env.token_balance(&ata(&holders[i], &env.mint, &spl_token::ID)), pay[i].1);
+    }
+    // Double claim / inflated amount / wrong claimant all fail
+    assert!(env.claim(KIND_WEEKLY, 1, 0, &holders[0], pay[0].0, pay[0].1, proofs[0].clone()).is_err());
+    assert!(env.claim(KIND_WEEKLY, 1, 1, &holders[1], pay[1].0 * 2, pay[1].1, proofs[1].clone()).is_err());
+    let thief = Keypair::new().pubkey();
+    assert!(env.claim(KIND_WEEKLY, 1, 2, &thief, pay[2].0, pay[2].1, proofs[2].clone()).is_err());
+
+    let c = env.config();
+    assert_eq!(c.rewards_sol_committed, 0);
+    assert_eq!(c.rewards_token_committed, 0);
+    assert_eq!(c.total_sol_claimed, total_sol);
+
+    // Cadence: next weekly epoch not allowed before 6 days
+    let leaf = math::leaf_hash(KIND_WEEKLY, 2, 0, &holders[0], 1, 1);
+    assert!(env.publish(KIND_WEEKLY, 2, 1, leaf, 1, 1).is_err());
+    set_clock(&mut env.svm, T0 + 7 * DAY);
+    env.publish(KIND_WEEKLY, 2, 1, leaf, 1, 1).unwrap();
+}
+
+#[test]
+fn daily_airdrop_tokens_only_and_revocable() {
+    let mut env = Env::new();
+    env.initialize();
+    env.buy_and_route(4_000_000); // → 1_000_000 tokens to airdrop vault
+    let players: Vec<Pubkey> = (0..3).map(|_| Keypair::new().pubkey()).collect();
+    let leaves: Vec<[u8; 32]> = players
+        .iter()
+        .enumerate()
+        .map(|(i, p)| math::leaf_hash(KIND_DAILY, 1, i as u32, p, 0, 10_000))
+        .collect();
+    let (root, proofs) = build_tree(&leaves);
+
+    // Daily cannot carry SOL
+    assert!(env.publish(KIND_DAILY, 1, 3, root, 1, 30_000).is_err());
+    env.publish(KIND_DAILY, 1, 3, root, 0, 30_000).unwrap();
+
+    // Admin revokes a bad root during the challenge period
+    let admin = env.admin.insecure_clone();
+    let dist = pda(&[DISTRIBUTION_SEED, &[KIND_DAILY], &1u64.to_le_bytes()]);
+    let revoke = Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::RevokeDistribution {
+            config: pda(&[CONFIG_SEED]),
+            admin: admin.pubkey(),
+            distribution: dist,
+            rent_payer: env.publisher.pubkey(),
+        }
+        .to_account_metas(None),
+        data: buyback_splitter::instruction::RevokeDistribution {}.data(),
+    };
+    env.send(&[revoke], &[&admin]).unwrap();
+    assert!(env.svm.get_account(&dist).map(|a| a.lamports == 0).unwrap_or(true));
+    assert_eq!(env.config().airdrop_token_committed, 0);
+
+    // Corrected root as epoch 2, claims work after the 1h challenge period
+    let leaves: Vec<[u8; 32]> = players
+        .iter()
+        .enumerate()
+        .map(|(i, p)| math::leaf_hash(KIND_DAILY, 2, i as u32, p, 0, 10_000))
+        .collect();
+    let (root, proofs2) = build_tree(&leaves);
+    drop(proofs);
+    env.publish(KIND_DAILY, 2, 3, root, 0, 30_000).unwrap();
+    set_clock(&mut env.svm, T0 + 3600);
+    for i in 0..3 {
+        env.claim(KIND_DAILY, 2, i as u32, &players[i], 0, 10_000, proofs2[i].clone()).unwrap();
+        assert_eq!(env.token_balance(&ata(&players[i], &env.mint, &spl_token::ID)), 10_000);
+    }
+}
+
+#[test]
+fn nft_drip_pays_point_two_percent_per_nft() {
+    let mut env = Env::new();
+    env.initialize();
+    env.fund_revenue(20 * SOL); // rewards side 10 SOL → NFT reserve 1 SOL → 0.02 SOL / NFT
+    env.split().unwrap();
+
+    // Real NFT in slot 7, placeholder mints elsewhere
+    let holder = Keypair::new();
+    env.svm.airdrop(&holder.pubkey(), SOL).unwrap();
+    let nft = env.create_mint(0, 0);
+    let holder_ata = env.create_ata(&holder.pubkey(), &nft);
+    let admin = env.admin.insecure_clone();
+    let mint_ix = spl_token::instruction::mint_to(&spl_token::ID, &nft, &holder_ata, &admin.pubkey(), &[], 1).unwrap();
+    env.send(&[mint_ix], &[&admin]).unwrap();
+
+    let mut mints: Vec<Pubkey> = (0..NFT_COUNT).map(|_| Keypair::new().pubkey()).collect();
+    mints[7] = nft;
+    let manage = |data: Vec<u8>| Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::ManageNfts {
+            config: pda(&[CONFIG_SEED]),
+            admin: admin.pubkey(),
+            nft_registry: pda(&[NFT_REGISTRY_SEED]),
+        }
+        .to_account_metas(None),
+        data,
+    };
+    env.send(&[manage(buyback_splitter::instruction::RegisterNfts { start: 0, mints: mints[..25].to_vec() }.data())], &[&admin]).unwrap();
+    env.send(&[manage(buyback_splitter::instruction::RegisterNfts { start: 25, mints: mints[25..].to_vec() }.data())], &[&admin]).unwrap();
+
+    let claim_ix = Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::ClaimNftDrip {
+            config: pda(&[CONFIG_SEED]),
+            nft_registry: pda(&[NFT_REGISTRY_SEED]),
+            nft_reserve: pda(&[NFT_RESERVE_SEED]),
+            holder: holder.pubkey(),
+            nft_mint: nft,
+            nft_token: holder_ata,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: buyback_splitter::instruction::ClaimNftDrip { index: 7 }.data(),
+    };
+    // Not claimable before finalize
+    assert!(env.send(&[claim_ix.clone()], &[&holder]).is_err());
+    env.send(&[manage(buyback_splitter::instruction::FinalizeNfts {}.data())], &[&admin]).unwrap();
+    // Registry is now immutable
+    assert!(env
+        .send(&[manage(buyback_splitter::instruction::RegisterNfts { start: 0, mints: vec![nft] }.data())], &[&admin])
+        .is_err());
+
+    let b0 = env.lamports(&holder.pubkey());
+    env.send(&[claim_ix.clone()], &[&holder]).unwrap();
+    let got = env.lamports(&holder.pubkey()) + 5_000 - b0; // + tx fee
+    assert_eq!(got, 20_000_000); // 0.02 SOL = 0.2% of 10 SOL rewards
+    assert!(env.send(&[claim_ix.clone()], &[&holder]).is_err(), "nothing new to claim");
+
+    // More revenue later → more drip for the same NFT
+    env.fund_revenue(20 * SOL);
+    env.split().unwrap();
+    let b1 = env.lamports(&holder.pubkey());
+    env.send(&[claim_ix], &[&holder]).unwrap();
+    assert_eq!(env.lamports(&holder.pubkey()) + 5_000 - b1, 20_000_000);
+}
+
+// ─────────────────────────────── token_locks ───────────────────────────────
+
+#[test]
+fn treasury_timelock_one_year() {
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let seed = 1u64;
+    let lock = locks_pda(&[token_locks::TIMELOCK_SEED, admin.pubkey().as_ref(), &seed.to_le_bytes()]);
+    let unlock = T0 + 365 * DAY;
+    let ix = Instruction {
+        program_id: token_locks::ID,
+        accounts: token_locks::accounts::CreateTimeLock {
+            creator: admin.pubkey(),
+            timelock: lock,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: token_locks::instruction::CreateTimelock { seed, unlock_ts: unlock, authority: admin.pubkey() }.data(),
+    };
+    env.send(&[ix], &[&admin]).unwrap();
+    let vault = env.give_tokens(&lock, 50_000_000);
+    let dest = ata(&admin.pubkey(), &env.mint, &spl_token::ID);
+
+    let withdraw = Instruction {
+        program_id: token_locks::ID,
+        accounts: token_locks::accounts::WithdrawTimeLockTokens {
+            timelock: lock,
+            authority: admin.pubkey(),
+            mint: env.mint,
+            vault,
+            destination: dest,
+            token_program: spl_token::ID,
+        }
+        .to_account_metas(None),
+        data: token_locks::instruction::WithdrawTimelockTokens { amount: 1 }.data(),
+    };
+    assert!(env.send(&[withdraw.clone()], &[&admin]).is_err(), "locked for a year");
+    set_clock(&mut env.svm, unlock - 1);
+    assert!(env.send(&[withdraw.clone()], &[&admin]).is_err());
+    set_clock(&mut env.svm, unlock);
+    env.send(&[withdraw], &[&admin]).unwrap();
+    assert_eq!(env.token_balance(&vault), 50_000_000 - 1);
+}
+
+#[test]
+fn dev_vesting_releases_on_the_first_of_each_month() {
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let dev = Keypair::new().pubkey();
+    let seed = 7u64;
+    let vesting = locks_pda(&[token_locks::VESTING_SEED, admin.pubkey().as_ref(), &seed.to_le_bytes()]);
+    let vault = ata(&vesting, &env.mint, &spl_token::ID);
+    let total = 12_000_000u64;
+
+    let create = Instruction {
+        program_id: token_locks::ID,
+        accounts: token_locks::accounts::CreateVesting {
+            creator: admin.pubkey(),
+            vesting,
+            mint: env.mint,
+            vault,
+            funder_token: ata(&admin.pubkey(), &env.mint, &spl_token::ID),
+            token_program: spl_token::ID,
+            associated_token_program: anchor_spl::associated_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: token_locks::instruction::CreateVesting {
+            seed,
+            beneficiary: dev,
+            total_amount: total,
+            start_year: 2027,
+            start_month: 1,
+            num_months: 12,
+        }
+        .data(),
+    };
+    env.send(&[create], &[&admin]).unwrap();
+    assert_eq!(env.token_balance(&vault), total);
+
+    let release = Instruction {
+        program_id: token_locks::ID,
+        accounts: token_locks::accounts::Release {
+            vesting,
+            mint: env.mint,
+            vault,
+            beneficiary: dev,
+            beneficiary_token: ata(&dev, &env.mint, &spl_token::ID),
+            payer: admin.pubkey(),
+            token_program: spl_token::ID,
+            associated_token_program: anchor_spl::associated_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: token_locks::instruction::Release {}.data(),
+    };
+    let dev_ata = ata(&dev, &env.mint, &spl_token::ID);
+    let jan_1_2027 = 1_798_761_600; // 2027-01-01 00:00:00 UTC
+    set_clock(&mut env.svm, jan_1_2027 - 1);
+    assert!(env.send(&[release.clone()], &[&admin]).is_err(), "Dec 31 23:59:59 → nothing");
+    set_clock(&mut env.svm, jan_1_2027);
+    env.send(&[release.clone()], &[&admin]).unwrap();
+    assert_eq!(env.token_balance(&dev_ata), 1_000_000);
+    assert!(env.send(&[release.clone()], &[&admin]).is_err(), "no double release in same month");
+    // Skip ahead to 2027-04-15 → Feb, Mar, Apr tranches all release at once
+    set_clock(&mut env.svm, 1_806_537_600 + 14 * DAY); // 2027-04-01 + 14d
+    env.send(&[release.clone()], &[&admin]).unwrap();
+    assert_eq!(env.token_balance(&dev_ata), 4_000_000);
+    // Far future → everything
+    set_clock(&mut env.svm, jan_1_2027 + 800 * DAY);
+    env.send(&[release], &[&admin]).unwrap();
+    assert_eq!(env.token_balance(&dev_ata), total);
+    assert_eq!(env.token_balance(&vault), 0);
+}

@@ -1,0 +1,105 @@
+// Buyback: swap buyback-vault SOL for the project token through Jupiter, executed
+// by the program via CPI (the buyback PDA signs). On-chain checks bound any loss:
+// per-call size cap, min-out, and post-graduation a pool-reserve price guard.
+//
+//   RPC_URL=... KEYPAIR=keeper.json TOKEN_MINT=... node scripts/buyback.ts [--lamports N] [--slippage-bps 100]
+//
+// ⚠ Send through a private / MEV-protected path (Jito bundle or a protected RPC)
+//   so the swap can't be sandwiched. JUP_API endpoints change — check Jupiter docs.
+import { parseArgs } from "node:util";
+import {
+  AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction,
+} from "@solana/web3.js";
+import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { ata, canonicalPool, connect, env, pdas, spendableLamports, tokenProgramOf, toBN, wsolAta } from "../src/chain.ts";
+
+const JUP = env("JUP_API", "https://lite-api.jup.ag/swap/v1");
+const { values } = parseArgs({
+  options: { lamports: { type: "string" }, "slippage-bps": { type: "string", default: "100" } },
+});
+
+const { connection, signer, tokenomics } = connect();
+const mint = new PublicKey(env("TOKEN_MINT"));
+const tokenProgram = await tokenProgramOf(connection, mint);
+const P = pdas(tokenomics.programId);
+const config: any = await (tokenomics.account as any).config.fetch(P.config);
+
+const available = (await spendableLamports(connection, P.buyback)) + BigInt((await connection.getTokenAccountBalance(wsolAta(P.buyback)).catch(() => ({ value: { amount: "0" } }))).value.amount);
+const cap = BigInt(config.params.maxSwapLamports.toString());
+let amount = values.lamports ? BigInt(values.lamports) : available;
+if (amount > cap) amount = cap;
+if (amount > available) amount = available;
+if (amount < 10_000_000n) {
+  console.log(`only ${amount} lamports available — skipping`);
+  process.exit(0);
+}
+
+// 1. Quote
+const quote = await (
+  await fetch(`${JUP}/quote?inputMint=${NATIVE_MINT}&outputMint=${mint}&amount=${amount}&slippageBps=${values["slippage-bps"]}`)
+).json();
+if (!quote.outAmount) throw new Error(`quote failed: ${JSON.stringify(quote)}`);
+
+// 2. Swap instruction for the PDA as the user. Our vault ATAs already exist, so we
+//    skip Jupiter's setup/cleanup instructions (they would need the PDA to pay).
+const ixs = await (
+  await fetch(`${JUP}/swap-instructions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      quoteResponse: quote,
+      userPublicKey: P.buyback.toBase58(),
+      wrapAndUnwrapSol: false,
+      destinationTokenAccount: ata(P.buyback, mint, tokenProgram).toBase58(),
+    }),
+  })
+).json();
+if (!ixs.swapInstruction) throw new Error(`swap-instructions failed: ${JSON.stringify(ixs)}`);
+
+const remaining = ixs.swapInstruction.accounts.map((a: any) => ({
+  pubkey: new PublicKey(a.pubkey),
+  isSigner: false, // the PDA "signs" inside the CPI via invoke_signed
+  isWritable: a.isWritable,
+}));
+const routerData = Buffer.from(ixs.swapInstruction.data, "base64");
+
+const graduated = config.graduated as boolean;
+const pool = canonicalPool(mint, tokenProgram);
+const ix = await tokenomics.methods
+  .executeBuyback(toBN(amount), toBN(BigInt(quote.otherAmountThreshold)), routerData)
+  .accountsPartial({
+    keeper: signer.publicKey,
+    buybackWsol: wsolAta(P.buyback),
+    buybackToken: ata(P.buyback, mint, tokenProgram),
+    tokenMint: mint,
+    wsolMint: NATIVE_MINT,
+    poolBaseVault: graduated ? config.poolBaseVault : null,
+    poolQuoteVault: graduated ? config.poolQuoteVault : null,
+    routerProgram: new PublicKey(ixs.swapInstruction.programId),
+    tokenProgram,
+    splTokenProgram: TOKEN_PROGRAM_ID,
+  })
+  .remainingAccounts(remaining)
+  .instruction();
+
+const alts: AddressLookupTableAccount[] = [];
+for (const k of ixs.addressLookupTableAddresses ?? []) {
+  const r = await connection.getAddressLookupTable(new PublicKey(k));
+  if (r.value) alts.push(r.value);
+}
+const { blockhash } = await connection.getLatestBlockhash();
+const msg = new TransactionMessage({
+  payerKey: signer.publicKey,
+  recentBlockhash: blockhash,
+  instructions: [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 1_000_000 }),
+    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Number(env("PRIORITY_MICROLAMPORTS", "50000")) }),
+    ix,
+  ],
+}).compileToV0Message(alts);
+const tx = new VersionedTransaction(msg);
+tx.sign([signer]);
+const sig = await connection.sendTransaction(tx, { skipPreflight: false });
+await connection.confirmTransaction(sig, "confirmed");
+console.log(`bought ~${quote.outAmount} tokens for ${amount} lamports: ${sig}`);
+console.log("next: crank.ts routes them 50% LP / 25% weekly rewards / 25% daily airdrop");

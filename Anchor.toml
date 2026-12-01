@@ -1,0 +1,20 @@
+skip_local_validator = true
+
+[toolchain]
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+buyback_splitter = "3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT"
+token_locks = "3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test"
+
+[hooks]

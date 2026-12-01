@@ -1,0 +1,193 @@
+use anchor_lang::prelude::*;
+
+use crate::constants::*;
+
+/// Admin-tunable operational parameters. Tokenomic ratios are NOT here — they are
+/// compile-time constants (see constants.rs) so they can never be changed.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, InitSpace, Debug, PartialEq)]
+pub struct Params {
+    /// Max lamports a single `execute_buyback` may swap (limits price impact / blast radius).
+    pub max_swap_lamports: u64,
+    /// Post-graduation price guard vs. constant-product quote from pool reserves.
+    pub max_slippage_bps: u16,
+    /// Allow buybacks on the Pump.fun bonding curve (no pool-reserve price guard there).
+    pub allow_pre_graduation_buyback: bool,
+    /// Minimum seconds between distributions, per kind [weekly, daily].
+    pub min_epoch_interval: [i64; NUM_KINDS],
+    /// Seconds after publish during which admin may revoke a bad root, per kind.
+    pub challenge_period: [i64; NUM_KINDS],
+    /// Seconds claims stay open once the challenge period ends, per kind.
+    pub claim_window: [i64; NUM_KINDS],
+}
+
+impl Params {
+    pub fn validate(&self) -> bool {
+        self.max_slippage_bps >= MIN_SLIPPAGE_BPS
+            && self.max_slippage_bps <= MAX_SLIPPAGE_BPS_CAP
+            && self.max_swap_lamports > 0
+            && self.min_epoch_interval[KIND_WEEKLY as usize] >= MIN_WEEKLY_INTERVAL
+            && self.min_epoch_interval[KIND_DAILY as usize] >= MIN_DAILY_INTERVAL
+            && self
+                .challenge_period
+                .iter()
+                .all(|p| *p >= 0 && *p <= MAX_CHALLENGE_PERIOD)
+            && self
+                .claim_window
+                .iter()
+                .all(|w| *w >= MIN_CLAIM_WINDOW && *w <= MAX_CLAIM_WINDOW)
+    }
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, InitSpace, Default, Debug)]
+pub struct Bumps {
+    pub config: u8,
+    pub revenue: u8,
+    pub rewards: u8,
+    pub nft_reserve: u8,
+    pub buyback: u8,
+    pub lp: u8,
+    pub airdrop: u8,
+    pub nft_registry: u8,
+    pub dev: u8,
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct Config {
+    /// Should be a Squads multisig.
+    pub admin: Pubkey,
+    /// Two-step admin handover target (Pubkey::default() = none).
+    pub pending_admin: Pubkey,
+    /// Bot allowed to run swaps and LP deposits.
+    pub keeper: Pubkey,
+    /// Bot allowed to publish merkle roots for weekly rewards / daily airdrops.
+    pub publisher: Pubkey,
+    pub token_mint: Pubkey,
+    /// SPL Token or Token-2022, whichever owns `token_mint`.
+    pub token_program: Pubkey,
+    /// Whitelisted swap router for buybacks (Jupiter v6 by default).
+    pub router_program: Pubkey,
+    pub params: Params,
+    pub paused: bool,
+
+    // ── 5% treasury + 5% dev sinks ──
+    /// token_locks TimeLock account (1-year lock → governance). Set once.
+    pub treasury: Pubkey,
+    /// Receives the dev SOL share. Set once by admin, then only the dev can rotate it.
+    pub dev_beneficiary: Pubkey,
+    /// Dev SOL received during `dev_month_idx` (not yet releasable).
+    pub dev_pending: u64,
+    /// Dev SOL from completed months, releasable now.
+    pub dev_unlocked: u64,
+    /// Calendar month (year*12 + month-1, UTC) that `dev_pending` belongs to.
+    pub dev_month_idx: i64,
+
+    // ── PumpSwap graduation ──
+    pub graduated: bool,
+    pub pool: Pubkey,
+    pub lp_mint: Pubkey,
+    pub pool_base_vault: Pubkey,
+    pub pool_quote_vault: Pubkey,
+
+    pub bumps: Bumps,
+
+    // ── Distribution accounting (keeps every published root fully funded) ──
+    pub rewards_sol_committed: u64,
+    pub rewards_token_committed: u64,
+    pub airdrop_token_committed: u64,
+    pub last_epoch: [u64; NUM_KINDS],
+    pub last_published_at: [i64; NUM_KINDS],
+
+    // ── Lifetime stats (for dashboards) ──
+    pub total_revenue: u64,
+    pub total_to_rewards: u64,
+    pub total_to_treasury: u64,
+    pub total_to_dev: u64,
+    pub total_dev_released: u64,
+    pub total_to_nft_reserve: u64,
+    pub total_to_swap: u64,
+    pub total_to_lp_sol: u64,
+    pub total_sol_swapped: u64,
+    pub total_tokens_bought: u64,
+    pub total_lp_burned: u64,
+    pub total_sol_claimed: u64,
+    pub total_tokens_claimed: u64,
+}
+
+impl Config {
+    /// Moves last months' pending dev SOL into the releasable bucket once a new
+    /// calendar month (UTC) has begun — i.e. at 00:00 UTC on the 1st.
+    pub fn roll_dev_month(&mut self, now: i64) {
+        let cur = crate::math::month_index_of_ts(now);
+        if cur > self.dev_month_idx {
+            self.dev_unlocked = self.dev_unlocked.saturating_add(self.dev_pending);
+            self.dev_pending = 0;
+            self.dev_month_idx = cur;
+        }
+    }
+
+    pub fn vault_seed_and_bump(&self, kind: u8) -> (&'static [u8], u8) {
+        if kind == KIND_WEEKLY {
+            (REWARDS_SEED, self.bumps.rewards)
+        } else {
+            (AIRDROP_SEED, self.bumps.airdrop)
+        }
+    }
+}
+
+/// Registry of the 50 commemorative alpha NFTs and their SOL drip accounting.
+/// Each NFT is entitled to `total_deposited / 50` over its lifetime; the claim
+/// follows the NFT, so whoever holds it when claiming receives the accrued SOL.
+#[account]
+#[derive(InitSpace)]
+pub struct NftRegistry {
+    /// Cumulative lamports ever sent to the NFT reserve.
+    pub total_deposited: u64,
+    pub mints: [Pubkey; NFT_COUNT],
+    /// Lamports already claimed per NFT slot.
+    pub claimed: [u64; NFT_COUNT],
+    pub finalized: bool,
+    pub bump: u8,
+}
+
+impl NftRegistry {
+    pub fn entitlement_per_nft(&self) -> u64 {
+        self.total_deposited / NFT_COUNT as u64
+    }
+}
+
+/// One published merkle distribution (a weekly reward epoch or a daily airdrop day).
+/// The claim bitmap (1 bit per leaf) is stored as raw bytes directly after this
+/// header in the same account, at offset `8 + Distribution::INIT_SPACE`.
+#[account]
+#[derive(InitSpace)]
+pub struct Distribution {
+    pub kind: u8,
+    pub epoch: u64,
+    pub merkle_root: [u8; 32],
+    pub num_leaves: u32,
+    pub total_sol: u64,
+    pub total_tokens: u64,
+    pub claimed_sol: u64,
+    pub claimed_tokens: u64,
+    pub num_claimed: u32,
+    pub published_at: i64,
+    pub claims_open_at: i64,
+    pub claim_deadline: i64,
+    pub rent_payer: Pubkey,
+    /// IPFS/Arweave URI of the full leaf set + scoring inputs, so anyone can audit the root.
+    pub data_uri: [u8; DATA_URI_LEN],
+    pub bump: u8,
+}
+
+impl Distribution {
+    pub const BITMAP_OFFSET: usize = 8 + Distribution::INIT_SPACE;
+
+    pub fn bitmap_len(num_leaves: u32) -> usize {
+        (num_leaves as usize).div_ceil(8)
+    }
+
+    pub fn space(num_leaves: u32) -> usize {
+        Self::BITMAP_OFFSET + Self::bitmap_len(num_leaves)
+    }
+}
