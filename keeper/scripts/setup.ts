@@ -1,8 +1,10 @@
 // One-time launch setup. Run as the program UPGRADE AUTHORITY (KEYPAIR=...).
 //
 //   TOKEN_MINT=<mint> KEEPER=<pubkey> PUBLISHER=<pubkey> node scripts/setup.ts init
-//   node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]   (also pins it as the 5% SOL treasury)
-//   node scripts/setup.ts dev-beneficiary --wallet <dev wallet>                     (receives the 5% dev SOL monthly)
+//   node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]
+//       Creates the canonical 1-year treasury lock (must be run by the TREASURY_CREATOR wallet,
+//       seed 1 → Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa) and pins it as the 5% SOL treasury.
+//   The 5% dev SOL wallet is hard-coded in the program (DEV_WALLET) and set automatically by `init`.
 //   node scripts/setup.ts vesting  --amount 30000000000000 --beneficiary <dev> --start 2027-01 --months 12 [--seed 1]
 //   node scripts/setup.ts handover --multisig <squads vault>     (then accept from the multisig)
 import { parseArgs } from "node:util";
@@ -27,7 +29,6 @@ const { positionals, values } = parseArgs({
     months: { type: "string" },
     seed: { type: "string", default: "1" },
     multisig: { type: "string" },
-    wallet: { type: "string" },
   },
 });
 
@@ -71,22 +72,34 @@ switch (positionals[0]) {
       tx.add(createAssociatedTokenAccountIdempotentInstruction(signer.publicKey, ata(owner, NATIVE_MINT, TOKEN_PROGRAM_ID), owner, NATIVE_MINT, TOKEN_PROGRAM_ID));
     }
     console.log("vault ATAs:", await provider.sendAndConfirm(tx));
-    console.log("\nNext: `setup.ts treasury` and `setup.ts dev-beneficiary` — revenue can't be split until both are set.");
+    console.log("\nNext: `setup.ts treasury` — revenue can't be split until the treasury lock is registered.");
     console.log("Send project revenue (creator fees etc.) to:", P.revenue.toBase58());
     break;
   }
 
   case "treasury": {
     // 1-year lock; authority should be your multisig now, later a governance PDA.
-    const seed = BigInt(values.seed!);
+    const seed = 1n; // canonical treasury seed (TREASURY_LOCK_SEED in the program)
     const authority = new PublicKey(values.authority ?? signer.publicKey.toBase58());
-    const unlockTs = Math.floor(Date.now() / 1000) + 365 * DAY;
+    // +1h buffer: the tx lands a few seconds after we read the local clock, and the
+    // program requires unlock - created ≥ 365 days.
+    const unlockTs = Math.floor(Date.now() / 1000) + 365 * DAY + 3600;
     const [timelock] = PublicKey.findProgramAddressSync(
       [Buffer.from("timelock"), signer.publicKey.toBuffer(), new BN(seed.toString()).toArrayLike(Buffer, "le", 8)],
       locks.programId,
     );
-    await locks.methods.createTimelock(toBN(seed), toBN(unlockTs), authority).accountsPartial({ creator: signer.publicKey }).rpc();
-    console.log("timelock:", timelock.toBase58(), "unlocks", new Date(unlockTs * 1000).toISOString());
+    if (!(await connection.getAccountInfo(timelock))) {
+      await locks.methods.createTimelock(toBN(seed), toBN(unlockTs), authority).accountsPartial({ creator: signer.publicKey }).rpc();
+    }
+    const lock: any = await (locks.account as any).timeLock.fetch(timelock);
+    const minUnlock = Number(lock.createdTs) + 365 * DAY + 3600;
+    if (Number(lock.unlockTs) < minUnlock) {
+      // Locks can only be lengthened — this just tops it up to a full year.
+      await locks.methods.extendTimelock(toBN(minUnlock)).accountsPartial({ timelock, authority: signer.publicKey }).rpc();
+      console.log("extended lock to a full year + 1h");
+    }
+    const finalLock: any = await (locks.account as any).timeLock.fetch(timelock);
+    console.log("timelock:", timelock.toBase58(), "unlocks", new Date(Number(finalLock.unlockTs) * 1000).toISOString());
     if (values.amount) {
       const vault = ata(timelock, mint, tokenProgram);
       const { decimals } = await getMint(connection, mint, undefined, tokenProgram);
@@ -99,15 +112,6 @@ switch (positionals[0]) {
     // Pin it as the destination of the 5% SOL treasury share (one-time, admin only).
     const sig = await tokenomics.methods.setTreasury().accountsPartial({ admin: signer.publicKey, treasury: timelock }).rpc();
     console.log("5% SOL treasury share now flows into the timelock:", sig);
-    break;
-  }
-
-  case "dev-beneficiary": {
-    const sig = await tokenomics.methods
-      .setDevBeneficiary(new PublicKey(values.wallet!))
-      .accountsPartial({ admin: signer.publicKey })
-      .rpc();
-    console.log("5% dev SOL share will be released monthly to", values.wallet, sig);
     break;
   }
 
@@ -135,5 +139,5 @@ switch (positionals[0]) {
   }
 
   default:
-    console.log("usage: setup.ts init | treasury | dev-beneficiary | vesting | handover  (see header)");
+    console.log("usage: setup.ts init | treasury | vesting | handover  (see header)");
 }

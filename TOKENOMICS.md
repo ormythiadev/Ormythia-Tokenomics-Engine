@@ -36,7 +36,26 @@ Of every 10 SOL in: 4.5 weekly rewards · 0.5 NFT reserve · 2.67 buyback swap �
 Fixed in code (holders can verify they can never change): the 50/40/5/5 split, NFT reserve 10% of rewards SOL, 50 NFTs, LP SOL 1/3, LP tokens 50%, airdrop/rewards 50/50 of the rest.
 Admin-tunable within hard bounds: swap size cap, slippage guard, epoch cadence, challenge period, claim window.
 
-Sinks: the treasury address is set **once** (`set_treasury`, must be a `token_locks` TimeLock) and can never be redirected. The dev wallet is set once by the admin (`set_dev_beneficiary`); after that only the dev can change it (`rotate_dev_beneficiary`). `split_revenue` refuses to run until both are set.
+Sinks (hard-coded in `constants.rs`, so anyone can verify them):
+
+| Share | Address |
+|---|---|
+| 5% governance treasury | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` — the `token_locks` TimeLock PDA `["timelock", Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D, 1]` |
+| 5% dev SOL | `DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy` |
+
+`set_treasury` accepts only that exact address, only if it is a real TimeLock locked for ≥ 1 year, and only once. The dev wallet is set automatically at `initialize`; afterwards only the dev can change it (`rotate_dev_beneficiary`). `split_revenue` refuses to run until the treasury is registered. Because the treasury address is derived from the creator wallet, **mainnet setup must be run from `Evic8y…Zb9D`**.
+
+## Devnet deployment (rehearsal)
+
+| | Address |
+|---|---|
+| `buyback_splitter` | `3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT` |
+| `token_locks` | `3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE` |
+| Test token (stand-in for the real mint) | `8LWiyyxA83eBBfcUaazSKDa4Qee9L8jefrn3ZAbZfW8M` |
+| Revenue vault (send SOL here) | `7MNSsXvw7ptJJUVcfHKupjhoKxkFuE6sGvoJfyCkN1cs` |
+| Treasury lock (unlocks 2027-12-02 01:06 UTC) | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` |
+
+Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0.2 SOL test split sent 0.01 SOL to each of the treasury and dev shares.
 
 ## Decisions I made that you should confirm
 
@@ -82,8 +101,7 @@ export RPC_URL=<paid mainnet RPC> TOKEN_MINT=<mint>
 | When | Command | Signer |
 |---|---|---|
 | Once | `KEEPER=.. PUBLISHER=.. node scripts/setup.ts init` | upgrade authority |
-| Once | `node scripts/setup.ts treasury [--amount <raw tokens>] --authority <multisig>` (creates the 1-year lock and pins it as the 5% SOL treasury) | upgrade authority / admin |
-| Once | `node scripts/setup.ts dev-beneficiary --wallet <dev>` (receives the 5% dev SOL monthly) | admin |
+| Once | `node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]` (creates the canonical 1-year lock and pins it as the 5% SOL treasury) | `Evic8y…Zb9D` |
 | Once | `node scripts/setup.ts vesting --amount <raw> --beneficiary <dev> --start 2027-01 --months 12` | same |
 | Once | `node scripts/setup.ts handover --multisig <squads>` then `accept_admin` from Squads | admin |
 | Hourly | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
@@ -116,7 +134,7 @@ Inputs from your platforms:
 
 ```bash
 anchor build                                   # both programs
-cargo test -p buyback_splitter -p token_locks  # 13 unit + 10 LiteSVM integration tests
+cargo test -p buyback_splitter -p token_locks  # 14 unit + 10 LiteSVM integration tests
 cd keeper && npm test && npx tsc --noEmit      # 9 keeper tests + typecheck
 ```
 

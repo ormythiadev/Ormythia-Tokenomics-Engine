@@ -88,7 +88,7 @@ pub fn initialize(
         dev: ctx.bumps.dev_vault,
     };
     c.treasury = Pubkey::default();
-    c.dev_beneficiary = Pubkey::default();
+    c.dev_beneficiary = DEV_WALLET;
     c.dev_month_idx = crate::math::month_index_of_ts(Clock::get()?.unix_timestamp);
 
     let r = &mut ctx.accounts.nft_registry;

@@ -11,7 +11,7 @@ use anchor_lang::prelude::*;
 use anchor_lang::solana_program::instruction::Instruction;
 use anchor_lang::solana_program::program_pack::Pack;
 use anchor_lang::solana_program::system_instruction;
-use anchor_lang::{AccountDeserialize, Discriminator, InstructionData, ToAccountMetas};
+use anchor_lang::{AccountDeserialize, AccountSerialize, Discriminator, InstructionData, ToAccountMetas};
 use anchor_spl::associated_token::{
     get_associated_token_address_with_program_id as ata, spl_associated_token_account,
 };
@@ -181,33 +181,47 @@ impl Env {
         }
     }
 
-    /// Initialize + wire the 5% treasury (a real 1-year TimeLock) and 5% dev sinks.
+    /// Initialize + wire the 5% treasury. The real treasury lock is created by your
+    /// CLI wallet, which tests can't sign for, so we place a genuine token_locks
+    /// TimeLock account at the canonical address.
     fn initialize(&mut self) {
         self.initialize_bare();
-        let admin = self.admin.insecure_clone();
-        let seed = 99u64;
-        let lock = locks_pda(&[token_locks::TIMELOCK_SEED, admin.pubkey().as_ref(), &seed.to_le_bytes()]);
-        let create = Instruction {
-            program_id: token_locks::ID,
-            accounts: token_locks::accounts::CreateTimeLock {
-                creator: admin.pubkey(),
-                timelock: lock,
-                system_program: anchor_lang::system_program::ID,
-            }
-            .to_account_metas(None),
-            data: token_locks::instruction::CreateTimelock { seed, unlock_ts: T0 + 365 * DAY, authority: admin.pubkey() }.data(),
+        self.put_treasury_lock(365 * DAY);
+        self.set_treasury(TREASURY_LOCK_ADDRESS).unwrap();
+        self.treasury = TREASURY_LOCK_ADDRESS;
+    }
+
+    fn put_treasury_lock(&mut self, lock_secs: i64) {
+        let lock = token_locks::TimeLock {
+            creator: TREASURY_CREATOR,
+            authority: TREASURY_CREATOR,
+            pending_authority: Pubkey::default(),
+            seed: TREASURY_LOCK_SEED,
+            created_ts: T0,
+            unlock_ts: T0 + lock_secs,
+            bump: 255,
         };
-        self.send(&[create], &[&admin]).unwrap();
-        self.set_treasury(lock).unwrap();
-        let dev = self.dev.pubkey();
-        let ix = Instruction {
-            program_id: buyback_splitter::ID,
-            accounts: buyback_splitter::accounts::SetDevBeneficiary { config: pda(&[CONFIG_SEED]), admin: admin.pubkey() }
-                .to_account_metas(None),
-            data: buyback_splitter::instruction::SetDevBeneficiary { beneficiary: dev }.data(),
-        };
-        self.send(&[ix], &[&admin]).unwrap();
-        self.treasury = lock;
+        let mut data = Vec::new();
+        lock.try_serialize(&mut data).unwrap();
+        let lamports = self.svm.minimum_balance_for_rent_exemption(data.len());
+        self.svm
+            .set_account(
+                TREASURY_LOCK_ADDRESS,
+                solana_account::Account { lamports, data, owner: token_locks::ID, executable: false, rent_epoch: 0 },
+            )
+            .unwrap();
+    }
+
+    /// Tests can't sign as the real DEV_WALLET; point config at a test key instead.
+    fn override_dev_beneficiary(&mut self, dev: Pubkey) {
+        let key = pda(&[CONFIG_SEED]);
+        let mut acc = self.svm.get_account(&key).unwrap();
+        let mut c = self.config();
+        c.dev_beneficiary = dev;
+        let mut data = Vec::new();
+        c.try_serialize(&mut data).unwrap();
+        acc.data[..data.len()].copy_from_slice(&data);
+        self.svm.set_account(key, acc).unwrap();
     }
 
     fn initialize_bare(&mut self) {
@@ -492,30 +506,37 @@ fn revenue_split_50_40_5_5() {
 }
 
 #[test]
-fn split_requires_sinks_and_treasury_is_one_time_timelock() {
+fn treasury_and_dev_addresses_are_pinned() {
     let mut env = Env::new();
     env.initialize_bare();
+    // Dev wallet is set automatically to the hard-coded address
+    assert_eq!(env.config().dev_beneficiary, DEV_WALLET);
     env.fund_revenue(SOL);
-    let admin = env.admin.insecure_clone();
-    // Can't split before treasury + dev are set (split_ix reads treasury=default)
+    // Can't split before the treasury lock exists and is registered
     assert!(env.split().is_err());
-    // Treasury must be a token_locks TimeLock — a plain wallet is rejected
+    // Only the canonical lock address is accepted
+    let admin = env.admin.insecure_clone();
     assert!(env.set_treasury(admin.pubkey()).is_err());
-    // A token_locks Vesting (wrong account type) is rejected too — covered by discriminator check
+    // …and it must actually be locked for ≥ 1 year
+    env.put_treasury_lock(364 * DAY);
+    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS).is_err());
+    env.put_treasury_lock(365 * DAY);
+    env.set_treasury(TREASURY_LOCK_ADDRESS).unwrap();
     assert_eq!(token_locks::TimeLock::DISCRIMINATOR, TIMELOCK_DISCRIMINATOR);
-    let mut env = Env::new();
-    env.initialize();
-    // Second set is refused (can't redirect the treasury later)
-    let other = env.treasury;
-    assert!(env.set_treasury(other).is_err());
-    env.fund_revenue(SOL);
+    // One-time: can't be set again
+    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS).is_err());
+    env.treasury = TREASURY_LOCK_ADDRESS;
+    let before = env.lamports(&TREASURY_LOCK_ADDRESS);
     env.split().unwrap();
+    assert_eq!(env.lamports(&TREASURY_LOCK_ADDRESS) - before, SOL / 20);
 }
 
 #[test]
 fn dev_sol_releases_on_the_first_of_next_month() {
     let mut env = Env::new();
     env.initialize(); // clock = 2026-12-01
+    let dev_pk = env.dev.pubkey();
+    env.override_dev_beneficiary(dev_pk);
     env.fund_revenue(20 * SOL);
     env.split().unwrap(); // 1 SOL to dev, December bucket
     assert!(env.release_dev().is_err(), "December SOL is locked until Jan 1");

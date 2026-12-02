@@ -259,6 +259,15 @@ mod tests {
     }
 
     #[test]
+    fn treasury_lock_address_is_the_canonical_pda() {
+        let (pda, _) = Pubkey::find_program_address(
+            &[b"timelock", TREASURY_CREATOR.as_ref(), &TREASURY_LOCK_SEED.to_le_bytes()],
+            &TOKEN_LOCKS_PROGRAM_ID,
+        );
+        assert_eq!(pda, TREASURY_LOCK_ADDRESS);
+    }
+
+    #[test]
     fn bitmap() {
         let mut bm = vec![0u8; 3];
         assert!(!bit_is_set(&bm, 17));

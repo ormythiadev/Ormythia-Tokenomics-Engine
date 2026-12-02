@@ -76,10 +76,6 @@ pub mod buyback_splitter {
         sinks::set_treasury(ctx)
     }
 
-    pub fn set_dev_beneficiary(ctx: Context<SetDevBeneficiary>, beneficiary: Pubkey) -> Result<()> {
-        sinks::set_dev_beneficiary(ctx, beneficiary)
-    }
-
     pub fn rotate_dev_beneficiary(ctx: Context<RotateDevBeneficiary>, new_beneficiary: Pubkey) -> Result<()> {
         sinks::rotate_dev_beneficiary(ctx, new_beneficiary)
     }

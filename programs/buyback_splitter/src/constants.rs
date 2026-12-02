@@ -94,6 +94,16 @@ pub const PUMPSWAP_PROGRAM_ID: Pubkey = pubkey!("pAMMBay6oceH9fJKBRHGP5D4bD4sWpm
 pub const JUPITER_V6_PROGRAM_ID: Pubkey = pubkey!("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
 /// token_locks program — the governance treasury must be one of its TimeLock accounts.
 pub const TOKEN_LOCKS_PROGRAM_ID: Pubkey = pubkey!("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE");
+/// Developer wallet that receives the 5% dev SOL share (monthly, on the 1st).
+/// Set automatically at `initialize`; afterwards only this wallet can rotate it.
+pub const DEV_WALLET: Pubkey = pubkey!("DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy");
+/// The governance treasury is the token_locks TimeLock created by this wallet with seed 1:
+///   PDA(["timelock", TREASURY_CREATOR, 1u64le], token_locks) = Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa
+pub const TREASURY_CREATOR: Pubkey = pubkey!("Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D");
+pub const TREASURY_LOCK_SEED: u64 = 1;
+pub const TREASURY_LOCK_ADDRESS: Pubkey = pubkey!("Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa");
+/// The treasury lock must have been created for at least one year.
+pub const MIN_TREASURY_LOCK_SECS: i64 = 365 * 24 * 60 * 60;
 /// Anchor discriminator of token_locks `TimeLock` = sha256("account:TimeLock")[..8].
 pub const TIMELOCK_DISCRIMINATOR: [u8; 8] = [254, 6, 114, 1, 127, 220, 253, 110];
 pub const WSOL_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
