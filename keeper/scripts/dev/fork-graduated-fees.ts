@@ -170,10 +170,7 @@ check("staged: pool.coin_creator = our creator", (await poolState()).coinCreator
 const env = { ...process.env, TOKEN_MINT: mint.toBase58(), KEEPER: launch.publicKey.toBase58(), PUBLISHER: launch.publicKey.toBase58() };
 execFileSync("node", ["scripts/setup.ts", "init"], { env, stdio: "ignore" });
 {
-  const { createRealmIxs } = await import("../../src/realm.ts");
-  const r = await createRealmIxs(connection, `Fork DAO ${Date.now()}`, mint, launch.publicKey, launch.publicKey, "1");
-  await provider.sendAndConfirm(new Transaction().add(...r.ixs));
-  execFileSync("node", ["scripts/setup.ts", "treasury", "--realm", r.realm.toBase58()], { env, stdio: "ignore" });
+  execFileSync("node", ["scripts/setup.ts", "treasury"], { env, stdio: "ignore" });
 }
 
 // 1. one-time creator setup: sweep, create sharing config (with pool), pin 100% → revenue PDA

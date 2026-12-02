@@ -7,7 +7,7 @@ This is what to hand an auditor, and how to run your own checks first.
 | Component | Path | Size | Notes |
 |---|---|---|---|
 | `buyback_splitter` program | `programs/buyback_splitter/src` | ~2,200 lines of Rust (incl. unit tests in `math.rs`) | Revenue split, buyback/LP CPIs into PumpSwap/Jupiter, merkle distributor, NFT drip, dev SOL, treasury pinning. **Primary focus.** |
-| `token_locks` program | `programs/token_locks/src/lib.rs` | ~250 lines | Treasury time lock with pinned Realm and governance-only withdrawals. |
+| `token_locks` program | `programs/token_locks/src/lib.rs` | ~230 lines | Treasury time lock (2028-01-01); authority = multisig; 7-day authority hand-over. Stays upgradeable by the multisig. |
 | Keeper (off-chain) | `keeper/src`, `keeper/scripts` | ~2,000 lines of TypeScript | Scoring, merkle trees, launch orchestration, watchdog. Lower priority: it can only trigger actions the programs allow. Do review `merkle.ts`, `verify-root.ts` and `pumpswap.ts`. |
 
 Toolchain: Anchor 1.2.2, Rust 1.89 (`rust-toolchain.toml`), platform-tools v1.58. Program IDs: `3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT`, `3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE`.
@@ -44,8 +44,8 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
 
 **Treasury lock and admin powers**
 
-10. The treasury lock unlocks exactly at 2028-01-01 00:00 UTC, can't be changed, and is pinned to one Realm whose community mint is the project token.
-11. Control passes only to a GovernanceV2 account of that Realm, at least 7 days after nomination. Withdrawals need governance authority *and* an expired lock.
+10. `set_treasury` accepts only the canonical lock address with an unlock time of exactly 2028-01-01 00:00 UTC, once; the 5% can never be redirected.
+11. Under the current `token_locks` code nothing leaves the lock before the unlock time, not even for the authority; afterwards only the authority can withdraw, and never below rent. A new authority needs a nomination by the current one *and* its own signature at least 7 days later.
 12. The admin can't change params, routers, pools or destinations, and can't pause.
 13. `initialize` is callable only by the upgrade authority, and only once.
 
@@ -62,7 +62,8 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
 - **Pre-graduation buybacks are disabled** at init (no pool to price-check against). Buyback and LP SOL accumulate until graduation; if the coin never graduates, they stay in the vaults.
 - **Publisher trust.** Reward scoring is off-chain. Mitigations are funding plus caps, veto windows, and independent root verification in the watchdog. A compromised publisher can still misallocate up to the caps if no veto happens in time.
 - **Admin powers kept:** bot-key rotation, root veto, and one-time NFT registration. With a solo multisig these sit behind one key plus a 48h Squads time lock.
-- **SPL Governance and Squads** are third-party upgradeable programs.
+- **`token_locks` is upgradeable by the multisig on purpose** (to add governance later). The treasury's 2028 lock is therefore only as strong as `DkUoDn…`'s key plus the 48h Squads time lock; the watchdog alerts on any upgrade and on authority changes. Any future upgrade must keep the `TimeLock` layout (append-only) and be audited.
+- **Squads** is a third-party upgradeable program.
 - **Limits:** up to 78,000 leaves per distribution (bitmap ≤ 10 KiB), and `data_uri` ≤ 96 bytes.
 
 ## Test assets for the auditor
@@ -72,11 +73,12 @@ anchor build
 cargo test -p buyback_splitter -p token_locks      # 13 unit + 11 LiteSVM integration tests (real SBF binaries)
 cd keeper && npm install && npm test && npx tsc --noEmit
 ```
-Mainnet-fork suites, which clone the real Pump, PumpSwap, Pump Fees, Squads and Realms programs (see the script headers for the clone lists):
+Mainnet-fork suites, which clone the real Pump, PumpSwap, Pump Fees and Squads programs (see the script headers for the clone lists):
 - `scripts/dev/fork-test.ts` — graduation, buyback CPI, cooldown, routing, LP rebalance, deposit and burn.
 - `scripts/dev/fork-graduated-fees.ts` — post-graduation creator fees through locked fee sharing, plus buyback and LP on that pool.
 - `scripts/dev/fork-fee-sharing.ts` — bonding-curve fees to the revenue PDA; lock enforcement.
-- `scripts/launch.ts` steps — the whole launch with Squads.
+- `scripts/launch.ts` steps — the whole launch with Squads, including a `token_locks` upgrade through the multisig.
+- `scripts/dev/fork-treasury.ts` — an approved multisig withdrawal before 2028 is refused by `token_locks`.
 - `scripts/dev/verify-devnet.ts` — live devnet run (30 checks).
 
 ## Before you send it out (self-audit, about a day)
@@ -107,6 +109,7 @@ Mainnet-fork suites, which clone the real Pump, PumpSwap, Pump Fees, Squads and 
 | Secrets (tracked files + full git history) | none; program keypairs in `target/deploy` are git-ignored | back them up offline |
 | Mainnet-fork **every-minute pipeline** run (15 cycles) | buyback and LP rebalance had separate cooldowns → two 1% swaps per minute (~4% impact); the rebalance pushed the price out of the oracle band right before its own deposit (deposit refused); after one buyback the keeper's 2.5% pre-check paused buybacks for the rest of the run | **fixed:** (1) on-chain **shared** cooldown — one swap (buyback *or* rebalance) per minute (unit test added); (2) `lp.ts` deposits first, then rebalances only if the swap slot is free and within band; (3) buybacks are sized to the oracle headroom (post-trade price ≤ median + 2.5%) instead of pausing; (4) fork check corrected: routing pairs LP SOL with tokens first, so early post-graduation buybacks legitimately all go to LP |
 | Second 30-cycle fork pipeline run | **found a keeper bug:** `tokenPrice()` rounded lamports-per-raw-token to 6 decimals; pump coins trade near 1e-5 lamports/raw, so prices were off by up to ±5% (and a cheaper coin would round to **0**, breaking the holder USD thresholds in `tokenUsd()`). Headroom sizing bought a full 1% when only ~0.25% was safe | **fixed:** full-precision prices plus a zero/NaN guard in `tokenUsd`; keeper test added for headroom sizing at 1e-3…4e-8 price scales |
+| Treasury redesign (no DAO at launch; `token_locks` upgradeable by the multisig) | `set_treasury` keeps the exact-2028 + canonical-address checks; `token_locks`: authority withdraws only after unlock, 7-day hand-over, no governance dependency; layout unchanged. Devnet upgraded + `verify-devnet.ts` all PASS; mainnet-fork launch rehearsal incl. `token_locks` upgrade through Squads (direct upgrade by the deploy wallet refused) and an approved multisig withdrawal before 2028 refused (`StillLocked`); watchdog all OK | **accepted risk, documented:** the multisig can upgrade the treasury rules (48h time lock + watchdog alert); removed `@solana/spl-governance` (npm advisories 15 → 14) |
 | Test suite (final build) | 15 unit + 12 LiteSVM integration + 11 property tests; 11 keeper tests; mainnet-fork suites incl. oracle and 30-cycle pipeline | — |
 
 ## Choosing an auditor
@@ -129,6 +132,6 @@ Get at least two quotes. Prices and availability vary widely, so don't rely on a
 2. Fill in `security.json` (security contact, policy URL, source repo and commit). It still has Anchor's template placeholders; it's published with the program for whitehats.
 3. Make a **verifiable build** and publish verification:
    - `solana-verify build`, deploy, then `solana-verify verify-from-repo --program-id <id> <public repo URL>`
-   - this lets anyone confirm the on-chain bytecode matches the audited source; do it *before* `finalize`
+   - this lets anyone confirm the on-chain bytecode matches the audited source; do it *before* `finalize` (and for every later `token_locks` upgrade)
 4. Optional: run a **bug bounty** (e.g. Immunefi) with the vault exposure as the reward basis.
 5. Then run `launch.ts preflight`, follow `LAUNCH.md`, and `finalize` once you're confident.

@@ -4,7 +4,7 @@
 //
 //   RPC_URL=... TOKEN_MINT=... node scripts/watchdog.ts [--state data/watchdog.json]
 //   optional: ALERT_WEBHOOK_URL=<your Discord/Slack webhook> to post alerts
-//             EXPECTED_MULTISIG=<Squads vault> (treasury-lock authority until governance takes over)
+//             EXPECTED_MULTISIG=<Squads vault> (treasury-lock authority + token_locks upgrade authority)
 //             MULTISIG=<multisig address> EXPECTED_VOTERS=<a,b> EXPECTED_MIN_TIMELOCK=172800
 //             MAX_LEAF_SHARE_BPS=2500 (flag any wallet taking >25% of one epoch), IPFS_GATEWAY=…
 //
@@ -84,9 +84,21 @@ expect(c.devBeneficiary.toBase58() === DEV_WALLET, "dev wallet unchanged", `dev 
 const ours = await programInfo(tokenomics.programId);
 const locks = await programInfo(new PublicKey("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"));
 expect(ours.authority === "none (immutable)", "buyback_splitter: immutable", `buyback_splitter still upgradeable by ${ours.authority} — finalize it`);
-expect(locks.authority === "none (immutable)", "token_locks: immutable", `token_locks still upgradeable by ${locks.authority} — make it immutable`);
-// Treasury lock: unlocks exactly 2028-01-01; pinned to our token holders' Realm; authority is
-// the multisig or that Realm's governance. Read raw so older layouts don't break the check.
+// token_locks stays upgradeable by the multisig vault (to add governance later). Any other
+// authority, or ANY upgrade, is an alert: an upgrade could change the treasury rules.
+const multisigVault = process.env.EXPECTED_MULTISIG;
+expect(
+  locks.authority !== "none (immutable)" && (!multisigVault || locks.authority === multisigVault),
+  `token_locks: upgradeable only by the multisig vault (${locks.authority})`,
+  `token_locks upgrade authority is ${locks.authority}${multisigVault ? `, expected the multisig vault ${multisigVault}` : ""}`,
+);
+now.token_locks = locks;
+{
+  const was = prev.programs?.token_locks;
+  if (was) expect(was.slot === locks.slot, "token_locks: not upgraded", `token_locks WAS UPGRADED (slot ${was.slot} → ${locks.slot}) — check the treasury rules and the multisig proposal that did it`);
+}
+// Treasury lock: unlocks exactly 2028-01-01; authority = the multisig vault (or whoever it was
+// handed to through a 7-day nomination). Read raw so layout changes don't break the check.
 const lockInfo = await connection.getAccountInfo(new PublicKey(TREASURY_LOCK));
 if (!lockInfo) alerts.push("treasury lock account missing");
 else {
@@ -95,19 +107,11 @@ else {
   expect(unlock === 1_830_297_600, "treasury lock: unlocks 2028-01-01 00:00 UTC", `treasury lock unlocks ${new Date(unlock * 1000).toISOString()} (expected 2028-01-01)`);
   const authority = new PublicKey(d.subarray(40, 72));
   const pending = new PublicKey(d.subarray(72, 104));
-  if (d.length >= 169) {
-    const realm = new PublicKey(d.subarray(129, 161));
-    const realmData = (await connection.getAccountInfo(realm))?.data;
-    const ourRealm = !!realmData && realmData[0] === 16 && new PublicKey(realmData.subarray(1, 33)).equals(mint);
-    expect(ourRealm, `treasury DAO pinned: Realm ${realm.toBase58()} (votes with our token)`, `treasury lock realm ${realm.toBase58()} is not a Realm of our token`);
-    const since = Number(d.readBigInt64LE(161));
-    if (!pending.equals(PublicKey.default))
-      alerts.push(`treasury lock: governance handoff NOMINATED → ${pending.toBase58()} (acceptable from ${new Date((since + 7 * 86_400) * 1000).toISOString()}) — verify this is our DAO's governance`);
-  } else alerts.push("treasury lock uses the old layout (no pinned DAO) — recreate on mainnet with setup.ts treasury --realm");
-  const authInfo = await connection.getAccountInfo(authority);
-  const isGov = authInfo?.owner.toBase58() === "GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw";
-  const multisig = process.env.EXPECTED_MULTISIG;
-  expect(isGov || !multisig || authority.toBase58() === multisig, `treasury lock authority: ${authority.toBase58()}${isGov ? " (DAO governance)" : ""}`, `treasury lock authority is ${authority.toBase58()}, expected multisig ${multisig} or our DAO governance`);
+  const since = d.length >= 169 ? Number(d.readBigInt64LE(161)) : 0;
+  if (!pending.equals(PublicKey.default))
+    alerts.push(`treasury lock: hand-over NOMINATED → ${pending.toBase58()} (acceptable from ${new Date((since + 7 * 86_400) * 1000).toISOString()}) — verify this was intended`);
+  const expected = process.env.EXPECTED_TREASURY_AUTHORITY ?? multisigVault;
+  expect(!expected || authority.toBase58() === expected, `treasury lock authority: ${authority.toBase58()}`, `treasury lock authority is ${authority.toBase58()}, expected ${expected}`);
 }
 
 // ── 4. Squads multisig: configuration + any pending proposal (MULTISIG=<multisig address>) ──

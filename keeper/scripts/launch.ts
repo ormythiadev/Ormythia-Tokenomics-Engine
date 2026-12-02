@@ -11,20 +11,16 @@
 //   approve         (only for voters whose keypair files you list in --voter-keys; otherwise use the Squads app)
 //   coin-execute    execute it once approved
 //   init            initialize buyback_splitter for the new mint (vault ATAs, dev wallet, params)
-//   realm           create the token holders' Realms DAO (community token = the coin; authority = vault)
-//   treasury        create the treasury lock (2028-01-01, pinned to the Realm, authority = vault) + set_treasury
+//   treasury        create the treasury lock (unlocks 2028-01-01, authority = vault) + set_treasury
 //   handover-propose / handover-execute   make the vault the buyback_splitter admin
 //   timelock-propose / timelock-execute   after launch: every multisig action must wait
 //                   `squads.postLaunchTimeLockSeconds` (default 48h) before it can execute
-//   finalize        PERMANENTLY freeze both programs (needs --i-understand-this-is-permanent)
-// Hand the treasury and the DAO to token holders (any time after launch; each *-propose → approve
-// in Squads → *-execute, and each waits the multisig's 48h time lock):
-//   dao-governance-propose / -execute     create the DAO's governance (voting rules from config.dao.vote)
-//   dao-nominate-propose / -execute       nominate that governance as treasury-lock authority (7-day notice)
-//   dao-accept-ix                         print the accept instruction for a DAO proposal (after 7 days)
-//   dao-realm-authority-propose / -execute   the DAO governs its own Realm (last step)
-//   preflight       mainnet readiness checks (run before every launch step; refuses on problems)
-//   status          print everything
+//   locks-authority hand token_locks' UPGRADE authority to the vault (it stays upgradeable, behind
+//                   the multisig + time lock, so governance can be added later)
+//   finalize        PERMANENTLY freeze buyback_splitter (needs --i-understand-this-is-permanent)
+//   locks-upgrade-propose --buffer <addr> / locks-upgrade-execute   later: upgrade token_locks
+//                   through the multisig (write the buffer with `solana program write-buffer`,
+//                   then `solana program set-buffer-authority <buffer> --new-buffer-authority <vault>`)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -32,8 +28,6 @@ import { parseArgs } from "node:util";
 import { BN, Program } from "@anchor-lang/core";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, type TransactionInstruction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { getRealm, serializeInstructionToBase64 } from "@solana/spl-governance";
-import { createGovernanceIxs, createRealmIxs, setRealmAuthorityIx } from "../src/realm.ts";
 import { connect, loadKeypair, pdas } from "../src/chain.ts";
 import { sharingConfigOf, PUMP_FEES_PROGRAM, PUMP_PROGRAM } from "../src/pumpfees.ts";
 import * as sq from "../src/squads.ts";
@@ -44,13 +38,16 @@ const { positionals, values } = parseArgs({
     config: { type: "string", default: "launch.config.json" },
     state: { type: "string" },
     "voter-keys": { type: "string" },
+    buffer: { type: "string" },
     "i-understand-this-is-permanent": { type: "boolean", default: false },
   },
 });
 const step = positionals[0];
 const cfg = JSON.parse(readFileSync(values.config!, "utf8"));
-const { connection, signer: launcher, provider, tokenomics, locks } = connect();
+const { connection, signer: launcher, provider, tokenomics } = connect();
 const TREASURY_LOCK = new PublicKey("Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa");
+const LOCKS_PROGRAM = "3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE";
+const BPF_UPGRADEABLE = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 const statePath = values.state ?? `launch-state.${cfg.cluster}.json`;
 const state: Record<string, any> = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : {};
 const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2));
@@ -134,7 +131,7 @@ switch (step) {
   case "approve": {
     const multisigPda = new PublicKey(need("multisig"));
     // default: the NEWEST launch proposal (coin → handover → time lock), never a stale one
-    const latest = ["realmAuthTx", "nominateTx", "governanceTx", "timelockTx", "handoverTx", "coinTx"]
+    const latest = ["locksUpgradeTx", "timelockTx", "handoverTx", "coinTx"]
       .map((k) => state[k]).filter(Boolean).map(BigInt).sort((a, b) => (a > b ? -1 : 1))[0];
     if (!positionals[1] && !latest) throw new Error("no proposal yet - run a *-propose step first");
     const index = BigInt(positionals[1] ?? latest);
@@ -169,19 +166,8 @@ switch (step) {
     break;
   }
 
-  case "realm": {
-    const mint = new PublicKey(need("mint"));
-    const vault = new PublicKey(need("vault"));
-    const { realm, ixs } = await createRealmIxs(connection, cfg.dao.name, mint, vault, launcher.publicKey, cfg.dao.minCommunityTokensToCreateGovernance);
-    await sq.sendV0(connection, launcher, ixs);
-    state.realm = realm.toBase58();
-    save();
-    log(`Realm "${cfg.dao.name}" ${state.realm}: community token = ${mint.toBase58()}, realm authority = vault (hand to the DAO's governance later)`);
-    break;
-  }
-
   case "treasury": {
-    const out = run(["scripts/setup.ts", "treasury", "--authority", need("vault"), "--realm", need("realm")], { TOKEN_MINT: need("mint") });
+    const out = run(["scripts/setup.ts", "treasury", "--authority", need("vault")], { TOKEN_MINT: need("mint") });
     log(out.split("\n").filter(Boolean).join("\n   "));
     state.treasury = true;
     save();
@@ -230,67 +216,59 @@ switch (step) {
     break;
   }
 
-  case "dao-governance-propose": {
-    const realm = new PublicKey(need("realm"));
+  case "locks-authority": {
+    // token_locks stays upgradeable, but ONLY by the multisig vault (48h time lock, watchdog alerts)
+    const vault = need("vault");
+    const out = execFileSync("solana", ["program", "set-upgrade-authority", LOCKS_PROGRAM, "--new-upgrade-authority", vault, "--skip-new-upgrade-authority-signer-check", "-u", connection.rpcEndpoint, "-k", process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`], { encoding: "utf8" });
+    log(out.trim());
+    state.locksAuthority = vault;
+    save();
+    break;
+  }
+
+  case "locks-upgrade-propose": {
+    // Upgrade token_locks through the multisig. Prepare the buffer first:
+    //   solana program write-buffer target/deploy/token_locks.so
+    //   solana program set-buffer-authority <buffer> --new-buffer-authority <vault>
+    const buffer = new PublicKey(values.buffer ?? (() => { throw new Error("--buffer <address> required"); })());
     const vault = new PublicKey(need("vault"));
-    const v = cfg.dao.vote ?? {};
-    const { governance, ixs } = await createGovernanceIxs(realm, new PublicKey(need("mint")), vault, TREASURY_LOCK, {
-      ...v,
-      minTokensToCreateProposal: v.minTokensToCreateProposal ?? cfg.dao.minCommunityTokensToCreateGovernance,
-    });
-    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), ixs, { memo: "Create the DAO governance" });
-    Object.assign(state, { governance: governance.toBase58(), governanceTx: index.toString() });
+    const programId = new PublicKey(LOCKS_PROGRAM);
+    const programData = PublicKey.findProgramAddressSync([programId.toBuffer()], BPF_UPGRADEABLE)[0];
+    const bi = await connection.getAccountInfo(buffer);
+    if (!bi || bi.data[0] !== 1 || bi.data[4] !== 1 || !new PublicKey(bi.data.subarray(5, 37)).equals(vault))
+      throw new Error("buffer missing or its authority is not the vault - run solana program set-buffer-authority first");
+    const ix: TransactionInstruction = {
+      programId: BPF_UPGRADEABLE,
+      keys: [
+        { pubkey: programData, isSigner: false, isWritable: true },
+        { pubkey: programId, isSigner: false, isWritable: true },
+        { pubkey: buffer, isSigner: false, isWritable: true },
+        { pubkey: vault, isSigner: false, isWritable: true }, // spill: buffer rent refund
+        { pubkey: new PublicKey("SysvarRent111111111111111111111111111111111"), isSigner: false, isWritable: false },
+        { pubkey: new PublicKey("SysvarC1ock11111111111111111111111111111111"), isSigner: false, isWritable: false },
+        { pubkey: vault, isSigner: true, isWritable: false }, // upgrade authority
+      ],
+      data: Buffer.from([3, 0, 0, 0]), // UpgradeableLoaderInstruction::Upgrade
+    } as TransactionInstruction;
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "Upgrade token_locks" });
+    state.locksUpgradeTx = index.toString();
     save();
-    log(`proposal #${index}: create DAO governance ${governance.toBase58()} (yes ≥ ${v.yesVotePercent ?? 10}% of supply, ${v.votingDays ?? 3}-day votes, ${v.holdUpHours ?? 24}h hold-up)`);
+    log(`proposal #${index}: upgrade token_locks from buffer ${buffer.toBase58()} → approve in Squads, wait the time lock, then launch.ts locks-upgrade-execute`);
     break;
   }
-  case "dao-nominate-propose": {
-    const governance = new PublicKey(need("governance"));
-    const gi = await connection.getAccountInfo(governance);
-    if (!gi) throw new Error("governance not created yet - run dao-governance-execute first");
-    const ix = await (locks.methods as any).proposeTimelockAuthority(governance)
-      .accountsPartial({ timelock: TREASURY_LOCK, authority: new PublicKey(need("vault")) }).instruction();
-    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "Nominate the DAO as treasury authority" });
-    state.nominateTx = index.toString();
-    save();
-    log(`proposal #${index}: nominate ${governance.toBase58()} as treasury-lock authority (DAO can accept 7 days after execution)`);
-    break;
-  }
-  case "dao-accept-ix": {
-    const governance = new PublicKey(need("governance"));
-    const ix: TransactionInstruction = await (locks.methods as any).acceptTimelockAuthority()
-      .accountsPartial({ timelock: TREASURY_LOCK, newAuthority: governance }).instruction();
-    const lock: any = await (locks.account as any).timeLock.fetch(TREASURY_LOCK);
-    const from = Number(lock.pendingSince) + 7 * 86_400;
-    log(`pending authority: ${lock.pendingAuthority.toBase58()}  acceptable from ${Number(lock.pendingSince) ? new Date(from * 1000).toISOString() : "(not nominated yet)"}`);
-    log("In app.realms.today → your DAO → New proposal → Add instruction → 'Execute custom instruction' → paste:");
-    log(`program ${ix.programId.toBase58()}  accounts ${ix.keys.map((k) => `${k.pubkey.toBase58()}${k.isSigner ? "(signer)" : ""}${k.isWritable ? "(w)" : ""}`).join(", ")}  data(base64) ${ix.data.toString("base64")}`);
-    log(`instruction (base64, Realms format): ${serializeInstructionToBase64(ix)}`);
-    break;
-  }
-  case "dao-realm-authority-propose": {
-    const ix = setRealmAuthorityIx(new PublicKey(need("realm")), new PublicKey(need("vault")), new PublicKey(need("governance")));
-    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "Realm authority -> DAO governance" });
-    state.realmAuthTx = index.toString();
-    save();
-    log(`proposal #${index}: hand the Realm's authority to the DAO governance`);
-    break;
-  }
-  case "dao-governance-execute":
-  case "dao-nominate-execute":
-  case "dao-realm-authority-execute": {
-    const key = { "dao-governance-execute": "governanceTx", "dao-nominate-execute": "nominateTx", "dao-realm-authority-execute": "realmAuthTx" }[step]!;
+
+  case "locks-upgrade-execute": {
     const multisigPda = new PublicKey(need("multisig"));
-    const index = BigInt(need(key));
+    const index = BigInt(need("locksUpgradeTx"));
     const status = await sq.proposalStatus(connection, multisigPda, index);
     if (status !== "Approved") throw new Error(`proposal #${index} is ${status}`);
-    log(`${step}: ${await sq.execute(connection, launcher, multisigPda, index)}`);
+    log(`token_locks upgraded: ${await sq.execute(connection, launcher, multisigPda, index)}`);
     break;
   }
 
   case "finalize": {
-    if (!values["i-understand-this-is-permanent"]) throw new Error("this permanently freezes both programs; re-run with --i-understand-this-is-permanent");
-    for (const id of ["3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE", tokenomics.programId.toBase58()]) {
+    if (!values["i-understand-this-is-permanent"]) throw new Error("this permanently freezes buyback_splitter; re-run with --i-understand-this-is-permanent");
+    for (const id of [tokenomics.programId.toBase58()]) {
       const out = execFileSync("solana", ["program", "set-upgrade-authority", id, "--final", "-u", connection.rpcEndpoint, "-k", process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`], { encoding: "utf8" });
       log(out.trim());
     }
@@ -366,14 +344,14 @@ switch (step) {
       for (const m of i.members) log(`  member ${m.key}  vote=${m.vote} initiate=${m.initiate} execute=${m.execute}`);
       for (const p of i.pending) log(`  PENDING proposal #${p.index}: ${p.status}`);
     }
-    if (state.realm) {
-      const r = await getRealm(connection, new PublicKey(state.realm));
-      log(`realm authority: ${r.account.authority?.toBase58() ?? "none"}  community mint: ${r.account.communityMint.toBase58()}`);
+    for (const [name, id] of [["buyback_splitter", tokenomics.programId], ["token_locks", new PublicKey(LOCKS_PROGRAM)]] as const) {
+      const pd = (await connection.getAccountInfo(PublicKey.findProgramAddressSync([id.toBuffer()], BPF_UPGRADEABLE)[0]))?.data;
+      log(`${name} upgrade authority: ${pd ? (pd[12] === 1 ? new PublicKey(pd.subarray(13, 45)).toBase58() : "none (frozen)") : "not deployed"}`);
     }
     break;
   }
 
   default:
-    console.log("steps: multisig | coin-propose | approve | coin-execute | init | realm | treasury | handover-propose | handover-execute | finalize | status");
+    console.log("steps: preflight | multisig | coin-propose | approve | coin-execute | init | treasury | handover-propose | handover-execute | timelock-propose | timelock-execute | locks-authority | finalize | status | locks-upgrade-propose | locks-upgrade-execute");
 }
 void PUMP_FEES_PROGRAM;

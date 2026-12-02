@@ -133,9 +133,6 @@ pub const TREASURY_LOCK_SEED: u64 = 1;
 pub const TREASURY_LOCK_ADDRESS: Pubkey = pubkey!("Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa");
 /// The treasury lock must unlock at exactly 2028-01-01 00:00:00 UTC.
 pub const TREASURY_UNLOCK_TS: i64 = 1_830_297_600;
-/// SPL Governance (Realms) program and account types (verified on mainnet).
-pub const SPL_GOVERNANCE_PROGRAM_ID: Pubkey = pubkey!("GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw");
-pub const GOV_ACCOUNT_REALM_V2: u8 = 16;
 /// Anchor discriminator of token_locks `TimeLock` = sha256("account:TimeLock")[..8].
 pub const TIMELOCK_DISCRIMINATOR: [u8; 8] = [254, 6, 114, 1, 127, 220, 253, 110];
 /// Swap routers the keeper may use for buybacks / LP rebalancing. Hard-coded: no admin can

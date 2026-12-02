@@ -1,12 +1,10 @@
 // One-time launch setup. Run as the program UPGRADE AUTHORITY (KEYPAIR=...).
 //
 //   TOKEN_MINT=<mint> KEEPER=<pubkey> PUBLISHER=<pubkey> node scripts/setup.ts init
-//   node scripts/setup.ts treasury --authority <Squads vault> --realm <your Realms DAO>
-//       Creates the canonical treasury lock: unlocks exactly 2028-01-01 00:00 UTC, pinned forever
-//       to ONE Realm whose voting token is your project token. The multisig's only power: nominate
-//       a governance account of that Realm (acceptable after 7 days). Only that DAO can withdraw.
-//       Creates the canonical 1-year treasury lock (must be run by the TREASURY_CREATOR wallet,
-//       seed 1 → Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa) and pins it as the 5% SOL treasury.
+//   node scripts/setup.ts treasury --authority <Squads vault>
+//       Creates the canonical treasury lock (run by the TREASURY_CREATOR wallet, seed 1 →
+//       Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa): unlocks exactly 2028-01-01 00:00 UTC; the
+//       multisig vault is its authority (withdraws only after unlock) — and pins it as the 5% SOL treasury.
 //   The 5% dev SOL wallet is hard-coded in the program (DEV_WALLET) and set automatically by `init`.
 //   Treasury and dev shares are SOL only — no project tokens are locked or vested at launch.
 //   node scripts/setup.ts handover --multisig <squads vault>     (then accept from the multisig)
@@ -25,7 +23,6 @@ const { positionals, values } = parseArgs({
   options: {
     authority: { type: "string" },
     multisig: { type: "string" },
-    realm: { type: "string" },
   },
 });
 
@@ -78,22 +75,20 @@ switch (positionals[0]) {
   }
 
   case "treasury": {
-    // 1-year lock; authority should be your multisig now, later a governance PDA.
+    // Locked until 2028-01-01; authority = the multisig vault (a future DAO can be handed it later).
     const seed = 1n; // canonical treasury seed (TREASURY_LOCK_SEED in the program)
     const authority = new PublicKey(values.authority ?? signer.publicKey.toBase58());
     const unlockTs = 1_830_297_600; // 2028-01-01 00:00:00 UTC (pinned in buyback_splitter)
-    if (!values.realm) throw new Error("--realm <Realms DAO address> is required (create it first; community token = your mint)");
-    const realm = new PublicKey(values.realm);
     const [timelock] = PublicKey.findProgramAddressSync(
       [Buffer.from("timelock"), signer.publicKey.toBuffer(), new BN(seed.toString()).toArrayLike(Buffer, "le", 8)],
       locks.programId,
     );
     if (!(await connection.getAccountInfo(timelock))) {
-      await locks.methods.createTimelock(toBN(seed), toBN(unlockTs), authority).accountsPartial({ creator: signer.publicKey, realm }).rpc();
+      await locks.methods.createTimelock(toBN(seed), toBN(unlockTs), authority).accountsPartial({ creator: signer.publicKey }).rpc();
     }
-    console.log("timelock:", timelock.toBase58(), "unlocks", new Date(unlockTs * 1000).toISOString(), "DAO realm", realm.toBase58());
+    console.log("timelock:", timelock.toBase58(), "unlocks", new Date(unlockTs * 1000).toISOString(), "authority", authority.toBase58());
     // Pin it as the destination of the 5% SOL treasury share (one-time, admin only).
-    const sig = await tokenomics.methods.setTreasury().accountsPartial({ admin: signer.publicKey, treasury: timelock, realm }).rpc();
+    const sig = await tokenomics.methods.setTreasury().accountsPartial({ admin: signer.publicKey, treasury: timelock }).rpc();
     console.log("5% SOL treasury share now flows into the timelock:", sig);
     break;
   }

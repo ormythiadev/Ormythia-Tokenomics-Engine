@@ -1,26 +1,24 @@
-//! Governance treasury lock.
+//! Treasury lock.
 //!
 //! `TimeLock` — the 5% treasury share of incoming SOL is sent here by
-//! `buyback_splitter`. Rules (permanent once this program is made immutable):
-//!   * The unlock time is fixed at creation and can NEVER be changed.
-//!   * The DAO is pinned at creation: `realm` = one specific SPL Governance (Realms)
-//!     Realm. Only a Governance account of THAT realm can ever take control — not
-//!     any other DAO, even one built on the same token.
-//!   * The initial `authority` (your Squads multisig) has exactly ONE power:
-//!     nominate a Governance account of the pinned realm (or cancel a nomination).
-//!     The nominee can accept only after NOMINATION_DELAY (7 days), by signing
-//!     through an executed DAO proposal.
-//!   * Withdrawals require the authority to be that DAO's governance AND the lock
-//!     to have expired. A multisig or any wallet can never withdraw.
+//! `buyback_splitter`. Rules of this version:
+//!   * The unlock time is fixed at creation (the treasury: 2028-01-01 00:00 UTC) and no
+//!     instruction can change it. Nothing can leave the lock before then.
+//!   * `authority` (the Squads multisig vault) may withdraw only after the unlock time.
+//!   * Handing the lock to another authority (e.g. a future DAO's governance account) is
+//!     two-step: nominate, then the nominee signs to accept, at least 7 days later. The
+//!     watchdog alerts on every nomination.
+//!
+//! This program is deliberately kept UPGRADEABLE, with the upgrade authority held by
+//! the Squads multisig (48h time lock), so a governance framework can be added later.
+//! That also means the multisig could ship an upgrade that changes these rules: the
+//! 2028 date is enforced by code that the multisig controls (time-locked, visible
+//! on-chain, and alerted by the watchdog), not by immutable code.
 //!
 //! No project tokens are allocated to it at launch.
 //!
 //! (The 5% developer share is paid in SOL monthly by `buyback_splitter`; there is
 //! no token vesting.)
-//!
-//! Deploy this program, verify the build, then make it immutable
-//! (`solana program set-upgrade-authority <ID> --final`) so nobody — including
-//! you or the multisig — can ever change these rules.
 
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
@@ -30,12 +28,6 @@ declare_id!("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE");
 pub const TIMELOCK_SEED: &[u8] = b"timelock";
 /// Time a nomination must stand before the nominated governance can accept it.
 pub const NOMINATION_DELAY_SECS: i64 = 7 * 24 * 60 * 60;
-/// SPL Governance account types (first byte), verified on mainnet.
-pub const GOV_ACCOUNT_REALM_V2: u8 = 16;
-pub const GOV_ACCOUNT_GOVERNANCE_V2: u8 = 18;
-/// SPL Governance (Realms) program. Only accounts it owns (Governance accounts, which
-/// sign via executed DAO proposals) can become the authority or withdraw.
-pub const SPL_GOVERNANCE_PROGRAM_ID: Pubkey = pubkey!("GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw");
 
 #[program]
 pub mod token_locks {
@@ -43,7 +35,7 @@ pub mod token_locks {
 
     // ───────────────────────────── TimeLock ─────────────────────────────
 
-    /// `realm` must be an existing SPL Governance Realm; it is pinned forever.
+    /// Creates a lock. `realm` is reserved for a future governance version and starts empty.
     pub fn create_timelock(
         ctx: Context<CreateTimeLock>,
         seed: u64,
@@ -52,16 +44,9 @@ pub mod token_locks {
     ) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         require!(unlock_ts > now, LockError::InvalidSchedule);
-        {
-            let realm = ctx.accounts.realm.to_account_info();
-            let data = realm.try_borrow_data()?;
-            require!(
-                *realm.owner == SPL_GOVERNANCE_PROGRAM_ID && data.first() == Some(&GOV_ACCOUNT_REALM_V2),
-                LockError::NotGovernance
-            );
-        }
+        require!(authority != Pubkey::default(), LockError::Unauthorized);
         let l = &mut ctx.accounts.timelock;
-        l.realm = ctx.accounts.realm.key();
+        l.realm = Pubkey::default();
         l.pending_since = 0;
         l.creator = ctx.accounts.creator.key();
         l.authority = authority;
@@ -78,9 +63,8 @@ pub mod token_locks {
         Ok(())
     }
 
-    /// Step 1 of handing control to governance: the current authority nominates an
-    /// SPL Governance account. This is the multisig's ONLY power over the lock.
-    /// Pass `Pubkey::default()` to cancel a pending nomination.
+    /// Step 1 of handing the lock over: the current authority nominates a new one
+    /// (e.g. a DAO governance account). Pass `Pubkey::default()` to cancel.
     pub fn propose_timelock_authority(ctx: Context<TimeLockAuthority>, new_authority: Pubkey) -> Result<()> {
         let l = &mut ctx.accounts.timelock;
         l.pending_authority = new_authority;
@@ -93,8 +77,7 @@ pub mod token_locks {
         Ok(())
     }
 
-    /// Step 2 — the nominated governance account accepts (signs via an executed DAO
-    /// proposal). Rejected unless it is owned by the SPL Governance program.
+    /// Step 2 — the nominee accepts by signing, no sooner than 7 days after the nomination.
     pub fn accept_timelock_authority(ctx: Context<AcceptTimeLockAuthority>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let l = &mut ctx.accounts.timelock;
@@ -102,15 +85,6 @@ pub mod token_locks {
             now >= l.pending_since.saturating_add(NOMINATION_DELAY_SECS),
             LockError::NominationDelay
         );
-        {
-            // Must be a GovernanceV2 account of the PINNED realm.
-            let gov = ctx.accounts.new_authority.to_account_info();
-            let data = gov.try_borrow_data()?;
-            require!(
-                data.len() >= 33 && data[0] == GOV_ACCOUNT_GOVERNANCE_V2 && data[1..33] == l.realm.to_bytes(),
-                LockError::WrongRealm
-            );
-        }
         l.authority = ctx.accounts.new_authority.key();
         l.pending_authority = Pubkey::default();
         emit!(TimeLockAuthorityChanged {
@@ -178,7 +152,7 @@ pub struct TimeLock {
     pub created_ts: i64,
     pub unlock_ts: i64,
     pub bump: u8,
-    /// The only Realms DAO whose governance can ever control this lock.
+    /// Reserved for a future governance version (Pubkey::default() today).
     pub realm: Pubkey,
     /// When the current nomination was made (acceptable after NOMINATION_DELAY_SECS).
     pub pending_since: i64,
@@ -199,8 +173,6 @@ pub struct CreateTimeLock<'info> {
         bump
     )]
     pub timelock: Account<'info, TimeLock>,
-    /// CHECK: validated in handler as an SPL Governance RealmV2 account.
-    pub realm: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
 }
 
@@ -225,7 +197,6 @@ pub struct AcceptTimeLockAuthority<'info> {
         constraint = timelock.pending_authority == new_authority.key() @ LockError::Unauthorized
     )]
     pub timelock: Account<'info, TimeLock>,
-    #[account(constraint = *new_authority.to_account_info().owner == SPL_GOVERNANCE_PROGRAM_ID @ LockError::NotGovernance)]
     pub new_authority: Signer<'info>,
 }
 
@@ -237,7 +208,6 @@ pub struct WithdrawTimeLockTokens<'info> {
         has_one = authority @ LockError::Unauthorized
     )]
     pub timelock: Account<'info, TimeLock>,
-    #[account(constraint = *authority.to_account_info().owner == SPL_GOVERNANCE_PROGRAM_ID @ LockError::NotGovernance)]
     pub authority: Signer<'info>,
     pub mint: InterfaceAccount<'info, Mint>,
     /// Treasury deposits go to this ATA (owner = timelock PDA). Anyone can top it up.
@@ -262,9 +232,8 @@ pub struct WithdrawTimeLockSol<'info> {
         has_one = authority @ LockError::Unauthorized
     )]
     pub timelock: Account<'info, TimeLock>,
-    #[account(constraint = *authority.to_account_info().owner == SPL_GOVERNANCE_PROGRAM_ID @ LockError::NotGovernance)]
     pub authority: Signer<'info>,
-    /// CHECK: any SOL recipient chosen by the governance proposal.
+    /// CHECK: any SOL recipient chosen by the authority.
     #[account(mut)]
     pub destination: UncheckedAccount<'info>,
 }
@@ -305,10 +274,6 @@ pub enum LockError {
     StillLocked,
     #[msg("Insufficient funds")]
     InsufficientFunds,
-    #[msg("Authority must be an SPL Governance (Realms) governance account")]
-    NotGovernance,
-    #[msg("Governance account does not belong to the pinned Realm")]
-    WrongRealm,
     #[msg("Nomination must stand for 7 days before it can be accepted")]
     NominationDelay,
 }

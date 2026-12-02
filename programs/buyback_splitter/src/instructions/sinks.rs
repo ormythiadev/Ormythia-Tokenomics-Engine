@@ -17,16 +17,14 @@ pub struct SetTreasury<'info> {
     #[account(mut, seeds = [CONFIG_SEED], bump = config.bumps.config, has_one = admin @ TokenomicsError::Unauthorized)]
     pub config: Box<Account<'info, Config>>,
     pub admin: Signer<'info>,
-    /// CHECK: must be the canonical treasury TimeLock (address, owner, type and lock length checked).
+    /// CHECK: must be the canonical treasury TimeLock (address, owner, type and unlock date checked).
     #[account(address = TREASURY_LOCK_ADDRESS @ TokenomicsError::InvalidTreasury)]
     pub treasury: UncheckedAccount<'info>,
-    /// CHECK: the Realm pinned inside the lock; validated in handler.
-    pub realm: UncheckedAccount<'info>,
 }
 
-/// One-time: points the 5% SOL share at the canonical treasury lock. Only accepted if
-/// the lock unlocks at exactly 2028-01-01 00:00 UTC and its pinned DAO is a Realms
-/// Realm whose voting (community) token is THIS project's token. Never redirectable.
+/// One-time: points the 5% SOL share at the canonical treasury lock (fixed address:
+/// token_locks PDA of the launch wallet, seed 1). Only accepted if the lock unlocks at
+/// exactly 2028-01-01 00:00 UTC. Never redirectable afterwards.
 pub fn set_treasury(ctx: Context<SetTreasury>) -> Result<()> {
     let c = &mut ctx.accounts.config;
     require!(c.treasury == Pubkey::default(), TokenomicsError::AlreadySet);
@@ -38,15 +36,6 @@ pub fn set_treasury(ctx: Context<SetTreasury>) -> Result<()> {
     require!(data.len() >= 169 && data[..8] == TIMELOCK_DISCRIMINATOR, TokenomicsError::InvalidTreasury);
     let unlock = i64::from_le_bytes(data[120..128].try_into().unwrap());
     require!(unlock == TREASURY_UNLOCK_TS, TokenomicsError::InvalidTreasury);
-    let realm_key = Pubkey::new_from_array(data[129..161].try_into().unwrap());
-    let realm = &ctx.accounts.realm;
-    require_keys_eq!(realm.key(), realm_key, TokenomicsError::InvalidTreasury);
-    require_keys_eq!(*realm.owner, SPL_GOVERNANCE_PROGRAM_ID, TokenomicsError::InvalidTreasury);
-    let rd = realm.try_borrow_data()?;
-    require!(
-        rd.len() >= 33 && rd[0] == GOV_ACCOUNT_REALM_V2 && rd[1..33] == c.token_mint.to_bytes(),
-        TokenomicsError::InvalidTreasury
-    );
     c.treasury = t.key();
     emit!(TreasurySet { treasury: c.treasury });
     Ok(())

@@ -30,10 +30,7 @@ console.log(`coin ${mint.toBase58()} (${tp.equals(TOKEN_PROGRAM_ID) ? "SPL Token
 // ── setup exactly as on launch day ──
 console.log(run(["scripts/setup.ts", "init"]).split("\n").filter((l) => /initialized/.test(l)).join("\n"));
 {
-  const { createRealmIxs } = await import("../../src/realm.ts");
-  const r = await createRealmIxs(connection, `Fork DAO ${Date.now()}`, mint, signer.publicKey, signer.publicKey, "1");
-  await provider.sendAndConfirm(new Transaction().add(...r.ixs));
-  console.log(run(["scripts/setup.ts", "treasury", "--realm", r.realm.toBase58()]).split("\n").filter((l) => /flows into/.test(l)).join("\n"));
+  console.log(run(["scripts/setup.ts", "treasury"]).split("\n").filter((l) => /flows into/.test(l)).join("\n"));
 }
 
 // ── permissionless graduation detection ──

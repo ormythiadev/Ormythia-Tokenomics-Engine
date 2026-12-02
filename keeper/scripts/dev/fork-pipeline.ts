@@ -7,7 +7,6 @@
 import { execFileSync } from "node:child_process";
 import { PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { ata, canonicalPool, connect, env, pdas, tokenAmount, tokenProgramOf } from "../../src/chain.ts";
-import { createRealmIxs } from "../../src/realm.ts";
 
 const { connection, signer, provider, tokenomics } = connect();
 if (!/127\.0\.0\.1|localhost/.test(connection.rpcEndpoint)) throw new Error("fork only");
@@ -26,9 +25,7 @@ const check = (name: string, ok: boolean, detail: string) => {
 
 // launch-day setup
 run(["scripts/setup.ts", "init"]);
-const r = await createRealmIxs(connection, `Pipeline DAO ${Date.now()}`, mint, signer.publicKey, signer.publicKey, "1");
-await provider.sendAndConfirm(new Transaction().add(...r.ixs));
-run(["scripts/setup.ts", "treasury", "--realm", r.realm.toBase58()]);
+run(["scripts/setup.ts", "treasury"]);
 await T.methods.registerGraduation().accountsPartial({ pool: pool.pool }).rpc();
 // 10 SOL of creator fees waiting in the revenue PDA
 await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: signer.publicKey, toPubkey: P.revenue, lamports: 10e9 })));
