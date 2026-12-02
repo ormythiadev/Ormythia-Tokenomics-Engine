@@ -332,6 +332,7 @@ impl Env {
                 pool_base_vault: if self.config().graduated { Some(self.config().pool_base_vault) } else { None },
                 pool_quote_vault: if self.config().graduated { Some(self.config().pool_quote_vault) } else { None },
                 payer: *payer,
+                instructions_sysvar: solana_instructions_sysvar::ID,
                 token_program: spl_token::ID,
                 associated_token_program: anchor_spl::associated_token::ID,
                 system_program: anchor_lang::system_program::ID,
@@ -617,6 +618,61 @@ fn bought_tokens_route_50_25_25() {
     assert_eq!(env.token_balance(&ata(&pda(&[REWARDS_SEED]), &m, &spl_token::ID)), 250_000);
     assert_eq!(env.token_balance(&ata(&pda(&[AIRDROP_SEED]), &m, &spl_token::ID)), 250_000);
     assert_eq!(env.token_balance(&ata(&pda(&[BUYBACK_SEED]), &m, &spl_token::ID)), 0);
+}
+
+#[test]
+fn swaps_must_be_the_only_instruction_in_their_transaction() {
+    let mut env = Env::new();
+    env.initialize();
+    let bb = pda(&[BUYBACK_SEED]);
+    let m = env.mint;
+    let wsol_mint = anchor_spl::token::spl_token::native_mint::ID;
+    // LiteSVM has no native-mint account; add the standard one.
+    let mut data = vec![0u8; spl_token::state::Mint::LEN];
+    spl_token::state::Mint { decimals: 9, is_initialized: true, ..Default::default() }.pack_into_slice(&mut data);
+    let lamports = env.svm.minimum_balance_for_rent_exemption(data.len());
+    env.svm
+        .set_account(wsol_mint, solana_account::Account { lamports, data, owner: spl_token::ID, executable: false, rent_epoch: 0 })
+        .unwrap();
+    env.create_ata(&bb, &wsol_mint);
+    env.create_ata(&bb, &m);
+    env.fund_revenue(10 * SOL);
+    env.split().unwrap();
+    let k = env.keeper.insecure_clone();
+    let buyback = |data: Vec<u8>| Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::ExecuteBuyback {
+            config: pda(&[CONFIG_SEED]),
+            keeper: k.pubkey(),
+            ops: pda(&[OPS_SEED]),
+            instructions_sysvar: solana_instructions_sysvar::ID,
+            buyback_vault: bb,
+            buyback_wsol: ata(&bb, &wsol_mint, &spl_token::ID),
+            buyback_token: ata(&bb, &m, &spl_token::ID),
+            token_mint: m,
+            wsol_mint,
+            pool: None,
+            pool_base_vault: None,
+            pool_quote_vault: None,
+            router_program: JUPITER_V6_PROGRAM_ID,
+            token_program: spl_token::ID,
+            spl_token_program: spl_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data,
+    };
+    let data = buyback_splitter::instruction::ExecuteBuyback { amount_in: SOL, min_tokens_out: 1, router_data: vec![] }.data();
+    // A keeper trying to move the price in the same transaction is refused before any swap.
+    let pump_price = system_instruction::transfer(&k.pubkey(), &k.pubkey(), 1);
+    let err = env.send(&[pump_price, buyback(data.clone())], &[&k]).unwrap_err();
+    assert!(err.contains("NotSoleInstruction"), "{err}");
+    let err = env.send(&[buyback(data.clone()), system_instruction::transfer(&k.pubkey(), &k.pubkey(), 2)], &[&k]).unwrap_err();
+    assert!(err.contains("NotSoleInstruction"), "{err}");
+    // Alone (plus compute budget) it passes the guard and reaches the router CPI
+    // (which fails here only because LiteSVM has no Jupiter program).
+    let err = env.send(&[buyback(data)], &[&k]).unwrap_err();
+    assert!(!err.contains("NotSoleInstruction") && !err.contains("Cooldown"), "{err}");
 }
 
 /// Places a fake canonical PumpSwap pool (owned by PumpSwap) with the given reserves

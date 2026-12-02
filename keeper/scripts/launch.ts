@@ -17,6 +17,7 @@
 //   timelock-propose / timelock-execute   after launch: every multisig action must wait
 //                   `squads.postLaunchTimeLockSeconds` (default 48h) before it can execute
 //   finalize        PERMANENTLY freeze both programs (needs --i-understand-this-is-permanent)
+//   preflight       mainnet readiness checks (run before every launch step; refuses on problems)
 //   status          print everything
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -25,7 +26,8 @@ import { parseArgs } from "node:util";
 import { BN, Program } from "@anchor-lang/core";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, type TransactionInstruction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { MintMaxVoteWeightSource, withCreateRealm, getRealm } from "@solana/spl-governance";
+import { getRealm } from "@solana/spl-governance";
+import { createRealmIxs } from "../src/realm.ts";
 import { connect, loadKeypair, pdas } from "../src/chain.ts";
 import { sharingConfigOf, PUMP_FEES_PROGRAM, PUMP_PROGRAM } from "../src/pumpfees.ts";
 import * as sq from "../src/squads.ts";
@@ -158,17 +160,7 @@ switch (step) {
   case "realm": {
     const mint = new PublicKey(need("mint"));
     const vault = new PublicKey(need("vault"));
-    const ixs: TransactionInstruction[] = [];
-    const realm = await withCreateRealm(
-      ixs, GOV, 3, cfg.dao.name, vault, mint, launcher.publicKey, undefined,
-      MintMaxVoteWeightSource.FULL_SUPPLY_FRACTION, new BN(cfg.dao.minCommunityTokensToCreateGovernance) as any,
-    );
-    // Pump coins are Token-2022. SPL Governance ≥3.1.2 supports that, but the JS SDK hard-codes
-    // the classic Token program in slot 6 of create_realm — swap in the mint's real token program.
-    const mintOwner = (await connection.getAccountInfo(mint))!.owner;
-    for (const ix of ixs) {
-      if (ix.programId.equals(GOV) && ix.keys[6]?.pubkey.equals(TOKEN_PROGRAM_ID)) ix.keys[6] = { ...ix.keys[6], pubkey: mintOwner };
-    }
+    const { realm, ixs } = await createRealmIxs(connection, cfg.dao.name, mint, vault, launcher.publicKey, cfg.dao.minCommunityTokensToCreateGovernance);
     await sq.sendV0(connection, launcher, ixs);
     state.realm = realm.toBase58();
     save();
@@ -234,6 +226,58 @@ switch (step) {
     }
     state.finalized = true;
     save();
+    break;
+  }
+
+  case "preflight": {
+    const problems: string[] = [];
+    const okp = (m: string) => log(`OK    ${m}`);
+    const bad = (m: string) => problems.push(m);
+    const placeholders = JSON.stringify(cfg).match(/<[^>]+>/g);
+    if (placeholders) bad(`launch.config.json still has placeholders: ${[...new Set(placeholders)].join(", ")}`);
+    else okp("launch.config.json filled in");
+    const genesis = await connection.getGenesisHash();
+    const isMainnet = genesis === "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+    if (cfg.cluster === "mainnet-beta" && !isMainnet) bad(`RPC_URL is not mainnet (genesis ${genesis})`);
+    else okp(`cluster ${isMainnet ? "mainnet-beta" : cfg.cluster}`);
+    const TREASURY_CREATOR = "Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D";
+    if (launcher.publicKey.toBase58() !== TREASURY_CREATOR) bad(`KEYPAIR is ${launcher.publicKey.toBase58()}; the treasury lock requires ${TREASURY_CREATOR}`);
+    else okp("deploy wallet = treasury creator Evic8y…");
+    const bal = (await connection.getBalance(launcher.publicKey)) / 1e9;
+    const needSol = state.multisig ? 1 : 9;
+    if (bal < needSol) bad(`deploy wallet has ${bal} SOL; need ≥ ${needSol} SOL for the remaining steps`);
+    else okp(`deploy wallet balance ${bal} SOL`);
+    const keys = [launcher.publicKey.toBase58(), ...cfg.squads.voters, cfg.bots.keeper, cfg.bots.publisher];
+    const dupes = keys.filter((k, i) => keys.indexOf(k) !== i);
+    if (dupes.length) bad(`the same wallet is used for more than one role: ${[...new Set(dupes)].join(", ")} — deploy, voter, keeper and publisher must all differ`);
+    else okp("deploy / voter / keeper / publisher wallets are all distinct");
+    if (cfg.squads.threshold < 1 || cfg.squads.threshold > cfg.squads.voters.length) bad("bad squads threshold");
+    if ((cfg.squads.postLaunchTimeLockSeconds ?? 0) < 86_400) bad("postLaunchTimeLockSeconds should be ≥ 24h (48h recommended)");
+    else okp(`post-launch Squads time lock ${(cfg.squads.postLaunchTimeLockSeconds / 3600).toFixed(0)}h`);
+    for (const role of ["keeper", "publisher"]) {
+      if (/^</.test(cfg.bots[role])) continue; // placeholder, already reported
+      const b = (await connection.getBalance(new PublicKey(cfg.bots[role])).catch(() => 0)) / 1e9;
+      if (b < 0.05) bad(`${role} wallet has ${b} SOL (fund ≥ 0.1 SOL for fees)`);
+      else okp(`${role} wallet funded (${b} SOL)`);
+    }
+    if (!placeholders) {
+      try {
+        const meta = await (await fetch(cfg.coin.metadataUri.replace(/^ipfs:\/\//, "https://ipfs.io/ipfs/"), { signal: AbortSignal.timeout(15_000) })).json();
+        if (!meta.name || !meta.symbol || !meta.image) bad("coin metadata JSON is missing name/symbol/image");
+        else okp(`coin metadata reachable (${meta.name} / ${meta.symbol})`);
+      } catch (e) {
+        bad(`coin metadata not reachable: ${(e as Error).message}`);
+      }
+    }
+    for (const [name, id] of [["token_locks", "3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"], ["buyback_splitter", tokenomics.programId.toBase58()]]) {
+      const info = await connection.getAccountInfo(new PublicKey(id));
+      okp(`${name} ${info ? "deployed" : "NOT deployed yet (step 1)"}`);
+    }
+    if (problems.length) {
+      for (const p of problems) console.log(`   FAIL  ${p}`);
+      process.exit(1);
+    }
+    log("preflight passed");
     break;
   }
 

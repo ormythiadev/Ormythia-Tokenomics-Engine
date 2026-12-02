@@ -26,7 +26,13 @@ pub struct ExecuteBuyback<'info> {
         has_one = token_mint,
     )]
     pub config: Box<Account<'info, Config>>,
+    #[account(mut)]
     pub keeper: Signer<'info>,
+    #[account(init_if_needed, payer = keeper, space = 8 + OpsState::INIT_SPACE, seeds = [OPS_SEED], bump)]
+    pub ops: Box<Account<'info, OpsState>>,
+    /// CHECK: instructions sysvar (address-checked).
+    #[account(address = solana_instructions_sysvar::ID)]
+    pub instructions_sysvar: UncheckedAccount<'info>,
 
     #[account(mut, seeds = [BUYBACK_SEED], bump = config.bumps.buyback)]
     pub buyback_vault: SystemAccount<'info>,
@@ -80,6 +86,10 @@ pub fn execute_buyback<'info>(
     min_tokens_out: u64,
     router_data: Vec<u8>,
 ) -> Result<()> {
+    require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
+    let now = Clock::get()?.unix_timestamp;
+    ctx.accounts.ops.bump = ctx.bumps.ops;
+    enforce_cooldown(&mut ctx.accounts.ops.last_buyback_ts, now)?;
     let c = &ctx.accounts.config;
     require!(!c.paused, TokenomicsError::Paused);
     require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
@@ -132,6 +142,36 @@ pub fn execute_buyback<'info>(
         tokens_out,
         graduated: c.graduated,
     });
+    Ok(())
+}
+
+/// Blocks same-transaction manipulation: the calling instruction must be top-level (not a
+/// CPI) and the transaction may contain nothing else except compute-budget instructions —
+/// so a keeper can't move the pool price before/after our swap or deposit in the same tx.
+pub fn require_sole_instruction(ix_sysvar: &AccountInfo) -> Result<()> {
+    use solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
+    require!(
+        anchor_lang::solana_program::instruction::get_stack_height() == 1,
+        TokenomicsError::NotSoleInstruction
+    );
+    let current = load_current_index_checked(ix_sysvar)? as usize;
+    let mut i = 0usize;
+    while let Ok(ix) = load_instruction_at_checked(i, ix_sysvar) {
+        let ok = if i == current {
+            ix.program_id == crate::ID
+        } else {
+            ix.program_id == COMPUTE_BUDGET_PROGRAM_ID
+        };
+        require!(ok, TokenomicsError::NotSoleInstruction);
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Enforces SWAP_COOLDOWN_SECS for the given timestamp slot and stamps it with `now`.
+pub fn enforce_cooldown(last: &mut i64, now: i64) -> Result<()> {
+    require!(now >= last.saturating_add(SWAP_COOLDOWN_SECS), TokenomicsError::Cooldown);
+    *last = now;
     Ok(())
 }
 
@@ -274,7 +314,13 @@ pub struct RebalanceLp<'info> {
         constraint = config.graduated @ TokenomicsError::NotGraduated,
     )]
     pub config: Box<Account<'info, Config>>,
+    #[account(mut)]
     pub keeper: Signer<'info>,
+    #[account(init_if_needed, payer = keeper, space = 8 + OpsState::INIT_SPACE, seeds = [OPS_SEED], bump)]
+    pub ops: Box<Account<'info, OpsState>>,
+    /// CHECK: instructions sysvar (address-checked).
+    #[account(address = solana_instructions_sysvar::ID)]
+    pub instructions_sysvar: UncheckedAccount<'info>,
 
     #[account(mut, seeds = [LP_SEED], bump = config.bumps.lp)]
     pub lp_vault: SystemAccount<'info>,
@@ -319,6 +365,10 @@ pub fn rebalance_lp<'info>(
     min_tokens_out: u64,
     router_data: Vec<u8>,
 ) -> Result<()> {
+    require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
+    let now = Clock::get()?.unix_timestamp;
+    ctx.accounts.ops.bump = ctx.bumps.ops;
+    enforce_cooldown(&mut ctx.accounts.ops.last_rebalance_ts, now)?;
     let c = &ctx.accounts.config;
     require!(!c.paused, TokenomicsError::Paused);
     require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
@@ -440,6 +490,9 @@ pub struct RouteBoughtTokens<'info> {
 
     #[account(mut)]
     pub payer: Signer<'info>,
+    /// CHECK: instructions sysvar (address-checked).
+    #[account(address = solana_instructions_sysvar::ID)]
+    pub instructions_sysvar: UncheckedAccount<'info>,
     #[account(address = config.token_program)]
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
@@ -451,6 +504,8 @@ pub struct RouteBoughtTokens<'info> {
 /// 50/50 → daily airdrops / weekly rewards. Before graduation (no pool price yet)
 /// the LP share is a fixed 50%.
 pub fn route_bought_tokens(ctx: Context<RouteBoughtTokens>) -> Result<()> {
+    // Reads live pool reserves after graduation → no same-tx reserve manipulation.
+    require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
     let total = ctx.accounts.buyback_token.amount;
     require!(total > 0, TokenomicsError::NoTokensToRoute);
 

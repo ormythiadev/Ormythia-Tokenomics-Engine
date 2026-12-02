@@ -36,7 +36,7 @@ Squads charges no multisig creation fee (checked on mainnet).
 2. Multisig = **solo**: voter `DkUoDn…RXAFy`, threshold 1 (already set in `keeper/launch.config.json`). Put that wallet on a hardware device and keep ~0.05 SOL in it for approval fees.
 3. Create **keeper** and **publisher** hot wallets: `solana-keygen new -o keeper.json` (and `publisher.json`).
 4. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
-5. Fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
+5. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
    ```bash
    export RPC_URL=<paid mainnet RPC> KEYPAIR=~/.config/solana/id.json
    ```
@@ -98,7 +98,7 @@ Rehearsed: with it on, an approved transfer out of the vault was refused (`TimeL
 | Every | Command | Wallet |
 |---|---|---|
 | 10 min | `TOKEN_MINT=<mint> node scripts/crank.ts` — collects Pump creator fees → revenue PDA (bonding curve or PumpSwap, automatically), splits 50/40/5/5, routes bought tokens, releases dev SOL from the 1st, detects graduation | keeper |
-| as SOL builds up | `node scripts/buyback.ts` (pre-graduation via Jupiter) / `node scripts/buyback.ts --via pumpswap` (after graduation); send through Jito or a protected RPC | keeper |
+| every 15 min, after graduation | `node scripts/buyback.ts --via pumpswap` — pre-graduation buybacks are **disabled** (no pool to price-check against); buyback SOL waits for graduation. Swaps and LP actions must be alone in their transaction (Jito tips in a separate bundle transaction) and are rate-limited to one per 15 min | keeper |
 | after graduation | `node scripts/lp.ts` (rebalance surplus SOL, deposit, burn LP) | keeper |
 | hourly | `node scripts/snapshot.ts` (holder balances for scoring) | any |
 | weekly / daily | `weekly.ts` / `daily.ts` → upload JSON → `--publish --uri` → `push-claims.ts` | publisher |
@@ -119,6 +119,11 @@ Both programs get upgrade authority **none**. From then on nobody — you, the m
 3. After 7 days, a DAO proposal executes `accept_timelock_authority`. The multisig then has no treasury power at all.
 4. Squads proposal: set the Realm authority to that governance, so the DAO governs itself.
 5. From 2028-01-01, only DAO proposals can withdraw treasury funds.
+
+## Mainnet ops hardening
+
+- Per-role env templates are in `keeper/ops/` (`keeper.env`, `publisher.env`, `watchdog.env`) with an example crontab. Each job loads **only its own key**. Keep the keeper, publisher, deploy and `DkUoDn…` keys on different machines or devices, and keep only fee SOL in the bot wallets.
+- Use a private paid RPC for the bots. The watchdog can use any RPC, and you can publish it so holders run it too.
 
 ## Protecting the reward and airdrop vaults
 

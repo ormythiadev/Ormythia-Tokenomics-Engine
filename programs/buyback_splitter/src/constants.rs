@@ -87,6 +87,12 @@ pub const MIN_CHALLENGE_PERIOD: [i64; 2] = [24 * 60 * 60, 6 * 60 * 60];
 pub const MAX_PAYOUT_BPS: [u64; 2] = [5_000, 500];
 pub const MIN_CLAIM_WINDOW: i64 = 7 * 24 * 60 * 60;
 pub const MAX_CLAIM_WINDOW: i64 = 365 * 24 * 60 * 60;
+/// Minimum seconds between two buybacks, and between two LP rebalances (rate-limits any
+/// value a compromised keeper could extract with repeated swaps).
+pub const SWAP_COOLDOWN_SECS: i64 = 15 * 60;
+#[constant]
+pub const OPS_SEED: &[u8] = b"ops";
+pub const COMPUTE_BUDGET_PROGRAM_ID: Pubkey = pubkey!("ComputeBudget111111111111111111111111111111");
 /// Lamports the swap router may spend from the buyback PDA (e.g. temp-account rent).
 pub const MAX_ROUTER_LAMPORT_SPEND: u64 = 10_000_000;
 

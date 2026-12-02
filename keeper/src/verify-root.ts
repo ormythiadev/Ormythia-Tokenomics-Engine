@@ -44,7 +44,12 @@ export function verifyDistribution(chain: OnChainDistribution, file: Distributio
   if (root !== chain.root) issues.push(`ROOT MISMATCH: data file hashes to ${root.slice(0, 16)}…, chain has ${chain.root.slice(0, 16)}…`);
   if (sol !== chain.totalSol) issues.push(`SOL total ${sol} ≠ on-chain ${chain.totalSol}`);
   if (tok !== chain.totalTokens) issues.push(`token total ${tok} ≠ on-chain ${chain.totalTokens}`);
-  const cap = (total: bigint) => (total * BigInt(opts.maxLeafShareBps)) / 10_000n;
+  // Adaptive: with few recipients a big share is normal. Equal holdings with one wallet at the
+  // max 3× (age × activity) multiplier gives it 3/(n+2) of the epoch — flag only above
+  // max(configured, 3/(n+2)).
+  const n = Math.max(file.leaves.length, 1);
+  const shareBps = Math.max(opts.maxLeafShareBps, Math.ceil(30_000 / (n + 2)));
+  const cap = (total: bigint) => (total * BigInt(shareBps)) / 10_000n;
   for (const l of file.leaves) {
     if (chain.totalSol > 0n && BigInt(l.sol) > cap(chain.totalSol)) issues.push(`${l.claimant} gets ${Number((BigInt(l.sol) * 10_000n) / chain.totalSol) / 100}% of the SOL`);
     if (chain.totalTokens > 0n && BigInt(l.tokens) > cap(chain.totalTokens)) issues.push(`${l.claimant} gets ${Number((BigInt(l.tokens) * 10_000n) / chain.totalTokens) / 100}% of the tokens`);

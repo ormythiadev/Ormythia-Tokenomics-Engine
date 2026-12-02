@@ -29,7 +29,12 @@ console.log(`coin ${mint.toBase58()} (${tp.equals(TOKEN_PROGRAM_ID) ? "SPL Token
 
 // ── setup exactly as on launch day ──
 console.log(run(["scripts/setup.ts", "init"]).split("\n").filter((l) => /initialized/.test(l)).join("\n"));
-console.log(run(["scripts/setup.ts", "treasury"]).split("\n").filter((l) => /flows into/.test(l)).join("\n"));
+{
+  const { createRealmIxs } = await import("../../src/realm.ts");
+  const r = await createRealmIxs(connection, `Fork DAO ${Date.now()}`, mint, signer.publicKey, signer.publicKey, "1");
+  await provider.sendAndConfirm(new Transaction().add(...r.ixs));
+  console.log(run(["scripts/setup.ts", "treasury", "--realm", r.realm.toBase58()]).split("\n").filter((l) => /flows into/.test(l)).join("\n"));
+}
 
 // ── permissionless graduation detection ──
 await T.methods.registerGraduation().accountsPartial({ pool: pool.pool }).rpc();
@@ -63,23 +68,15 @@ try {
 const bought = (await tokenAmount(connection, ata(P.buyback, mint, tp))) - tokBefore;
 check("execute_buyback via PumpSwap CPI", minOut > 0n && bought >= minOut, buyErr || `${bought} tokens for ${Number(amountIn) / 1e9} SOL (simulated ${simOut}, min ${minOut})`);
 
-// price guard: a min_out far above market must be rejected
-let guardOk = false;
+// cooldown: a second buyback right away must be refused (15-minute rate limit)
+let cooldownErr = "";
 try {
-  const bad = await buildPumpSwapBuy(provider, mint, tp, P.buyback, 100_000_000n, 1n);
-  await T.methods
-    .executeBuyback(toBN(100_000_000n), toBN(expected * 10n), bad.data)
-    .accountsPartial({
-      keeper: signer.publicKey, buybackWsol: wsolAta(P.buyback), buybackToken: ata(P.buyback, mint, tp), tokenMint: mint, wsolMint: NATIVE_MINT,
-      pool: pool.pool, poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault, routerProgram: PUMPSWAP_PROGRAM_ID, tokenProgram: tp, splTokenProgram: TOKEN_PROGRAM_ID,
-    })
-    .remainingAccounts(bad.keys.map((k) => ({ ...k, isSigner: false })))
-    .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 })])
-    .rpc();
-} catch {
-  guardOk = true;
+  const again = await buildBuybackViaPumpSwap(provider, tokenomics, signer.publicKey, mint, tp, 100_000_000n, 100);
+  await provider.sendAndConfirm(new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), again.ix));
+} catch (e: any) {
+  cooldownErr = String(e.message ?? e);
 }
-check("unrealistic min-out rejected", guardOk, "");
+check("second buyback within 15 min refused", /Cooldown/.test(cooldownErr), cooldownErr.match(/Cooldown[^.]*/)?.[0] ?? "NOT refused");
 
 // ── route bought tokens: LP value-matched to LP SOL at the pool ratio, rest 50/50 ──
 const lpSolBefore = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));

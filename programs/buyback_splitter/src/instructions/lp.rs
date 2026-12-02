@@ -29,6 +29,9 @@ pub struct DepositLpAndBurn<'info> {
     pub config: Box<Account<'info, Config>>,
     #[account(mut)]
     pub keeper: Signer<'info>,
+    /// CHECK: instructions sysvar (address-checked).
+    #[account(address = solana_instructions_sysvar::ID)]
+    pub instructions_sysvar: UncheckedAccount<'info>,
 
     #[account(mut, seeds = [LP_SEED], bump = config.bumps.lp)]
     pub lp_vault: SystemAccount<'info>,
@@ -95,6 +98,7 @@ pub fn deposit_lp_and_burn<'info>(
     max_base_amount_in: u64,
     max_quote_amount_in: u64,
 ) -> Result<()> {
+    crate::instructions::buyback::require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
     let a = &mut *ctx.accounts;
     require!(!a.config.paused, TokenomicsError::Paused);
     require!(lp_token_amount_out > 0, TokenomicsError::InvalidParam);

@@ -192,3 +192,12 @@ impl Distribution {
         Self::BITMAP_OFFSET + Self::bitmap_len(num_leaves)
     }
 }
+
+/// Rate-limit bookkeeping for keeper actions (separate account so `Config` keeps its layout).
+#[account]
+#[derive(InitSpace)]
+pub struct OpsState {
+    pub last_buyback_ts: i64,
+    pub last_rebalance_ts: i64,
+    pub bump: u8,
+}

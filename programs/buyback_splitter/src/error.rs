@@ -82,4 +82,8 @@ pub enum TokenomicsError {
     RebalanceTooLarge,
     #[msg("Distribution exceeds the per-epoch payout cap (weekly 50%, daily 5% of free balance)")]
     PayoutCapExceeded,
+    #[msg("Swap/LP instructions must be the only instruction in the transaction (besides compute budget) and called directly")]
+    NotSoleInstruction,
+    #[msg("Cooldown: wait 15 minutes between swaps")]
+    Cooldown,
 }

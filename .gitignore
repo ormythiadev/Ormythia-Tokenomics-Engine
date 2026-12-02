@@ -14,3 +14,4 @@ keeper/data
 # launch secrets/state (keep backups elsewhere)
 keeper/launch-state.*.json
 keeper/*.keypair.json
+keeper/ops/*.env

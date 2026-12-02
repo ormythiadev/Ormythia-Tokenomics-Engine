@@ -765,6 +765,7 @@ dependencies = [
  "anchor-spl",
  "litesvm",
  "solana-account",
+ "solana-instructions-sysvar 3.0.1",
  "solana-keypair",
  "solana-message",
  "solana-sha256-hasher",

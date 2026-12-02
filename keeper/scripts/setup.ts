@@ -39,7 +39,10 @@ switch (positionals[0]) {
     const params = {
       maxSwapLamports: toBN(BigInt(env("MAX_SWAP_LAMPORTS", String(5e9)))),
       maxSlippageBps: Number(env("MAX_SLIPPAGE_BPS", "300")),
-      allowPreGraduationBuyback: env("ALLOW_PRE_GRAD_BUYBACK", "true") === "true",
+      // OFF by default: before graduation there is no pool to price-check a swap against, so a
+      // compromised keeper could route buyback SOL through a hostile pool. Buyback SOL simply
+      // accumulates until graduation, then runs through the price-guarded PumpSwap path.
+      allowPreGraduationBuyback: env("ALLOW_PRE_GRAD_BUYBACK", "false") === "true",
       minEpochInterval: [toBN(6 * DAY), toBN(20 * 3600)],
       challengePeriod: [toBN(Number(env("CHALLENGE_WEEKLY_SECS", String(24 * 3600)))), toBN(Number(env("CHALLENGE_DAILY_SECS", String(6 * 3600))))],
       claimWindow: [toBN(90 * DAY), toBN(30 * DAY)],

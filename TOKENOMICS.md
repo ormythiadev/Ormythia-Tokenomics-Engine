@@ -1,6 +1,6 @@
 # Tokenomics engine — design & runbook
 
-> **Launching?** Follow [LAUNCH.md](LAUNCH.md) — the step-by-step mainnet runbook (Squads multisig, coin minted by the multisig, fee lock, DAO, treasury, bots, freeze), rehearsed end-to-end on a mainnet fork.
+> **Auditing?** See [AUDIT.md](AUDIT.md). **Launching?** Follow [LAUNCH.md](LAUNCH.md) — the step-by-step mainnet runbook (Squads multisig, coin minted by the multisig, fee lock, DAO, treasury, bots, freeze), rehearsed end-to-end on a mainnet fork.
 
 Two on-chain programs plus an off-chain keeper:
 
