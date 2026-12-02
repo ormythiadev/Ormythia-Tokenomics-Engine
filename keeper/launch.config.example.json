@@ -1,0 +1,22 @@
+{
+  "cluster": "mainnet-beta",
+  "squads": {
+    "voters": ["<your voter wallet 1>", "<your voter wallet 2>", "<your voter wallet 3>"],
+    "threshold": 2,
+    "timeLockSeconds": 0,
+    "vaultFundingSol": 0.1
+  },
+  "coin": {
+    "name": "<Coin Name>",
+    "symbol": "<TICKER>",
+    "metadataUri": "<https://… metadata JSON (name, symbol, description, image)>"
+  },
+  "dao": {
+    "name": "<Coin Name> DAO",
+    "minCommunityTokensToCreateGovernance": "10000000000000"
+  },
+  "bots": {
+    "keeper": "<keeper hot wallet>",
+    "publisher": "<publisher hot wallet>"
+  }
+}
