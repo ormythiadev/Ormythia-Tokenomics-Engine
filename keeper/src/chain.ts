@@ -24,17 +24,9 @@ export function loadKeypair(path: string): Keypair {
   return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(p, "utf8"))));
 }
 
-/** The signer: KEYPAIR_JSON (the key itself, e.g. a sealed Railway variable), else KEYPAIR =
- * a keypair file path, or KEYPAIR=ephemeral for read-only jobs like the watchdog. */
-export function loadSigner(keypairEnv = "KEYPAIR"): Keypair {
-  if (keypairEnv === "KEYPAIR" && process.env.KEYPAIR_JSON) return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(process.env.KEYPAIR_JSON)));
-  const p = env(keypairEnv, "~/.config/solana/id.json");
-  return p === "ephemeral" ? Keypair.generate() : loadKeypair(p);
-}
-
-/** RPC_URL, KEYPAIR / KEYPAIR_JSON (signer for this script) */
+/** RPC_URL, KEYPAIR (signer for this script) */
 export function connect(keypairEnv = "KEYPAIR") {
-  const signer = loadSigner(keypairEnv);
+  const signer = loadKeypair(env(keypairEnv, "~/.config/solana/id.json"));
   // HELIUS_REBATES=on → backrun rebates paid to this bot's wallet (src/fees.ts)
   const connection = new Connection(withRebateAddress(env("RPC_URL", "http://127.0.0.1:8899"), signer.publicKey.toBase58()), "confirmed");
   const provider = new AnchorProvider(connection, new Wallet(signer), { commitment: "confirmed" });

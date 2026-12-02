@@ -1,7 +1,5 @@
 # Hosting the bots: Helius RPC + servers
 
-> **Two ways to host:** this guide (your own VPS + systemd) or **[RAILWAY.md](RAILWAY.md)** (managed containers). Sections 0–1 (vault, Helius) apply to both.
-
 This guide sets up the **keeper** (every-minute pipeline), the **publisher** (hourly snapshot plus the weekly/daily reward roots) and the **watchdog** (read-only alerts). Everything here is scripted in `keeper/ops/server/`. Do steps 1–4 **before launch day**, because the bot addresses go into `launch.config.json`. Turn the bots on in step 5, right after `launch.ts init`.
 
 ## What you'll have
