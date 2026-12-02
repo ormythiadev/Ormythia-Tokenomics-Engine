@@ -1,26 +1,23 @@
-//! Token locks for the launch:
-//!   * `TimeLock` — treasury PDA locked for 1 year; after unlock it is controlled by
-//!     `authority`, which you can hand to a Realms/SPL-Governance PDA later.
-//!     Mint-agnostic: it can hold the project token, SOL, or anything else.
-//!   * `Vesting`  — developer allocation, fully funded up front, non-revocable,
-//!     releasing one equal tranche at 00:00 UTC on the 1st of each month.
-//!     `release` is permissionless so a crank can pay out on the 1st automatically.
+//! Governance treasury lock.
+//!
+//! `TimeLock` — the 5% treasury share of incoming SOL is sent here by
+//! `buyback_splitter` and stays locked for 1 year (the lock can only be extended).
+//! After unlock it is controlled by `authority`, which you hand to a
+//! Realms/SPL-Governance PDA later. No project tokens are allocated to it at launch.
+//!
+//! (The 5% developer share is paid in SOL monthly by `buyback_splitter`; there is
+//! no token vesting.)
 //!
 //! Deploy this program, verify the build, then make it immutable
 //! (`solana program set-upgrade-authority <ID> --final`) so nobody — including
 //! you — can ever change the lock rules. That is what gives holders confidence.
 
 use anchor_lang::prelude::*;
-use anchor_spl::associated_token::AssociatedToken;
 use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
-
-pub mod date;
 
 declare_id!("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE");
 
 pub const TIMELOCK_SEED: &[u8] = b"timelock";
-pub const VESTING_SEED: &[u8] = b"vesting";
-pub const MAX_VESTING_MONTHS: u16 = 120;
 
 #[program]
 pub mod token_locks {
@@ -126,115 +123,6 @@ pub mod token_locks {
         });
         Ok(())
     }
-
-    // ───────────────────────────── Vesting ─────────────────────────────
-
-    /// Funds the full allocation now. First tranche unlocks 00:00 UTC on the 1st of
-    /// (`start_year`, `start_month`); one equal tranche per month for `num_months`.
-    /// Use a later start for a cliff (e.g. start 6 months out).
-    pub fn create_vesting(
-        ctx: Context<CreateVesting>,
-        seed: u64,
-        beneficiary: Pubkey,
-        total_amount: u64,
-        start_year: u16,
-        start_month: u8,
-        num_months: u16,
-    ) -> Result<()> {
-        require!(total_amount > 0, LockError::InvalidSchedule);
-        require!((1..=12).contains(&start_month), LockError::InvalidSchedule);
-        require!(num_months > 0 && num_months <= MAX_VESTING_MONTHS, LockError::InvalidSchedule);
-        let now = Clock::get()?.unix_timestamp;
-        // No back-dating: the first tranche can't be in a month that already started.
-        require!(
-            date::month_index(start_year, start_month) > date::month_index_of_ts(now),
-            LockError::InvalidSchedule
-        );
-
-        token_interface::transfer_checked(
-            CpiContext::new(
-                ctx.accounts.token_program.key(),
-                TransferChecked {
-                    from: ctx.accounts.funder_token.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.vault.to_account_info(),
-                    authority: ctx.accounts.creator.to_account_info(),
-                },
-            ),
-            total_amount,
-            ctx.accounts.mint.decimals,
-        )?;
-
-        let v = &mut ctx.accounts.vesting;
-        v.creator = ctx.accounts.creator.key();
-        v.beneficiary = beneficiary;
-        v.mint = ctx.accounts.mint.key();
-        v.seed = seed;
-        v.total_amount = total_amount;
-        v.released = 0;
-        v.start_year = start_year;
-        v.start_month = start_month;
-        v.num_months = num_months;
-        v.created_ts = now;
-        v.bump = ctx.bumps.vesting;
-
-        emit!(VestingCreated {
-            vesting: v.key(),
-            beneficiary,
-            total_amount,
-            first_release_ts: date::first_of_month_ts(date::month_index(start_year, start_month)),
-            num_months,
-        });
-        Ok(())
-    }
-
-    /// Permissionless crank: pays out every tranche unlocked so far.
-    pub fn release(ctx: Context<Release>) -> Result<()> {
-        let now = Clock::get()?.unix_timestamp;
-        let v = &ctx.accounts.vesting;
-        let k = date::unlocked_tranches(now, date::month_index(v.start_year, v.start_month), v.num_months);
-        let vested = date::vested_amount(v.total_amount, k, v.num_months);
-        let amount = vested.checked_sub(v.released).ok_or(LockError::Math)?;
-        require!(amount > 0, LockError::NothingToRelease);
-
-        let creator = v.creator;
-        let seed = v.seed.to_le_bytes();
-        let signer: &[&[&[u8]]] = &[&[VESTING_SEED, creator.as_ref(), &seed, &[v.bump]]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.key(),
-                TransferChecked {
-                    from: ctx.accounts.vault.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.beneficiary_token.to_account_info(),
-                    authority: ctx.accounts.vesting.to_account_info(),
-                },
-                signer,
-            ),
-            amount,
-            ctx.accounts.mint.decimals,
-        )?;
-
-        let v = &mut ctx.accounts.vesting;
-        v.released += amount;
-        emit!(VestingReleased {
-            vesting: v.key(),
-            amount,
-            tranches_unlocked: k,
-            released_total: v.released,
-        });
-        Ok(())
-    }
-
-    /// Beneficiary may move future payouts to a new wallet (e.g. lost-key rotation).
-    pub fn change_beneficiary(ctx: Context<ChangeBeneficiary>, new_beneficiary: Pubkey) -> Result<()> {
-        ctx.accounts.vesting.beneficiary = new_beneficiary;
-        emit!(BeneficiaryChanged {
-            vesting: ctx.accounts.vesting.key(),
-            beneficiary: new_beneficiary
-        });
-        Ok(())
-    }
 }
 
 // ───────────────────────────── State ─────────────────────────────
@@ -248,22 +136,6 @@ pub struct TimeLock {
     pub seed: u64,
     pub created_ts: i64,
     pub unlock_ts: i64,
-    pub bump: u8,
-}
-
-#[account]
-#[derive(InitSpace)]
-pub struct Vesting {
-    pub creator: Pubkey,
-    pub beneficiary: Pubkey,
-    pub mint: Pubkey,
-    pub seed: u64,
-    pub total_amount: u64,
-    pub released: u64,
-    pub start_year: u16,
-    pub start_month: u8,
-    pub num_months: u16,
-    pub created_ts: i64,
     pub bump: u8,
 }
 
@@ -347,85 +219,6 @@ pub struct WithdrawTimeLockSol<'info> {
     pub destination: UncheckedAccount<'info>,
 }
 
-#[derive(Accounts)]
-#[instruction(seed: u64)]
-pub struct CreateVesting<'info> {
-    #[account(mut)]
-    pub creator: Signer<'info>,
-    #[account(
-        init,
-        payer = creator,
-        space = 8 + Vesting::INIT_SPACE,
-        seeds = [VESTING_SEED, creator.key().as_ref(), &seed.to_le_bytes()],
-        bump
-    )]
-    pub vesting: Account<'info, Vesting>,
-    #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
-    #[account(
-        init,
-        payer = creator,
-        associated_token::mint = mint,
-        associated_token::authority = vesting,
-        associated_token::token_program = token_program,
-    )]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
-    #[account(mut, token::mint = mint, token::authority = creator, token::token_program = token_program)]
-    pub funder_token: InterfaceAccount<'info, TokenAccount>,
-    pub token_program: Interface<'info, TokenInterface>,
-    pub associated_token_program: Program<'info, AssociatedToken>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct Release<'info> {
-    #[account(
-        mut,
-        seeds = [VESTING_SEED, vesting.creator.as_ref(), &vesting.seed.to_le_bytes()],
-        bump = vesting.bump,
-        has_one = mint,
-    )]
-    pub vesting: Account<'info, Vesting>,
-    #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
-    #[account(
-        mut,
-        associated_token::mint = mint,
-        associated_token::authority = vesting,
-        associated_token::token_program = token_program,
-    )]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
-    /// CHECK: must equal vesting.beneficiary.
-    #[account(address = vesting.beneficiary @ LockError::Unauthorized)]
-    pub beneficiary: UncheckedAccount<'info>,
-    #[account(
-        init_if_needed,
-        payer = payer,
-        associated_token::mint = mint,
-        associated_token::authority = beneficiary,
-        associated_token::token_program = token_program,
-    )]
-    pub beneficiary_token: InterfaceAccount<'info, TokenAccount>,
-    /// Anyone (e.g. a cron bot) can crank the release and pay the fee.
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    pub token_program: Interface<'info, TokenInterface>,
-    pub associated_token_program: Program<'info, AssociatedToken>,
-    pub system_program: Program<'info, System>,
-}
-
-#[derive(Accounts)]
-pub struct ChangeBeneficiary<'info> {
-    #[account(
-        mut,
-        seeds = [VESTING_SEED, vesting.creator.as_ref(), &vesting.seed.to_le_bytes()],
-        bump = vesting.bump,
-        has_one = beneficiary @ LockError::Unauthorized,
-    )]
-    pub vesting: Account<'info, Vesting>,
-    pub beneficiary: Signer<'info>,
-}
-
 // ───────────────────────────── Events / errors ─────────────────────────────
 
 #[event]
@@ -450,26 +243,6 @@ pub struct TimeLockWithdrawn {
     pub mint: Pubkey,
     pub amount: u64,
 }
-#[event]
-pub struct VestingCreated {
-    pub vesting: Pubkey,
-    pub beneficiary: Pubkey,
-    pub total_amount: u64,
-    pub first_release_ts: i64,
-    pub num_months: u16,
-}
-#[event]
-pub struct VestingReleased {
-    pub vesting: Pubkey,
-    pub amount: u64,
-    pub tranches_unlocked: u16,
-    pub released_total: u64,
-}
-#[event]
-pub struct BeneficiaryChanged {
-    pub vesting: Pubkey,
-    pub beneficiary: Pubkey,
-}
 
 #[error_code]
 pub enum LockError {
@@ -479,10 +252,6 @@ pub enum LockError {
     InvalidSchedule,
     #[msg("Still locked")]
     StillLocked,
-    #[msg("Nothing to release yet")]
-    NothingToRelease,
     #[msg("Insufficient funds")]
     InsufficientFunds,
-    #[msg("Math error")]
-    Math,
 }

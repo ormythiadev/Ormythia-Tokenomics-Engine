@@ -77,6 +77,36 @@ pub fn split_tokens(amount: u64) -> Option<TokenSplit> {
     })
 }
 
+/// Tokens the LP vault still needs so that its SOL (`lp_sol`) and tokens (`lp_have`)
+/// pair exactly at the pool ratio base_reserve / quote_reserve. Capped at `total`.
+/// Zero if the vault already holds enough tokens.
+pub fn matched_lp_tokens(
+    total: u64,
+    lp_have: u64,
+    lp_sol: u64,
+    base_reserve: u64,
+    quote_reserve: u64,
+) -> Option<u64> {
+    if quote_reserve == 0 {
+        return None;
+    }
+    let needed = ((lp_sol as u128) * (base_reserve as u128)).div_ceil(quote_reserve as u128);
+    let deficit = needed.saturating_sub(lp_have as u128);
+    Some(deficit.min(total as u128) as u64)
+}
+
+/// `to_lp` to the LP vault, the remainder 50/50 → daily airdrop / weekly rewards.
+pub fn split_tokens_with_lp(total: u64, to_lp: u64) -> Option<TokenSplit> {
+    let rest = total.checked_sub(to_lp)?;
+    let to_airdrop = mul_div(rest, AIRDROP_TOKEN_BPS, BPS_DENOMINATOR)?;
+    let to_rewards = rest.checked_sub(to_airdrop)?;
+    Some(TokenSplit {
+        to_lp,
+        to_rewards,
+        to_airdrop,
+    })
+}
+
 pub fn mul_div(a: u64, b: u64, c: u64) -> Option<u64> {
     if c == 0 {
         return None;
@@ -207,6 +237,21 @@ mod tests {
                 amt as u128
             );
         }
+    }
+
+    #[test]
+    fn lp_tokens_match_lp_sol_at_pool_ratio() {
+        // Pool: 1_000_000 tokens / 100 SOL-units → 10_000 tokens per unit.
+        // LP vault holds 3 units of SOL and no tokens → needs 30_000 tokens.
+        assert_eq!(matched_lp_tokens(100_000, 0, 3, 1_000_000, 100), Some(30_000));
+        // Already holds 10_000 → needs 20_000 more.
+        assert_eq!(matched_lp_tokens(100_000, 10_000, 3, 1_000_000, 100), Some(20_000));
+        // Holds more than enough → 0 to LP, everything to airdrop/rewards.
+        assert_eq!(matched_lp_tokens(100_000, 50_000, 3, 1_000_000, 100), Some(0));
+        // Not enough bought → everything goes to LP.
+        assert_eq!(matched_lp_tokens(5_000, 0, 3, 1_000_000, 100), Some(5_000));
+        let s = split_tokens_with_lp(100_000, 30_000).unwrap();
+        assert_eq!((s.to_lp, s.to_airdrop, s.to_rewards), (30_000, 35_000, 35_000));
     }
 
     #[test]

@@ -1,18 +1,16 @@
 // One-time launch setup. Run as the program UPGRADE AUTHORITY (KEYPAIR=...).
 //
 //   TOKEN_MINT=<mint> KEEPER=<pubkey> PUBLISHER=<pubkey> node scripts/setup.ts init
-//   node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]
+//   node scripts/setup.ts treasury [--authority <multisig>]
 //       Creates the canonical 1-year treasury lock (must be run by the TREASURY_CREATOR wallet,
 //       seed 1 → Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa) and pins it as the 5% SOL treasury.
 //   The 5% dev SOL wallet is hard-coded in the program (DEV_WALLET) and set automatically by `init`.
-//   node scripts/setup.ts vesting  --amount 30000000000000 --beneficiary <dev> --start 2027-01 --months 12 [--seed 1]
+//   Treasury and dev shares are SOL only — no project tokens are locked or vested at launch.
 //   node scripts/setup.ts handover --multisig <squads vault>     (then accept from the multisig)
 import { parseArgs } from "node:util";
 import { PublicKey, Transaction } from "@solana/web3.js";
 import {
   createAssociatedTokenAccountIdempotentInstruction,
-  createTransferCheckedInstruction,
-  getMint,
   NATIVE_MINT,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
@@ -22,12 +20,7 @@ const DAY = 86_400;
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {
-    amount: { type: "string" },
     authority: { type: "string" },
-    beneficiary: { type: "string" },
-    start: { type: "string" },
-    months: { type: "string" },
-    seed: { type: "string", default: "1" },
     multisig: { type: "string" },
   },
 });
@@ -100,34 +93,9 @@ switch (positionals[0]) {
     }
     const finalLock: any = await (locks.account as any).timeLock.fetch(timelock);
     console.log("timelock:", timelock.toBase58(), "unlocks", new Date(Number(finalLock.unlockTs) * 1000).toISOString());
-    if (values.amount) {
-      const vault = ata(timelock, mint, tokenProgram);
-      const { decimals } = await getMint(connection, mint, undefined, tokenProgram);
-      const tx = new Transaction().add(
-        createAssociatedTokenAccountIdempotentInstruction(signer.publicKey, vault, timelock, mint, tokenProgram),
-        createTransferCheckedInstruction(ata(signer.publicKey, mint, tokenProgram), mint, vault, signer.publicKey, BigInt(values.amount), decimals, [], tokenProgram),
-      );
-      console.log("treasury tokens deposited:", await provider.sendAndConfirm(tx));
-    }
     // Pin it as the destination of the 5% SOL treasury share (one-time, admin only).
     const sig = await tokenomics.methods.setTreasury().accountsPartial({ admin: signer.publicKey, treasury: timelock }).rpc();
     console.log("5% SOL treasury share now flows into the timelock:", sig);
-    break;
-  }
-
-  case "vesting": {
-    const [y, m] = values.start!.split("-").map(Number);
-    const seed = BigInt(values.seed!);
-    const sig = await locks.methods
-      .createVesting(toBN(seed), new PublicKey(values.beneficiary!), toBN(BigInt(values.amount!)), y, m, Number(values.months))
-      .accountsPartial({
-        creator: signer.publicKey,
-        mint,
-        funderToken: ata(signer.publicKey, mint, tokenProgram),
-        tokenProgram,
-      })
-      .rpc();
-    console.log(`vesting created (first release ${values.start}-01 00:00 UTC):`, sig);
     break;
   }
 
@@ -139,5 +107,5 @@ switch (positionals[0]) {
   }
 
   default:
-    console.log("usage: setup.ts init | treasury | vesting | handover  (see header)");
+    console.log("usage: setup.ts init | treasury | handover  (see header)");
 }

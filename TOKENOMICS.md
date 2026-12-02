@@ -5,7 +5,7 @@ Two on-chain programs plus an off-chain keeper:
 | Component | Path | Purpose |
 |---|---|---|
 | `buyback_splitter` | `programs/buyback_splitter` | Revenue split, buybacks, LP add + burn, weekly rewards, daily airdrops, alpha-NFT drip |
-| `token_locks` | `programs/token_locks` | 1-year treasury timelock (handed to governance later), dev vesting paid on the 1st of each month |
+| `token_locks` | `programs/token_locks` | 1-year governance-treasury lock that receives the 5% treasury SOL (handed to governance later). No token allocations. |
 | keeper | `keeper/` | Holder scoring (size × age × activity), merkle roots, cranks, Jupiter buybacks, LP deposits |
 
 ## Money flow
@@ -23,9 +23,9 @@ Two on-chain programs plus an off-chain keeper:
             │               └─ 1/3 → lp_vault (SOL)                 │
             │                                                       ▼
             │                          bought tokens ── route_bought_tokens (anyone)
-            │                          ├─ 50% → lp_vault (tokens) ── deposit_lp_and_burn → PumpSwap, LP burned
-            │                          ├─ 25% → rewards_vault ─────── weekly token rewards (merkle)
-            │                          └─ 25% → airdrop_vault ─────── daily website-connect airdrop (merkle)
+            │                          ├─ LP share → lp_vault (tokens matching LP SOL at pool price) ── deposit_lp_and_burn → PumpSwap, LP burned
+            │                          ├─ ½ of remainder → rewards_vault ── weekly token rewards (merkle)
+            │                          └─ ½ of remainder → airdrop_vault ── daily website-connect airdrop (merkle)
             │
             ├─  5% → governance treasury = the token_locks 1-year TimeLock (SOL locked with it)
             └─  5% → dev_vault ── release_dev_sol: each month's SOL pays out 00:00 UTC on the 1st of the next month
@@ -33,7 +33,7 @@ Two on-chain programs plus an off-chain keeper:
 
 Of every 10 SOL in: 4.5 weekly rewards · 0.5 NFT reserve · 2.67 buyback swap · 1.33 LP · 0.5 treasury · 0.5 dev.
 
-Fixed in code (holders can verify they can never change): the 50/40/5/5 split, NFT reserve 10% of rewards SOL, 50 NFTs, LP SOL 1/3, LP tokens 50%, airdrop/rewards 50/50 of the rest.
+Fixed in code (holders can verify they can never change): the 50/40/5/5 split, NFT reserve 10% of rewards SOL, 50 NFTs, LP SOL 1/3, LP tokens = the value matching the LP SOL at the live pool price (fixed 50% before graduation), airdrop/rewards 50/50 of the rest.
 Admin-tunable within hard bounds: swap size cap, slippage guard, epoch cadence, challenge period, claim window.
 
 Sinks (hard-coded in `constants.rs`, so anyone can verify them):
@@ -60,13 +60,13 @@ Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0
 ## Decisions I made that you should confirm
 
 1. **Incoming SOL split 50 / 40 / 5 / 5** (rewards / buyback / treasury / dev) — hard-coded per your spec. Rounding dust goes to the buyback side.
-2. **LP ratio** — your draft code sent 12.5% of SOL to LP and 1/7 of tokens. Your written spec says 1/3 SOL to LP, 2/3 swapped, and half of the bought tokens (≈ the value of that 1/3 SOL) paired with it. **I implemented the written spec.** At deposit time, whichever side is short at the live pool price limits the deposit; the extra stays in the LP vault for the next deposit.
+2. **LP ratio** — per your spec, 1/3 of buyback SOL goes to LP with its *matching token value*; the remaining tokens split 50/50 airdrop/rewards. After graduation the program reads the pool reserves and sends the LP vault exactly the tokens that pair with its SOL. Before graduation (no pool price) it sends 50%. At current PumpSwap pricing that is ~60% of bought tokens to LP and ~20% each to airdrop/rewards.
 3. **Weekly rewards** pay SOL *and* tokens (the 25% token share from buybacks).
 4. **Scoring defaults** (all in `keeper/src/scoring.ts`): score = time-weighted balance × age bonus (up to 2× at 90 days) × activity bonus (up to +25% game, +25% community, by percentile). Activity multiplies holdings, so point-farming with an empty wallet earns nothing. Per-wallet cap is off by default (`maxShareBps`).
 5. **Daily airdrop** = 3.33%/day of the free airdrop vault, split across wallets that signed in to the game site that day, +10%/streak day (max 7), holders only.
 6. **Treasury SOL goes into the same 1-year TimeLock** as the treasury tokens, so it is locked and later governed together.
 7. **Dev SOL vests monthly**: SOL received during a calendar month (UTC) is released on the 1st of the next month; anyone can crank the release.
-8. **Dev token vesting is non-revocable** and fully funded at creation. The treasury timelock can only be extended, never shortened.
+8. **Treasury and dev shares are SOL only.** No project tokens go to the treasury or to dev vesting at launch. The treasury lock can only be extended, never shortened.
 
 ## What changed vs. your draft (bugs fixed)
 
@@ -102,7 +102,6 @@ export RPC_URL=<paid mainnet RPC> TOKEN_MINT=<mint>
 |---|---|---|
 | Once | `KEEPER=.. PUBLISHER=.. node scripts/setup.ts init` | upgrade authority |
 | Once | `node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]` (creates the canonical 1-year lock and pins it as the 5% SOL treasury) | `Evic8y…Zb9D` |
-| Once | `node scripts/setup.ts vesting --amount <raw> --beneficiary <dev> --start 2027-01 --months 12` | same |
 | Once | `node scripts/setup.ts handover --multisig <squads>` then `accept_admin` from Squads | admin |
 | Hourly | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
 | ~10 min | `VESTING_ACCOUNTS=<pda> node scripts/crank.ts` (also releases dev SOL from the 1st) | keeper |
@@ -122,7 +121,8 @@ Inputs from your platforms:
 | Mechanism | Where verified | Result |
 |---|---|---|
 | Revenue PDA split 50/40/5/5 (+90/10 NFT, 2/3–1/3 buyback/LP) | **devnet**, live SOL | exact to the lamport |
-| Bought-token routing 50/25/25 | devnet + mainnet fork | exact |
+| Bought-token routing (pre-grad 50%; post-grad LP value-matched, rest 50/50) | devnet + mainnet fork | exact; LP leftovers ≤ 0.54% |
+| Creator fees → revenue PDA via locked Pump fee sharing (bonding curve) | mainnet fork, real Pump programs | pass |
 | Weekly rewards: score → merkle → publish → push claims (SOL + tokens), double-claim refused | devnet | pass |
 | Daily airdrop: connects → merkle → claims, ≤ 3.33%/day | devnet | pass |
 | NFT reserve (10%) + drip (reserve/50 per NFT), re-claim refused | devnet | pass |
@@ -138,19 +138,21 @@ Re-run: `node keeper/scripts/dev/verify-devnet.ts` (devnet) and `keeper/scripts/
 - PumpSwap's published IDL is stale: buys need 3 extra trailing accounts — `pool_v2` = PDA(["pool-v2", mint]) and a buyback-fee recipient listed in `global_config` + its wSOL ATA. `keeper/src/pumpswap.ts` adds them.
 - PumpSwap pays ~81–84% of a fee-less constant-product quote on raw vault balances (confirmed on real mainnet buys). So min-out comes from **simulating the exact buyback tx** (`buildBuybackViaPumpSwap`, then −1%), and the on-chain guard tolerance must be ~2000 bps after graduation (cap raised to 3000).
 - LP deposits must use the pool's internal `lp_supply` (Pump burns migration LP, so the mint supply is ~0).
-- Because the bought-token half is worth less than the LP SOL half at PumpSwap's prices, **a SOL surplus accumulates in the LP vault** (~0.5 SOL per 1.33 SOL deposited in the fork). Needs a follow-up instruction to recycle it (see below).
+- At PumpSwap prices a fixed 50% of bought tokens is worth less than the LP SOL, which stranded ~38% of LP SOL. **Fixed:** LP tokens are now value-matched at the pool ratio; on the fork only 0.54% SOL / 0.50% tokens were left over (the deposit slippage buffer, carried to the next deposit).
 
 ## Launch: creator wallet & routing ALL creator fees to the revenue PDA
 
 Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionless, lockable route:
 
 1. **Create a Squads multisig** (v4) — this becomes `admin`/upgrade authority of `buyback_splitter`, authority of the treasury lock, and the coin's creator.
-2. **Create the coin** with `create_v2`, signed by a funded launch hot wallet (pays rent + dev buy), with the `creator` argument = the **Squads vault**. Do the dev buy in the same transaction to get the treasury/dev-vesting allocations.
+2. **Create the coin** with `create_v2`, signed by a funded launch hot wallet (pays rent and any initial buy), with the `creator` argument = the **Squads vault**. No tokens are reserved for treasury or dev.
 3. **From Squads, in one proposal:** `create_fee_sharing_config` (makes PDA ["sharing-config", mint] the coin's creator for both the bonding curve and, after graduation, `pool.coin_creator`) then `update_fee_shares_v2([{ address: 7MNSsXvw7ptJJUVcfHKupjhoKxkFuE6sGvoJfyCkN1cs, share_bps: 10000 }])`. That call **sets `admin_revoked = true`** — it can only be used once, so 100% of creator fees are pinned to the revenue PDA and nobody on the team can change it.
 4. **Automate the payout** (all permissionless — add to `crank.ts`): `sweep_creator_fee` → (after graduation) `transfer_creator_fees_to_pump_v2` → `distribute_creator_fees_v2`, which pays SOL straight into the revenue PDA, then `split_revenue`.
 5. **Hand off control:** `setup.ts handover --multisig <squads>` → accept from Squads; set the program upgrade authority to Squads; make `token_locks` immutable.
 
-**Still to prove before mainnet (do on a mainnet fork):** that a program PDA is accepted as the sole shareholder and receives `distribute_creator_fees_v2` payouts. Remaining platform trust: Pump's own `admin_set_creator_authority` and Community-Takeover admin powers are not documented as blocked after `admin_revoked`.
+**Verified on a mainnet fork** (`keeper/scripts/dev/fork-fee-sharing.ts`, real Pump programs): a fresh `create_v2` coin, fee sharing set to the **revenue PDA as sole 100% shareholder** and locked (`admin_revoked = true`), 6 SOL of bonding-curve trading, then sweep + `distribute_creator_fees_v2` cranked by an unrelated wallet → **+0.0178 SOL (0.30% of volume) landed in the revenue PDA** and `split_revenue` routed it onward. The creator was refused (`SharingConfigAdminRevoked`) and so was an outsider (`NotAuthorized`). `crank.ts` now runs sweep + distribute automatically.
+
+**Not yet tested:** the post-graduation path (PumpSwap creator fees → `transfer_creator_fees_to_pump_v2` → distribute). **Remaining platform trust:** Pump's fee program has `admin_cto_sharing_config` (community-takeover admin) and a global `admin_set_creator_authority`; nobody on your team can redirect fees, but Pump's own admins are not shown to be blocked.
 
 ## Launch checklist — must do before mainnet
 
@@ -158,8 +160,8 @@ Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionles
    `RPC_URL=<mainnet> node scripts/verify-pumpswap.ts <any already-graduated pump mint>` — every line must say OK.
    Re-check the `deposit` account order: `anchor idl fetch pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`.
 2. **Fork test** buyback + LP on a mainnet fork (you have `surfpool`) with a real graduated coin.
-3. **Revenue source**: a PDA can't sign Pump's creator-fee claim. Use a Squads multisig as the coin creator and forward claimed fees to `revenue_vault` (crank-able), or set the fee recipient to the revenue PDA if Pump's fee-sharing settings allow an arbitrary address.
-4. **Treasury & dev tokens**: Pump.fun gives the whole supply to the bonding curve, so there's no pre-mint. These allocations must come from your dev buy at launch, then be deposited into the timelock and vesting.
+3. **Revenue source**: creator fees reach the revenue PDA via Pump fee sharing locked at 100% (see above).
+4. **No token allocations**: treasury and dev receive SOL only (5% each of revenue); nothing is reserved from supply.
 5. **Key management**: admin = Squads multisig; keeper and publisher are separate hot keys with small SOL balances.
 6. **Make `token_locks` immutable** after verifying the deployed build (`solana program set-upgrade-authority <id> --final`). Put `buyback_splitter`'s upgrade authority on the multisig.
 7. **Exclusion list** for scoring: CEX wallets, team wallets, and any market-maker wallets (`--exclude`). Program vaults, the pool and the bonding curve are excluded automatically.
@@ -170,7 +172,7 @@ Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionles
 
 ```bash
 anchor build                                   # both programs
-cargo test -p buyback_splitter -p token_locks  # 14 unit + 10 LiteSVM integration tests
+cargo test -p buyback_splitter -p token_locks  # 11 unit + 10 LiteSVM integration tests
 cd keeper && npm test && npx tsc --noEmit      # 9 keeper tests + typecheck
 ```
 

@@ -77,14 +77,14 @@ for (const k of Object.keys(expect)) check(`split → ${k}`, d[k] === expect[k],
 check("split conserves every lamport", Object.values(d).reduce((a, b) => a + b, 0n) === total, `${total} in`);
 
 // ── 2. Buyback routing ───────────────────────────────────────────────────────
-console.log("\n── 2. Bought tokens → route_bought_tokens (buyback swap itself is verified on the mainnet fork)");
+console.log("\n── 2. Bought tokens → route_bought_tokens (pre-graduation: fixed 50% LP; post-graduation value-matching is verified on the mainnet fork)");
 const bought = 4_000_000_000n;
 const tok = { lp: ata(P.lp, mint, tp), rewards: ata(P.rewards, mint, tp), airdrop: ata(P.airdrop, mint, tp) };
 const tb: Record<string, bigint> = {};
 for (const [k, v] of Object.entries(tok)) tb[k] = await tokenAmount(connection, v);
 const mine = await getOrCreateAssociatedTokenAccount(connection, signer, mint, signer.publicKey, false, "confirmed", undefined, tp);
 await transfer(connection, signer, mine.address, ata(P.buyback, mint, tp), signer, bought, [], undefined, tp);
-await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp }).rpc();
+await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp, lpWsol: null, poolBaseVault: null, poolQuoteVault: null }).rpc();
 const te = { lp: bought / 2n, rewards: bought / 4n, airdrop: bought / 4n };
 for (const k of Object.keys(te) as (keyof typeof te)[]) {
   const got = (await tokenAmount(connection, tok[k])) - tb[k];

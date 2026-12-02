@@ -1,16 +1,17 @@
 // Permissionless housekeeping — run every ~10 minutes from cron / a scheduler:
+//   * pump creator fees      sweep + distribute_creator_fees_v2 → revenue PDA (fee-sharing coins)
 //   * split_revenue          when the revenue vault holds ≥ MIN_SPLIT_LAMPORTS (50/40/5/5)
 //   * release_dev_sol        dev's 5% SOL from completed months, from the 1st onward
 //   * route_bought_tokens    when the buyback token ATA holds bought tokens
 //   * register_graduation    once the canonical PumpSwap pool exists
-//   * release (vesting)      for each VESTING_ACCOUNTS entry; pays out on the 1st
 //   * close_distribution     for expired weekly/daily distributions (returns rent)
 //
-//   RPC_URL=... KEYPAIR=keeper.json TOKEN_MINT=... VESTING_ACCOUNTS=a,b node scripts/crank.ts
-import { PublicKey } from "@solana/web3.js";
-import { ata, canonicalPool, connect, env, pdas, spendableLamports, tokenAmount, tokenProgramOf } from "../src/chain.ts";
+//   RPC_URL=... KEYPAIR=keeper.json TOKEN_MINT=... node scripts/crank.ts
+import { PublicKey, Transaction } from "@solana/web3.js";
+import { buildSweepAndDistribute, sharingConfigOf } from "../src/pumpfees.ts";
+import { ata, canonicalPool, connect, env, pdas, spendableLamports, tokenAmount, tokenProgramOf, wsolAta } from "../src/chain.ts";
 
-const { connection, signer, tokenomics, locks } = connect();
+const { connection, signer, provider, tokenomics } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
 const P = pdas(tokenomics.programId);
@@ -25,6 +26,13 @@ async function attempt(label: string, fn: () => Promise<string>) {
 }
 
 const config: any = await (tokenomics.account as any).config.fetch(P.config);
+
+// Pull Pump creator fees into the revenue PDA first (only if the sharing config exists).
+if (!config.graduated && (await connection.getAccountInfo(sharingConfigOf(mint)))) {
+  await attempt("pump creator fees → revenue PDA", async () =>
+    provider.sendAndConfirm(new Transaction().add(...(await buildSweepAndDistribute(provider, signer.publicKey, mint, [P.revenue])))),
+  );
+}
 
 if ((await spendableLamports(connection, P.revenue)) >= minSplit) {
   await attempt("split_revenue", () => tokenomics.methods.splitRevenue().accountsPartial({ treasury: config.treasury }).rpc());
@@ -41,7 +49,18 @@ if (BigInt(config.devUnlocked.toString()) > 0n || (curMonth > Number(config.devM
 
 if ((await tokenAmount(connection, ata(P.buyback, mint, tokenProgram))) > 0n) {
   await attempt("route_bought_tokens", () =>
-    tokenomics.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram }).rpc(),
+    tokenomics.methods
+      .routeBoughtTokens()
+      .accountsPartial({
+        tokenMint: mint,
+        payer: signer.publicKey,
+        tokenProgram,
+        // after graduation, LP tokens are value-matched to LP SOL at the pool ratio
+        lpWsol: config.graduated ? wsolAta(P.lp) : null,
+        poolBaseVault: config.graduated ? config.poolBaseVault : null,
+        poolQuoteVault: config.graduated ? config.poolQuoteVault : null,
+      } as any)
+      .rpc(),
   );
 }
 
@@ -49,17 +68,6 @@ if (!config.graduated) {
   const { pool } = canonicalPool(mint, tokenProgram);
   const info = await connection.getAccountInfo(pool);
   if (info) await attempt("register_graduation", () => tokenomics.methods.registerGraduation().accountsPartial({ pool }).rpc());
-}
-
-for (const v of (process.env.VESTING_ACCOUNTS ?? "").split(",").filter(Boolean)) {
-  const vesting = new PublicKey(v);
-  const s: any = await (locks.account as any).vesting.fetch(vesting);
-  await attempt(`release ${v.slice(0, 6)}…`, () =>
-    locks.methods
-      .release()
-      .accountsPartial({ vesting, mint: s.mint, beneficiary: s.beneficiary, payer: signer.publicKey, tokenProgram })
-      .rpc(),
-  );
 }
 
 const now = Math.floor(Date.now() / 1000);

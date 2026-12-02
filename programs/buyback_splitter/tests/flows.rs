@@ -305,6 +305,9 @@ impl Env {
                 airdrop_vault: ad,
                 airdrop_token: ata(&ad, &m, &spl_token::ID),
                 token_mint: m,
+                lp_wsol: None,
+                pool_base_vault: if self.config().graduated { Some(self.config().pool_base_vault) } else { None },
+                pool_quote_vault: if self.config().graduated { Some(self.config().pool_quote_vault) } else { None },
                 payer: *payer,
                 token_program: spl_token::ID,
                 associated_token_program: anchor_spl::associated_token::ID,
@@ -585,6 +588,69 @@ fn bought_tokens_route_50_25_25() {
     assert_eq!(env.token_balance(&ata(&pda(&[BUYBACK_SEED]), &m, &spl_token::ID)), 0);
 }
 
+/// Places a fake canonical PumpSwap pool (owned by PumpSwap) with the given reserves
+/// and registers graduation, so routing can read a live pool ratio.
+fn stage_graduation(env: &mut Env, base_reserve: u64, quote_reserve: u64) {
+    let p = buyback_splitter::pumpswap::derive_canonical_pool(&env.mint, &spl_token::ID);
+    let acct = |owner: Pubkey, data: Vec<u8>, svm: &LiteSVM| solana_account::Account {
+        lamports: svm.minimum_balance_for_rent_exemption(data.len()).max(1),
+        data,
+        owner,
+        executable: false,
+        rent_epoch: 0,
+    };
+    let pool_acc = acct(PUMPSWAP_PROGRAM_ID, vec![1u8; 300], &env.svm);
+    env.svm.set_account(p.pool, pool_acc).unwrap();
+    let token_acc = |mint: Pubkey, amount: u64| {
+        let mut data = vec![0u8; spl_token::state::Account::LEN];
+        spl_token::state::Account {
+            mint,
+            owner: p.pool,
+            amount,
+            state: spl_token::state::AccountState::Initialized,
+            ..Default::default()
+        }
+        .pack_into_slice(&mut data);
+        data
+    };
+    let base = acct(spl_token::ID, token_acc(env.mint, base_reserve), &env.svm);
+    env.svm.set_account(p.base_vault, base).unwrap();
+    let quote = acct(spl_token::ID, token_acc(WSOL_MINT, quote_reserve), &env.svm);
+    env.svm.set_account(p.quote_vault, quote).unwrap();
+    let k = env.keeper.insecure_clone();
+    let ix = Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::RegisterGraduation { config: pda(&[CONFIG_SEED]), pool: p.pool }.to_account_metas(None),
+        data: buyback_splitter::instruction::RegisterGraduation {}.data(),
+    };
+    env.send(&[ix], &[&k]).unwrap();
+    assert!(env.config().graduated);
+}
+
+#[test]
+fn post_graduation_lp_tokens_match_lp_sol() {
+    let mut env = Env::new();
+    env.initialize();
+    env.fund_revenue(10 * SOL); // LP vault gets 1/3 of 40% = 1.333.. SOL
+    env.split().unwrap();
+    // Pool: 1_000_000_000 tokens per 1 SOL
+    stage_graduation(&mut env, 1_000_000_000_000_000, 1_000_000_000_000);
+    let lp_sol = env.lamports(&pda(&[LP_SEED])) - env.svm.minimum_balance_for_rent_exemption(0);
+    let needed = lp_sol as u128 * 1_000; // tokens per lamport
+    let bought = 5_000_000_000_000u64; // more than needed
+    env.buy_and_route(bought);
+    let m = env.mint;
+    let lp = env.token_balance(&ata(&pda(&[LP_SEED]), &m, &spl_token::ID));
+    assert_eq!(lp as u128, needed, "LP gets exactly the tokens matching its SOL");
+    let ad = env.token_balance(&ata(&pda(&[AIRDROP_SEED]), &m, &spl_token::ID));
+    let rw = env.token_balance(&ata(&pda(&[REWARDS_SEED]), &m, &spl_token::ID));
+    assert_eq!(ad + rw + lp, bought);
+    assert!(ad.abs_diff(rw) <= 1, "remainder split 50/50");
+    // LP already matched → next buy goes entirely to airdrop/rewards
+    env.buy_and_route(1_000_000);
+    assert_eq!(env.token_balance(&ata(&pda(&[LP_SEED]), &m, &spl_token::ID)), lp);
+}
+
 #[test]
 fn weekly_rewards_merkle_lifecycle() {
     let mut env = Env::new();
@@ -806,75 +872,4 @@ fn treasury_timelock_one_year() {
     set_clock(&mut env.svm, unlock);
     env.send(&[withdraw], &[&admin]).unwrap();
     assert_eq!(env.token_balance(&vault), 50_000_000 - 1);
-}
-
-#[test]
-fn dev_vesting_releases_on_the_first_of_each_month() {
-    let mut env = Env::new();
-    let admin = env.admin.insecure_clone();
-    let dev = Keypair::new().pubkey();
-    let seed = 7u64;
-    let vesting = locks_pda(&[token_locks::VESTING_SEED, admin.pubkey().as_ref(), &seed.to_le_bytes()]);
-    let vault = ata(&vesting, &env.mint, &spl_token::ID);
-    let total = 12_000_000u64;
-
-    let create = Instruction {
-        program_id: token_locks::ID,
-        accounts: token_locks::accounts::CreateVesting {
-            creator: admin.pubkey(),
-            vesting,
-            mint: env.mint,
-            vault,
-            funder_token: ata(&admin.pubkey(), &env.mint, &spl_token::ID),
-            token_program: spl_token::ID,
-            associated_token_program: anchor_spl::associated_token::ID,
-            system_program: anchor_lang::system_program::ID,
-        }
-        .to_account_metas(None),
-        data: token_locks::instruction::CreateVesting {
-            seed,
-            beneficiary: dev,
-            total_amount: total,
-            start_year: 2027,
-            start_month: 1,
-            num_months: 12,
-        }
-        .data(),
-    };
-    env.send(&[create], &[&admin]).unwrap();
-    assert_eq!(env.token_balance(&vault), total);
-
-    let release = Instruction {
-        program_id: token_locks::ID,
-        accounts: token_locks::accounts::Release {
-            vesting,
-            mint: env.mint,
-            vault,
-            beneficiary: dev,
-            beneficiary_token: ata(&dev, &env.mint, &spl_token::ID),
-            payer: admin.pubkey(),
-            token_program: spl_token::ID,
-            associated_token_program: anchor_spl::associated_token::ID,
-            system_program: anchor_lang::system_program::ID,
-        }
-        .to_account_metas(None),
-        data: token_locks::instruction::Release {}.data(),
-    };
-    let dev_ata = ata(&dev, &env.mint, &spl_token::ID);
-    let jan_1_2027 = 1_798_761_600; // 2027-01-01 00:00:00 UTC
-    set_clock(&mut env.svm, jan_1_2027 - 1);
-    assert!(env.send(&[release.clone()], &[&admin]).is_err(), "Dec 31 23:59:59 → nothing");
-    set_clock(&mut env.svm, jan_1_2027);
-    env.send(&[release.clone()], &[&admin]).unwrap();
-    assert_eq!(env.token_balance(&dev_ata), 1_000_000);
-    assert!(env.send(&[release.clone()], &[&admin]).is_err(), "no double release in same month");
-    // Skip ahead to 2027-04-15 → Feb, Mar, Apr tranches all release at once
-    set_clock(&mut env.svm, 1_806_537_600 + 14 * DAY); // 2027-04-01 + 14d
-    env.send(&[release.clone()], &[&admin]).unwrap();
-    assert_eq!(env.token_balance(&dev_ata), 4_000_000);
-    // Far future → everything
-    set_clock(&mut env.svm, jan_1_2027 + 800 * DAY);
-    env.send(&[release], &[&admin]).unwrap();
-    assert_eq!(env.token_balance(&dev_ata), total);
-    assert_eq!(env.token_balance(&vault), 0);
 }

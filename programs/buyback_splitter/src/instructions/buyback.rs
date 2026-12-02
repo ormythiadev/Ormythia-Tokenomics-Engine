@@ -207,7 +207,7 @@ pub fn execute_buyback<'info>(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// route_bought_tokens — permissionless split of bought tokens.
+// route_bought_tokens — permissionless split of bought tokens (LP value-matched).
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Accounts)]
@@ -262,6 +262,20 @@ pub struct RouteBoughtTokens<'info> {
     pub airdrop_token: Box<InterfaceAccount<'info, TokenAccount>>,
 
     pub token_mint: Box<InterfaceAccount<'info, Mint>>,
+
+    /// After graduation: LP vault wSOL (its SOL counts toward what the tokens must match).
+    #[account(
+        associated_token::mint = WSOL_MINT,
+        associated_token::authority = lp_vault,
+        associated_token::token_program = anchor_spl::token::ID,
+    )]
+    pub lp_wsol: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// After graduation: pool reserves give the live deposit ratio.
+    #[account(address = config.pool_base_vault @ TokenomicsError::InvalidPoolAccount)]
+    pub pool_base_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    #[account(address = config.pool_quote_vault @ TokenomicsError::InvalidPoolAccount)]
+    pub pool_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+
     #[account(mut)]
     pub payer: Signer<'info>,
     #[account(address = config.token_program)]
@@ -270,11 +284,26 @@ pub struct RouteBoughtTokens<'info> {
     pub system_program: Program<'info, System>,
 }
 
-/// 50% → LP vault, 25% → weekly rewards, 25% → daily airdrops.
+/// LP vault gets the project tokens that MATCH its SOL at the pool's deposit ratio
+/// (spec: "1/3 SOL and its matching project token value"); the remainder is split
+/// 50/50 → daily airdrops / weekly rewards. Before graduation (no pool price yet)
+/// the LP share is a fixed 50%.
 pub fn route_bought_tokens(ctx: Context<RouteBoughtTokens>) -> Result<()> {
     let total = ctx.accounts.buyback_token.amount;
     require!(total > 0, TokenomicsError::NoTokensToRoute);
-    let s = math::split_tokens(total).ok_or(TokenomicsError::MathOverflow)?;
+
+    let to_lp = if ctx.accounts.config.graduated {
+        let a = &ctx.accounts;
+        let base = a.pool_base_vault.as_ref().ok_or(TokenomicsError::InvalidPoolAccount)?;
+        let quote = a.pool_quote_vault.as_ref().ok_or(TokenomicsError::InvalidPoolAccount)?;
+        let wsol = a.lp_wsol.as_ref().map(|w| w.amount).unwrap_or(0);
+        let lp_sol = spendable(&a.lp_vault.to_account_info())?.saturating_add(wsol);
+        math::matched_lp_tokens(total, a.lp_token.amount, lp_sol, base.amount, quote.amount)
+            .ok_or(TokenomicsError::MathOverflow)?
+    } else {
+        math::mul_div(total, LP_TOKEN_BPS, BPS_DENOMINATOR).ok_or(TokenomicsError::MathOverflow)?
+    };
+    let s = math::split_tokens_with_lp(total, to_lp).ok_or(TokenomicsError::MathOverflow)?;
 
     let bump = ctx.accounts.config.bumps.buyback;
     let signer: &[&[&[u8]]] = &[&[BUYBACK_SEED, &[bump]]];

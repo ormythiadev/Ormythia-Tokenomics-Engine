@@ -84,24 +84,36 @@ try {
 }
 check("unrealistic min-out rejected", guardOk, "");
 
-// ── route bought tokens 50 / 25 / 25 ──
+// ── route bought tokens: LP value-matched to LP SOL at the pool ratio, rest 50/50 ──
+const lpSolBefore = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
 const lpTokBefore = await tokenAmount(connection, ata(P.lp, mint, tp));
-await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp }).rpc();
+const B0 = await tokenAmount(connection, pool.baseVault);
+const Q0 = await tokenAmount(connection, pool.quoteVault);
+await T.methods
+  .routeBoughtTokens()
+  .accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp, lpWsol: wsolAta(P.lp), poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault })
+  .rpc();
 const lpTok = (await tokenAmount(connection, ata(P.lp, mint, tp))) - lpTokBefore;
-check("route_bought_tokens → LP 50%", lpTok === bought / 2n, `${lpTok} of ${bought}`);
+const neededTok = (lpSolBefore * B0 + Q0 - 1n) / Q0;
+const ad = await tokenAmount(connection, ata(P.airdrop, mint, tp));
+const rw = await tokenAmount(connection, ata(P.rewards, mint, tp));
+check("route → LP tokens match LP SOL", lpTok === neededTok, `${lpTok} tokens for ${lpSolBefore} lamports (${((Number(lpTok) / Number(bought)) * 100).toFixed(1)}% of bought)`);
+check("route → remainder 50/50 airdrop/rewards", ad + rw + lpTok === bought && (ad > rw ? ad - rw : rw - ad) <= 1n, `airdrop ${ad}, rewards ${rw}`);
 
 // ── LP deposit into the real pool + burn 100% of LP tokens ──
 const lpProgram = await tokenProgramOf(connection, pool.lpMint);
 const supplyBefore = (await getMint(connection, pool.lpMint, "confirmed", lpProgram)).supply;
-const out = run(["scripts/lp.ts", "--slippage-bps", "200"]);
+const lpTokIn = await tokenAmount(connection, ata(P.lp, mint, tp));
+const out = run(["scripts/lp.ts", "--slippage-bps", "50"]);
 const supplyAfter = (await getMint(connection, pool.lpMint, "confirmed", lpProgram)).supply;
 const c2 = await T.account.config.fetch(P.config, "confirmed");
 const lpLeft = await tokenAmount(connection, ata(P.lp, pool.lpMint, lpProgram));
 check("deposit_lp_and_burn into PumpSwap", BigInt(c2.totalLpBurned.toString()) > 0n, out.split("\n").filter(Boolean).pop() ?? "");
 check("LP tokens burned (supply unchanged)", supplyAfter === supplyBefore && lpLeft === 0n, `LP supply ${supplyBefore} → ${supplyAfter}, vault LP ${lpLeft}, burned ${c2.totalLpBurned}`);
-const solLeft = await spendableLamports(connection, P.lp);
-const wsolLeft = await tokenAmount(connection, wsolAta(P.lp));
-console.log(`      LP vault leftover carried to next deposit: ${solLeft + wsolLeft} lamports, ${await tokenAmount(connection, ata(P.lp, mint, tp))} tokens`);
+const solLeft = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
+const tokLeft = await tokenAmount(connection, ata(P.lp, mint, tp));
+check("LP SOL left over ≤ 1%", solLeft * 100n <= lpSolBefore, `${solLeft} of ${lpSolBefore} lamports (${((Number(solLeft) / Number(lpSolBefore)) * 100).toFixed(2)}%) carried to next deposit`);
+check("LP tokens left over ≤ 1%", tokLeft * 100n <= lpTokIn, `${tokLeft} of ${lpTokIn} tokens (${((Number(tokLeft) / Number(lpTokIn)) * 100).toFixed(2)}%) carried to next deposit`);
 
 console.log(`\n${failures === 0 ? "ALL FORK CHECKS PASSED" : `${failures} FORK CHECK(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);
