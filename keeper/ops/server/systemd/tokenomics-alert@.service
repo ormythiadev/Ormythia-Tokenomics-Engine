@@ -1,0 +1,12 @@
+[Unit]
+Description=Alert: %i failed
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/tokenomics/alert.env
+ExecStart=/bin/sh -c '[ -n "$$ALERT_WEBHOOK_URL" ] || exit 0; host=$$(hostname); msg=$$(printf "%%s: %%s failed — journalctl -u %%s -n 50" "$$host" "%i" "%i"); curl -fsS -m 15 -H "content-type: application/json" -d "{\\"content\\":\\"$$msg\\",\\"text\\":\\"$$msg\\"}" "$$ALERT_WEBHOOK_URL" >/dev/null'
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

@@ -58,11 +58,30 @@ export async function buildPumpSwapBuy(
  */
 export async function buybackFeeRecipient(provider: AnchorProvider, globalConfig: PublicKey): Promise<PublicKey> {
   const gc = (await provider.connection.getAccountInfo(globalConfig))!.data;
-  const candidates = await provider.connection.getProgramAccounts(PUMP_FEE_PROGRAM_ID, {
-    filters: [{ dataSize: 208 }],
-    dataSlice: { offset: 0, length: 0 },
-  });
-  const listed = candidates.map((c) => c.pubkey).filter((k) => gc.indexOf(k.toBuffer()) >= 0);
+  // getProgramAccounts costs 10 RPC credits; the candidate set changes rarely, so cache it 6h.
+  // Whatever comes from the cache is still re-checked against the live global_config below.
+  const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
+  const dir = process.env.DATA_DIR ?? "data";
+  const cacheFile = `${dir}/fee-recipients.json`;
+  let keys: PublicKey[] | undefined;
+  try {
+    if (existsSync(cacheFile)) {
+      const c = JSON.parse(readFileSync(cacheFile, "utf8"));
+      if (Date.now() - c.at < 6 * 3600_000) keys = c.keys.map((k: string) => new PublicKey(k));
+    }
+  } catch { /* refetch */ }
+  if (!keys || !keys.some((k) => gc.indexOf(k.toBuffer()) >= 0)) {
+    const candidates = await provider.connection.getProgramAccounts(PUMP_FEE_PROGRAM_ID, {
+      filters: [{ dataSize: 208 }],
+      dataSlice: { offset: 0, length: 0 },
+    });
+    keys = candidates.map((c) => c.pubkey);
+    try {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(cacheFile, JSON.stringify({ at: Date.now(), keys: keys.map((k) => k.toBase58()) }));
+    } catch { /* read-only fs: fine */ }
+  }
+  const listed = keys.filter((k) => gc.indexOf(k.toBuffer()) >= 0);
   if (listed.length === 0) throw new Error("no buyback fee recipient found in PumpSwap global_config");
   return listed[Math.floor(Math.random() * listed.length)];
 }

@@ -15,6 +15,7 @@ import {
   AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
 import { buildBuybackViaPumpSwap } from "../src/pumpswap.ts";
+import { priorityIx } from "../src/fees.ts";
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ata, canonicalPool, connect, env, pdas, spendableLamports, tokenProgramOf, toBN, wsolAta } from "../src/chain.ts";
 
@@ -65,8 +66,7 @@ if (values.via === "pumpswap") {
   const sig = await provider.sendAndConfirm(
     new Transaction().add(
       ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
-      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Number(env("PRIORITY_MICROLAMPORTS", "50000")) }),
-      b.ix,
+      b.ix, // priority fee added automatically (src/fees.ts)
     ),
   );
   console.log(`bought ≥${b.minOut} (simulated ${b.expectedOut}) tokens for ${amount} lamports via PumpSwap: ${sig}`);
@@ -134,7 +134,7 @@ const msg = new TransactionMessage({
   recentBlockhash: blockhash,
   instructions: [
     ComputeBudgetProgram.setComputeUnitLimit({ units: 1_000_000 }),
-    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Number(env("PRIORITY_MICROLAMPORTS", "50000")) }),
+    await priorityIx(connection, [ComputeBudgetProgram.setComputeUnitLimit({ units: 1_000_000 }), ix]),
     ix,
   ],
 }).compileToV0Message(alts);

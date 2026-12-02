@@ -1,13 +1,17 @@
 // Shared on-chain helpers for the keeper scripts.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AnchorProvider, BN, Program, Wallet } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { installPriorityFees } from "./fees.ts";
 
 export { BN };
 
 const root = (p: string) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
+/** Program IDL: the fresh build in target/idl when present (dev), else the committed copy in idls/
+ * (servers run from a plain git clone without building). `npm run sync-idl` refreshes idls/. */
+const idlPath = (name: string) => (existsSync(root(`target/idl/${name}.json`)) ? root(`target/idl/${name}.json`) : root(`idls/${name}.json`));
 
 export function env(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;
@@ -25,8 +29,9 @@ export function connect(keypairEnv = "KEYPAIR") {
   const connection = new Connection(env("RPC_URL", "http://127.0.0.1:8899"), "confirmed");
   const signer = loadKeypair(env(keypairEnv, "~/.config/solana/id.json"));
   const provider = new AnchorProvider(connection, new Wallet(signer), { commitment: "confirmed" });
-  const tokenomics = new Program(JSON.parse(readFileSync(root("target/idl/buyback_splitter.json"), "utf8")), provider);
-  const locks = new Program(JSON.parse(readFileSync(root("target/idl/token_locks.json"), "utf8")), provider);
+  installPriorityFees(provider); // Helius estimate (or fixed), capped per tx — see src/fees.ts
+  const tokenomics = new Program(JSON.parse(readFileSync(idlPath("buyback_splitter"), "utf8")), provider);
+  const locks = new Program(JSON.parse(readFileSync(idlPath("token_locks"), "utf8")), provider);
   return { connection, signer, provider, tokenomics, locks };
 }
 

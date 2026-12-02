@@ -1,3 +1,4 @@
+# Simple alternative to keeper/ops/server (systemd, recommended — see HOSTING.md).
 # m h dom mon dow  command        (each line loads ONLY its role's env file)
 # Every minute: oracle → buyback (≤1% of pool) → crank (fees, split, route to LP/rewards/airdrop) → LP deposit + burn
 * * * * *     cd /opt/keeper && set -a && . ops/keeper.env && node scripts/pipeline.ts >> logs/pipeline.log 2>&1

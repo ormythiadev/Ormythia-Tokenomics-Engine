@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the keeper pipeline every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:05
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

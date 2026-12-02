@@ -6,6 +6,7 @@
 //   optional: ALERT_WEBHOOK_URL=<your Discord/Slack webhook> to post alerts
 //             EXPECTED_MULTISIG=<Squads vault> (treasury-lock authority + token_locks upgrade authority)
 //             MULTISIG=<multisig address> EXPECTED_VOTERS=<a,b> EXPECTED_MIN_TIMELOCK=172800
+//             MIN_KEEPER_SOL=0.5 MIN_PUBLISHER_SOL=0.1 MAX_ORACLE_AGE_SECS=600 REVENUE_STALL_SOL=1
 //             MAX_LEAF_SHARE_BPS=2500 (flag any wallet taking >25% of one epoch), IPFS_GATEWAY=…
 //
 // What it can and cannot do: it cannot STOP Pump (or anyone) from changing Pump's programs
@@ -199,9 +200,39 @@ if (process.env.MULTISIG) {
   }
 }
 
+// ── 7. Bot health (all from chain state, so the watchdog can run on a different machine) ──
+let revenueNow: string | undefined;
+{
+  const c7: any = await (tokenomics.account as any).config.fetch(P.config);
+  const minKeeper = Number(process.env.MIN_KEEPER_SOL ?? "0.5");
+  const minPublisher = Number(process.env.MIN_PUBLISHER_SOL ?? "0.1");
+  const kb = (await connection.getBalance(c7.keeper)) / 1e9;
+  const pb = (await connection.getBalance(c7.publisher)) / 1e9;
+  expect(kb >= minKeeper, `keeper wallet ${kb.toFixed(3)} SOL`, `KEEPER WALLET LOW: ${kb.toFixed(4)} SOL (< ${minKeeper}) — top up ${c7.keeper.toBase58()} or the every-minute pipeline stops`);
+  expect(pb >= minPublisher, `publisher wallet ${pb.toFixed(3)} SOL`, `publisher wallet low: ${pb.toFixed(4)} SOL (< ${minPublisher}) — top up ${c7.publisher.toBase58()}`);
+  if (c7.graduated) {
+    // the pipeline records an oracle sample every minute after graduation
+    const [oraclePda] = PublicKey.findProgramAddressSync([Buffer.from("oracle")], tokenomics.programId);
+    const o: any = await (tokenomics.account as any).priceOracle.fetchNullable(oraclePda);
+    const last = o ? Math.max(0, ...o.obs.slice(0, o.count).map((x: any) => Number(x.ts))) : 0;
+    const slot = await connection.getSlot("confirmed");
+    const chainNow = (await connection.getBlockTime(slot)) ?? Math.floor(Date.now() / 1000);
+    const age = chainNow - last;
+    const maxAge = Number(process.env.MAX_ORACLE_AGE_SECS ?? "600");
+    expect(age <= maxAge, `keeper pipeline alive: last oracle sample ${age}s ago`, `KEEPER PIPELINE STALLED: last oracle sample ${last ? `${Math.round(age / 60)} min` : "never"} ago (> ${maxAge / 60} min) — check the keeper server (systemctl status tokenomics-pipeline.timer)`);
+  }
+  // creator fees should be split within minutes; unsplit revenue that keeps growing = crank stalled
+  const rev = BigInt(await connection.getBalance(P.revenue));
+  revenueNow = rev.toString();
+  const stall = BigInt(Math.round(Number(process.env.REVENUE_STALL_SOL ?? "1") * 1e9));
+  const prevRev = prev.revenue ? BigInt(prev.revenue) : undefined;
+  if (c7.treasury.toBase58() !== "11111111111111111111111111111111")
+    expect(!(rev > stall && prevRev !== undefined && rev >= prevRev), "revenue PDA being split", `revenue PDA holds ${Number(rev) / 1e9} SOL and is not being split — check the keeper crank`);
+}
+
 // ── report ──
 mkdirSync(dirname(values.state!), { recursive: true });
-writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, checkedAt: new Date().toISOString() }, null, 2));
+writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, revenue: revenueNow, checkedAt: new Date().toISOString() }, null, 2));
 for (const o of ok) console.log(`OK     ${o}`);
 for (const a of alerts) console.log(`ALERT  ${a}`);
 if (alerts.length && process.env.ALERT_WEBHOOK_URL) {

@@ -1,0 +1,4480 @@
+{
+  "address": "3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT",
+  "metadata": {
+    "name": "buyback_splitter",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Pump.fun tokenomics engine: revenue split, buybacks, LP burn, merkle rewards, NFT drip"
+  },
+  "instructions": [
+    {
+      "name": "accept_admin",
+      "discriminator": [
+        112,
+        42,
+        45,
+        90,
+        116,
+        181,
+        13,
+        170
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "new_admin",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim",
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "distribution",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "claimant",
+          "writable": true
+        },
+        {
+          "name": "claimant_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "claimant"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Whoever submits (the claimant or the keeper's push-bot) pays fees / ATA rent."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": "u8"
+        },
+        {
+          "name": "epoch",
+          "type": "u64"
+        },
+        {
+          "name": "index",
+          "type": "u32"
+        },
+        {
+          "name": "sol_amount",
+          "type": "u64"
+        },
+        {
+          "name": "token_amount",
+          "type": "u64"
+        },
+        {
+          "name": "proof",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claim_nft_drip",
+      "discriminator": [
+        1,
+        41,
+        9,
+        82,
+        128,
+        183,
+        144,
+        108
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "nft_registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  103,
+                  105,
+                  115,
+                  116,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "nft_reserve",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  115,
+                  101,
+                  114,
+                  118,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "nft_mint"
+        },
+        {
+          "name": "nft_token"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "index",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "close_distribution",
+      "discriminator": [
+        238,
+        70,
+        219,
+        176,
+        69,
+        243,
+        141,
+        230
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "distribution",
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true,
+          "relations": [
+            "distribution"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "deposit_lp_and_burn",
+      "discriminator": [
+        50,
+        158,
+        167,
+        31,
+        216,
+        131,
+        86,
+        152
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "keeper",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "instructions_sysvar",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "lp_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "lp_vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "lp_wsol",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "lp_vault"
+              },
+              {
+                "kind": "account",
+                "path": "spl_token_program"
+              },
+              {
+                "kind": "account",
+                "path": "wsol_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "lp_pool_tokens",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "lp_vault"
+              },
+              {
+                "kind": "account",
+                "path": "lp_token_program"
+              },
+              {
+                "kind": "account",
+                "path": "lp_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "oracle",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  97,
+                  99,
+                  108,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "global_config"
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "wsol_mint",
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "name": "lp_mint",
+          "writable": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "pool_base_vault",
+          "writable": true
+        },
+        {
+          "name": "pool_quote_vault",
+          "writable": true
+        },
+        {
+          "name": "event_authority"
+        },
+        {
+          "name": "pumpswap_program",
+          "address": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "spl_token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "token_2022_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "lp_token_program",
+          "docs": [
+            "Program owning the PumpSwap LP mint (Token-2022 today; kept generic)."
+          ]
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "lp_token_amount_out",
+          "type": "u64"
+        },
+        {
+          "name": "max_base_amount_in",
+          "type": "u64"
+        },
+        {
+          "name": "max_quote_amount_in",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "execute_buyback",
+      "discriminator": [
+        47,
+        32,
+        19,
+        100,
+        184,
+        96,
+        144,
+        49
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "keeper",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "ops",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  112,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "instructions_sysvar",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "buyback_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  121,
+                  98,
+                  97,
+                  99,
+                  107
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyback_wsol",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "buyback_vault"
+              },
+              {
+                "kind": "account",
+                "path": "spl_token_program"
+              },
+              {
+                "kind": "account",
+                "path": "wsol_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "buyback_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "buyback_vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "wsol_mint",
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "name": "oracle",
+          "docs": [
+            "Required after graduation: 30-minute median price reference."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  97,
+                  99,
+                  108,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "docs": [
+            "Required after graduation for the price guard (PumpSwap pool: virtual quote reserves)."
+          ],
+          "optional": true
+        },
+        {
+          "name": "pool_base_vault",
+          "docs": [
+            "Required after graduation for the pool-reserve price guard."
+          ],
+          "optional": true
+        },
+        {
+          "name": "pool_quote_vault",
+          "optional": true
+        },
+        {
+          "name": "router_program"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "spl_token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_tokens_out",
+          "type": "u64"
+        },
+        {
+          "name": "router_data",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
+      "name": "finalize_nfts",
+      "discriminator": [
+        236,
+        7,
+        208,
+        234,
+        213,
+        14,
+        6,
+        233
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "nft_registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  103,
+                  105,
+                  115,
+                  116,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "initialize",
+      "discriminator": [
+        175,
+        175,
+        109,
+        31,
+        13,
+        152,
+        155,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "nft_registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  103,
+                  105,
+                  115,
+                  116,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "revenue_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  118,
+                  101,
+                  110,
+                  117,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "rewards_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  119,
+                  97,
+                  114,
+                  100,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "nft_reserve",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  115,
+                  101,
+                  114,
+                  118,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyback_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  121,
+                  98,
+                  97,
+                  99,
+                  107
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dev_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  118
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "airdrop_vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  105,
+                  114,
+                  100,
+                  114,
+                  111,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "program",
+          "docs": [
+            "Only the program's upgrade authority may initialize (prevents init front-running)."
+          ],
+          "address": "3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT"
+        },
+        {
+          "name": "program_data"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "params",
+          "type": {
+            "defined": {
+              "name": "Params"
+            }
+          }
+        },
+        {
+          "name": "keeper",
+          "type": "pubkey"
+        },
+        {
+          "name": "publisher",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "propose_admin",
+      "discriminator": [
+        121,
+        214,
+        199,
+        212,
+        87,
+        39,
+        117,
+        234
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "new_admin",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "publish_distribution",
+      "discriminator": [
+        75,
+        133,
+        23,
+        166,
+        190,
+        105,
+        150,
+        148
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "publisher",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "distribution",
+          "writable": true
+        },
+        {
+          "name": "vault"
+        },
+        {
+          "name": "vault_token",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": "u8"
+        },
+        {
+          "name": "epoch",
+          "type": "u64"
+        },
+        {
+          "name": "num_leaves",
+          "type": "u32"
+        },
+        {
+          "name": "merkle_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "total_sol",
+          "type": "u64"
+        },
+        {
+          "name": "total_tokens",
+          "type": "u64"
+        },
+        {
+          "name": "data_uri",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "rebalance_lp",
+      "discriminator": [
+        158,
+        212,
+        145,
+        76,
+        106,
+        129,
+        66,
+        54
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "keeper",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "ops",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  112,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "instructions_sysvar",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "lp_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_wsol",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "lp_vault"
+              },
+              {
+                "kind": "account",
+                "path": "spl_token_program"
+              },
+              {
+                "kind": "account",
+                "path": "wsol_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "lp_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "lp_vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "wsol_mint",
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "name": "oracle",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  97,
+                  99,
+                  108,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "pool_base_vault"
+        },
+        {
+          "name": "pool_quote_vault"
+        },
+        {
+          "name": "router_program"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "spl_token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_tokens_out",
+          "type": "u64"
+        },
+        {
+          "name": "router_data",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
+      "name": "record_price",
+      "discriminator": [
+        210,
+        113,
+        46,
+        101,
+        107,
+        218,
+        83,
+        51
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "oracle",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  97,
+                  99,
+                  108,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "pool_base_vault"
+        },
+        {
+          "name": "pool_quote_vault"
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "instructions_sysvar",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "register_graduation",
+      "discriminator": [
+        126,
+        5,
+        215,
+        160,
+        69,
+        56,
+        82,
+        83
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "register_nfts",
+      "discriminator": [
+        57,
+        254,
+        14,
+        31,
+        163,
+        247,
+        222,
+        99
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "nft_registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  103,
+                  105,
+                  115,
+                  116,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "start",
+          "type": "u8"
+        },
+        {
+          "name": "mints",
+          "type": {
+            "vec": "pubkey"
+          }
+        }
+      ]
+    },
+    {
+      "name": "release_dev_sol",
+      "discriminator": [
+        183,
+        199,
+        146,
+        10,
+        91,
+        215,
+        172,
+        244
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dev_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  118
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dev_beneficiary",
+          "writable": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "revoke_distribution",
+      "discriminator": [
+        1,
+        123,
+        197,
+        96,
+        104,
+        19,
+        237,
+        213
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "distribution",
+          "writable": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true,
+          "relations": [
+            "distribution"
+          ]
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "rotate_dev_beneficiary",
+      "discriminator": [
+        145,
+        250,
+        18,
+        177,
+        58,
+        174,
+        195,
+        200
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dev_beneficiary",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "new_beneficiary",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "route_bought_tokens",
+      "discriminator": [
+        8,
+        155,
+        251,
+        188,
+        0,
+        73,
+        50,
+        19
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyback_vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  121,
+                  98,
+                  97,
+                  99,
+                  107
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyback_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "buyback_vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "lp_vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "lp_vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "rewards_vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  119,
+                  97,
+                  114,
+                  100,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "rewards_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "rewards_vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "airdrop_vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  105,
+                  114,
+                  100,
+                  114,
+                  111,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "airdrop_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "airdrop_vault"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "lp_wsol",
+          "docs": [
+            "After graduation: LP vault wSOL (its SOL counts toward what the tokens must match)."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "lp_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  155,
+                  136,
+                  87,
+                  254,
+                  171,
+                  129,
+                  132,
+                  251,
+                  104,
+                  127,
+                  99,
+                  70,
+                  24,
+                  192,
+                  53,
+                  218,
+                  196,
+                  57,
+                  220,
+                  26,
+                  235,
+                  59,
+                  85,
+                  152,
+                  160,
+                  240,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "pool_base_vault",
+          "docs": [
+            "After graduation: pool reserves give the live deposit ratio."
+          ],
+          "optional": true
+        },
+        {
+          "name": "pool_quote_vault",
+          "optional": true
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "instructions_sysvar",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "set_roles",
+      "discriminator": [
+        119,
+        86,
+        129,
+        161,
+        55,
+        23,
+        250,
+        12
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "keeper",
+          "type": "pubkey"
+        },
+        {
+          "name": "publisher",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_treasury",
+      "discriminator": [
+        57,
+        97,
+        196,
+        95,
+        195,
+        206,
+        106,
+        136
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "treasury",
+          "address": "Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "split_revenue",
+      "discriminator": [
+        75,
+        11,
+        140,
+        43,
+        126,
+        137,
+        121,
+        243
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "nft_registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  103,
+                  105,
+                  115,
+                  116,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "revenue_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  118,
+                  101,
+                  110,
+                  117,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "rewards_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  119,
+                  97,
+                  114,
+                  100,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "nft_reserve",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  102,
+                  116,
+                  95,
+                  114,
+                  101,
+                  115,
+                  101,
+                  114,
+                  118,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyback_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  117,
+                  121,
+                  98,
+                  97,
+                  99,
+                  107
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dev_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  118
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "treasury",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Config",
+      "discriminator": [
+        155,
+        12,
+        170,
+        224,
+        30,
+        250,
+        204,
+        130
+      ]
+    },
+    {
+      "name": "Distribution",
+      "discriminator": [
+        176,
+        85,
+        17,
+        11,
+        13,
+        194,
+        18,
+        1
+      ]
+    },
+    {
+      "name": "NftRegistry",
+      "discriminator": [
+        158,
+        0,
+        45,
+        110,
+        224,
+        55,
+        190,
+        32
+      ]
+    },
+    {
+      "name": "OpsState",
+      "discriminator": [
+        38,
+        82,
+        244,
+        171,
+        242,
+        240,
+        84,
+        241
+      ]
+    },
+    {
+      "name": "PriceOracle",
+      "discriminator": [
+        57,
+        140,
+        120,
+        176,
+        191,
+        65,
+        52,
+        89
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "AdminChanged",
+      "discriminator": [
+        232,
+        34,
+        31,
+        226,
+        62,
+        18,
+        19,
+        114
+      ]
+    },
+    {
+      "name": "BuybackExecuted",
+      "discriminator": [
+        150,
+        109,
+        157,
+        10,
+        124,
+        24,
+        38,
+        189
+      ]
+    },
+    {
+      "name": "Claimed",
+      "discriminator": [
+        217,
+        192,
+        123,
+        72,
+        108,
+        150,
+        248,
+        33
+      ]
+    },
+    {
+      "name": "DevBeneficiarySet",
+      "discriminator": [
+        43,
+        165,
+        248,
+        137,
+        222,
+        92,
+        65,
+        171
+      ]
+    },
+    {
+      "name": "DevSolReleased",
+      "discriminator": [
+        140,
+        147,
+        199,
+        11,
+        55,
+        93,
+        60,
+        216
+      ]
+    },
+    {
+      "name": "DistributionClosed",
+      "discriminator": [
+        153,
+        191,
+        189,
+        253,
+        61,
+        165,
+        69,
+        0
+      ]
+    },
+    {
+      "name": "DistributionPublished",
+      "discriminator": [
+        162,
+        222,
+        199,
+        33,
+        42,
+        66,
+        196,
+        91
+      ]
+    },
+    {
+      "name": "DistributionRevoked",
+      "discriminator": [
+        228,
+        196,
+        255,
+        116,
+        125,
+        238,
+        140,
+        194
+      ]
+    },
+    {
+      "name": "Graduated",
+      "discriminator": [
+        51,
+        241,
+        66,
+        50,
+        140,
+        245,
+        156,
+        192
+      ]
+    },
+    {
+      "name": "Initialized",
+      "discriminator": [
+        208,
+        213,
+        115,
+        98,
+        115,
+        82,
+        201,
+        209
+      ]
+    },
+    {
+      "name": "LiquidityAddedAndBurned",
+      "discriminator": [
+        152,
+        59,
+        127,
+        111,
+        112,
+        118,
+        88,
+        147
+      ]
+    },
+    {
+      "name": "LpRebalanced",
+      "discriminator": [
+        218,
+        38,
+        154,
+        255,
+        118,
+        25,
+        66,
+        69
+      ]
+    },
+    {
+      "name": "NftDripClaimed",
+      "discriminator": [
+        92,
+        197,
+        54,
+        56,
+        188,
+        45,
+        88,
+        64
+      ]
+    },
+    {
+      "name": "NftRegistryFinalized",
+      "discriminator": [
+        234,
+        160,
+        240,
+        148,
+        215,
+        103,
+        170,
+        158
+      ]
+    },
+    {
+      "name": "PriceRecorded",
+      "discriminator": [
+        107,
+        12,
+        17,
+        105,
+        161,
+        231,
+        5,
+        164
+      ]
+    },
+    {
+      "name": "RevenueSplit",
+      "discriminator": [
+        228,
+        74,
+        98,
+        74,
+        119,
+        222,
+        149,
+        232
+      ]
+    },
+    {
+      "name": "RolesUpdated",
+      "discriminator": [
+        81,
+        37,
+        176,
+        32,
+        30,
+        204,
+        251,
+        246
+      ]
+    },
+    {
+      "name": "TokensRouted",
+      "discriminator": [
+        214,
+        75,
+        79,
+        50,
+        232,
+        75,
+        208,
+        62
+      ]
+    },
+    {
+      "name": "TreasurySet",
+      "discriminator": [
+        69,
+        231,
+        163,
+        135,
+        254,
+        194,
+        109,
+        166
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Unauthorized",
+      "msg": "Signer is not authorized for this action"
+    },
+    {
+      "code": 6001,
+      "name": "Paused",
+      "msg": "Program is paused"
+    },
+    {
+      "code": 6002,
+      "name": "MathOverflow",
+      "msg": "Arithmetic overflow"
+    },
+    {
+      "code": 6003,
+      "name": "InsufficientFunds",
+      "msg": "Nothing to distribute above the rent-exempt minimum"
+    },
+    {
+      "code": 6004,
+      "name": "InvalidParam",
+      "msg": "Invalid parameter"
+    },
+    {
+      "code": 6005,
+      "name": "NoTokensToRoute",
+      "msg": "No tokens to route"
+    },
+    {
+      "code": 6006,
+      "name": "NotGraduated",
+      "msg": "Token has not graduated to PumpSwap yet"
+    },
+    {
+      "code": 6007,
+      "name": "AlreadyGraduated",
+      "msg": "Token is already graduated"
+    },
+    {
+      "code": 6008,
+      "name": "PreGraduationBuybackDisabled",
+      "msg": "Pre-graduation buybacks are disabled"
+    },
+    {
+      "code": 6009,
+      "name": "InvalidPoolAccount",
+      "msg": "Account does not match the canonical PumpSwap pool derivation"
+    },
+    {
+      "code": 6010,
+      "name": "SwapTooLarge",
+      "msg": "Swap exceeds the per-call cap (5 SOL and 1% of the pool's effective SOL reserve)"
+    },
+    {
+      "code": 6011,
+      "name": "SlippageExceeded",
+      "msg": "Swap returned fewer tokens than the minimum"
+    },
+    {
+      "code": 6012,
+      "name": "PriceGuardTripped",
+      "msg": "Swap price is worse than the pool-reserve price guard allows"
+    },
+    {
+      "code": 6013,
+      "name": "RouterMisbehaved",
+      "msg": "Router spent more than allowed or tampered with vault accounts"
+    },
+    {
+      "code": 6014,
+      "name": "NoLpTokensMinted",
+      "msg": "No LP tokens were minted"
+    },
+    {
+      "code": 6015,
+      "name": "InvalidKind",
+      "msg": "Invalid distribution kind"
+    },
+    {
+      "code": 6016,
+      "name": "InvalidEpoch",
+      "msg": "Epoch must be exactly last_epoch + 1"
+    },
+    {
+      "code": 6017,
+      "name": "EpochTooSoon",
+      "msg": "Too soon since the previous distribution of this kind"
+    },
+    {
+      "code": 6018,
+      "name": "Underfunded",
+      "msg": "Distribution exceeds uncommitted vault balance"
+    },
+    {
+      "code": 6019,
+      "name": "DailyCannotPaySol",
+      "msg": "Daily airdrops pay tokens only"
+    },
+    {
+      "code": 6020,
+      "name": "TooManyLeaves",
+      "msg": "Too many leaves for one distribution"
+    },
+    {
+      "code": 6021,
+      "name": "ClaimsNotOpen",
+      "msg": "Claims are not open yet (challenge period)"
+    },
+    {
+      "code": 6022,
+      "name": "ClaimWindowClosed",
+      "msg": "Claim window has closed"
+    },
+    {
+      "code": 6023,
+      "name": "ClaimWindowOpen",
+      "msg": "Claim window still open"
+    },
+    {
+      "code": 6024,
+      "name": "Revoked",
+      "msg": "Distribution was revoked"
+    },
+    {
+      "code": 6025,
+      "name": "AlreadyClaimed",
+      "msg": "Leaf already claimed"
+    },
+    {
+      "code": 6026,
+      "name": "IndexOutOfRange",
+      "msg": "Leaf index out of range"
+    },
+    {
+      "code": 6027,
+      "name": "InvalidProof",
+      "msg": "Invalid merkle proof"
+    },
+    {
+      "code": 6028,
+      "name": "CannotRevoke",
+      "msg": "Distribution can only be revoked during its challenge period"
+    },
+    {
+      "code": 6029,
+      "name": "RegistryFinalized",
+      "msg": "NFT registry is finalized"
+    },
+    {
+      "code": 6030,
+      "name": "RegistryNotFinalized",
+      "msg": "NFT registry is not finalized"
+    },
+    {
+      "code": 6031,
+      "name": "RegistryIncomplete",
+      "msg": "Every NFT slot must hold a unique, non-default mint"
+    },
+    {
+      "code": 6032,
+      "name": "NotNftHolder",
+      "msg": "Signer does not hold this NFT"
+    },
+    {
+      "code": 6033,
+      "name": "NothingToClaim",
+      "msg": "Nothing to claim"
+    },
+    {
+      "code": 6034,
+      "name": "UriTooLong",
+      "msg": "Data URI too long"
+    },
+    {
+      "code": 6035,
+      "name": "SinksNotSet",
+      "msg": "Treasury and dev beneficiary must be set before revenue can be split"
+    },
+    {
+      "code": 6036,
+      "name": "AlreadySet",
+      "msg": "Already set; cannot be changed"
+    },
+    {
+      "code": 6037,
+      "name": "InvalidTreasury",
+      "msg": "Treasury must be a token_locks TimeLock account"
+    },
+    {
+      "code": 6038,
+      "name": "RebalanceTooLarge",
+      "msg": "LP rebalance exceeds the LP vault's SOL surplus"
+    },
+    {
+      "code": 6039,
+      "name": "PayoutCapExceeded",
+      "msg": "Distribution exceeds the per-epoch payout cap (weekly 50%, daily 5% of free balance)"
+    },
+    {
+      "code": 6040,
+      "name": "NotSoleInstruction",
+      "msg": "Swap/LP instructions must be the only instruction in the transaction (besides compute budget) and called directly"
+    },
+    {
+      "code": 6041,
+      "name": "Cooldown",
+      "msg": "Cooldown: one swap (buyback or LP rebalance) per minute"
+    },
+    {
+      "code": 6042,
+      "name": "OracleStale",
+      "msg": "Price oracle has too few recent observations (needs 10 in the last 30 minutes)"
+    },
+    {
+      "code": 6043,
+      "name": "OracleDeviation",
+      "msg": "Pool price deviates more than 5% from the 30-minute oracle median"
+    },
+    {
+      "code": 6044,
+      "name": "OracleTooSoon",
+      "msg": "Price already recorded within the last minute"
+    }
+  ],
+  "types": [
+    {
+      "name": "AdminChanged",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "old",
+            "type": "pubkey"
+          },
+          {
+            "name": "new",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Bumps",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "config",
+            "type": "u8"
+          },
+          {
+            "name": "revenue",
+            "type": "u8"
+          },
+          {
+            "name": "rewards",
+            "type": "u8"
+          },
+          {
+            "name": "nft_reserve",
+            "type": "u8"
+          },
+          {
+            "name": "buyback",
+            "type": "u8"
+          },
+          {
+            "name": "lp",
+            "type": "u8"
+          },
+          {
+            "name": "airdrop",
+            "type": "u8"
+          },
+          {
+            "name": "nft_registry",
+            "type": "u8"
+          },
+          {
+            "name": "dev",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BuybackExecuted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "sol_spent",
+            "type": "u64"
+          },
+          {
+            "name": "tokens_out",
+            "type": "u64"
+          },
+          {
+            "name": "graduated",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Claimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "epoch",
+            "type": "u64"
+          },
+          {
+            "name": "index",
+            "type": "u32"
+          },
+          {
+            "name": "claimant",
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_amount",
+            "type": "u64"
+          },
+          {
+            "name": "token_amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "docs": [
+              "Should be a Squads multisig."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "pending_admin",
+            "docs": [
+              "Two-step admin handover target (Pubkey::default() = none)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "keeper",
+            "docs": [
+              "Bot allowed to run swaps and LP deposits."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "publisher",
+            "docs": [
+              "Bot allowed to publish merkle roots for weekly rewards / daily airdrops."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "token_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "token_program",
+            "docs": [
+              "SPL Token or Token-2022, whichever owns `token_mint`."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "router_program",
+            "docs": [
+              "Whitelisted swap router for buybacks (Jupiter v6 by default)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "params",
+            "type": {
+              "defined": {
+                "name": "Params"
+              }
+            }
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "treasury",
+            "docs": [
+              "token_locks TimeLock account (1-year lock → governance). Set once."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "dev_beneficiary",
+            "docs": [
+              "Receives the dev SOL share. Set once by admin, then only the dev can rotate it."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "dev_pending",
+            "docs": [
+              "Dev SOL received during `dev_month_idx` (not yet releasable)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "dev_unlocked",
+            "docs": [
+              "Dev SOL from completed months, releasable now."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "dev_month_idx",
+            "docs": [
+              "Calendar month (year*12 + month-1, UTC) that `dev_pending` belongs to."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "graduated",
+            "type": "bool"
+          },
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "lp_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "pool_base_vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "pool_quote_vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "bumps",
+            "type": {
+              "defined": {
+                "name": "Bumps"
+              }
+            }
+          },
+          {
+            "name": "rewards_sol_committed",
+            "type": "u64"
+          },
+          {
+            "name": "rewards_token_committed",
+            "type": "u64"
+          },
+          {
+            "name": "airdrop_token_committed",
+            "type": "u64"
+          },
+          {
+            "name": "last_epoch",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "last_published_at",
+            "type": {
+              "array": [
+                "i64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "total_revenue",
+            "type": "u64"
+          },
+          {
+            "name": "total_to_rewards",
+            "type": "u64"
+          },
+          {
+            "name": "total_to_treasury",
+            "type": "u64"
+          },
+          {
+            "name": "total_to_dev",
+            "type": "u64"
+          },
+          {
+            "name": "total_dev_released",
+            "type": "u64"
+          },
+          {
+            "name": "total_to_nft_reserve",
+            "type": "u64"
+          },
+          {
+            "name": "total_to_swap",
+            "type": "u64"
+          },
+          {
+            "name": "total_to_lp_sol",
+            "type": "u64"
+          },
+          {
+            "name": "total_sol_swapped",
+            "type": "u64"
+          },
+          {
+            "name": "total_tokens_bought",
+            "type": "u64"
+          },
+          {
+            "name": "total_lp_burned",
+            "type": "u64"
+          },
+          {
+            "name": "total_sol_claimed",
+            "type": "u64"
+          },
+          {
+            "name": "total_tokens_claimed",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DevBeneficiarySet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "beneficiary",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DevSolReleased",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "beneficiary",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Distribution",
+      "docs": [
+        "One published merkle distribution (a weekly reward epoch or a daily airdrop day).",
+        "The claim bitmap (1 bit per leaf) is stored as raw bytes directly after this",
+        "header in the same account, at offset `8 + Distribution::INIT_SPACE`."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "epoch",
+            "type": "u64"
+          },
+          {
+            "name": "merkle_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "num_leaves",
+            "type": "u32"
+          },
+          {
+            "name": "total_sol",
+            "type": "u64"
+          },
+          {
+            "name": "total_tokens",
+            "type": "u64"
+          },
+          {
+            "name": "claimed_sol",
+            "type": "u64"
+          },
+          {
+            "name": "claimed_tokens",
+            "type": "u64"
+          },
+          {
+            "name": "num_claimed",
+            "type": "u32"
+          },
+          {
+            "name": "published_at",
+            "type": "i64"
+          },
+          {
+            "name": "claims_open_at",
+            "type": "i64"
+          },
+          {
+            "name": "claim_deadline",
+            "type": "i64"
+          },
+          {
+            "name": "rent_payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "data_uri",
+            "docs": [
+              "IPFS/Arweave URI of the full leaf set + scoring inputs, so anyone can audit the root."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                96
+              ]
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DistributionClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "epoch",
+            "type": "u64"
+          },
+          {
+            "name": "unclaimed_sol",
+            "type": "u64"
+          },
+          {
+            "name": "unclaimed_tokens",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DistributionPublished",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "epoch",
+            "type": "u64"
+          },
+          {
+            "name": "merkle_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "num_leaves",
+            "type": "u32"
+          },
+          {
+            "name": "total_sol",
+            "type": "u64"
+          },
+          {
+            "name": "total_tokens",
+            "type": "u64"
+          },
+          {
+            "name": "claims_open_at",
+            "type": "i64"
+          },
+          {
+            "name": "data_uri",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DistributionRevoked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "epoch",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Graduated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "lp_mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Initialized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "token_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "token_program",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LiquidityAddedAndBurned",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "base_spent",
+            "type": "u64"
+          },
+          {
+            "name": "quote_spent",
+            "type": "u64"
+          },
+          {
+            "name": "lp_burned",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LpRebalanced",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "sol_spent",
+            "type": "u64"
+          },
+          {
+            "name": "tokens_out",
+            "type": "u64"
+          },
+          {
+            "name": "cap",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "NftDripClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "index",
+            "type": "u8"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "holder",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "NftRegistry",
+      "docs": [
+        "Registry of the 50 commemorative alpha NFTs and their SOL drip accounting.",
+        "Each NFT is entitled to `total_deposited / 50` over its lifetime; the claim",
+        "follows the NFT, so whoever holds it when claiming receives the accrued SOL."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "total_deposited",
+            "docs": [
+              "Cumulative lamports ever sent to the NFT reserve."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "mints",
+            "type": {
+              "array": [
+                "pubkey",
+                50
+              ]
+            }
+          },
+          {
+            "name": "claimed",
+            "docs": [
+              "Lamports already claimed per NFT slot."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                50
+              ]
+            }
+          },
+          {
+            "name": "finalized",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "NftRegistryFinalized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "total_deposited",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Observation",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ts",
+            "type": "i64"
+          },
+          {
+            "name": "price_x64",
+            "docs": [
+              "Effective quote per base (lamports per raw token) as Q64.64."
+            ],
+            "type": "u128"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OpsState",
+      "docs": [
+        "Rate-limit bookkeeping for keeper actions (separate account so `Config` keeps its layout)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "last_buyback_ts",
+            "type": "i64"
+          },
+          {
+            "name": "last_rebalance_ts",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Params",
+      "docs": [
+        "Admin-tunable operational parameters. Tokenomic ratios are NOT here — they are",
+        "compile-time constants (see constants.rs) so they can never be changed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "max_swap_lamports",
+            "docs": [
+              "Max lamports a single `execute_buyback` may swap (limits price impact / blast radius)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "max_slippage_bps",
+            "docs": [
+              "Post-graduation price guard vs. constant-product quote from pool reserves."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "allow_pre_graduation_buyback",
+            "docs": [
+              "Allow buybacks on the Pump.fun bonding curve (no pool-reserve price guard there)."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "min_epoch_interval",
+            "docs": [
+              "Minimum seconds between distributions, per kind [weekly, daily]."
+            ],
+            "type": {
+              "array": [
+                "i64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "challenge_period",
+            "docs": [
+              "Seconds after publish during which admin may revoke a bad root, per kind."
+            ],
+            "type": {
+              "array": [
+                "i64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "claim_window",
+            "docs": [
+              "Seconds claims stay open once the challenge period ends, per kind."
+            ],
+            "type": {
+              "array": [
+                "i64",
+                2
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PriceOracle",
+      "docs": [
+        "Ring buffer of pool price observations (manipulation-resistant reference price)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "obs",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "Observation"
+                  }
+                },
+                32
+              ]
+            }
+          },
+          {
+            "name": "head",
+            "type": "u8"
+          },
+          {
+            "name": "count",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PriceRecorded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ts",
+            "type": "i64"
+          },
+          {
+            "name": "price_x64",
+            "type": "u128"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RevenueSplit",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "to_rewards",
+            "type": "u64"
+          },
+          {
+            "name": "to_nft_reserve",
+            "type": "u64"
+          },
+          {
+            "name": "to_swap",
+            "type": "u64"
+          },
+          {
+            "name": "to_lp_sol",
+            "type": "u64"
+          },
+          {
+            "name": "to_treasury",
+            "type": "u64"
+          },
+          {
+            "name": "to_dev",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RolesUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "keeper",
+            "type": "pubkey"
+          },
+          {
+            "name": "publisher",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TokensRouted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "total",
+            "type": "u64"
+          },
+          {
+            "name": "to_lp",
+            "type": "u64"
+          },
+          {
+            "name": "to_rewards",
+            "type": "u64"
+          },
+          {
+            "name": "to_airdrop",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TreasurySet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "treasury",
+            "type": "pubkey"
+          }
+        ]
+      }
+    }
+  ],
+  "constants": [
+    {
+      "name": "AIRDROP_SEED",
+      "docs": [
+        "Token authority of the daily-airdrop token ATA."
+      ],
+      "type": "bytes",
+      "value": "[97, 105, 114, 100, 114, 111, 112]"
+    },
+    {
+      "name": "BUYBACK_SEED",
+      "docs": [
+        "Buyback SOL vault (2/3 of buyback SOL); owner of the swap wSOL + bought-token ATAs."
+      ],
+      "type": "bytes",
+      "value": "[98, 117, 121, 98, 97, 99, 107]"
+    },
+    {
+      "name": "CONFIG_SEED",
+      "type": "bytes",
+      "value": "[99, 111, 110, 102, 105, 103]"
+    },
+    {
+      "name": "DEV_SEED",
+      "docs": [
+        "Developer SOL share; accrues per calendar month, releasable on the 1st of the next month."
+      ],
+      "type": "bytes",
+      "value": "[100, 101, 118]"
+    },
+    {
+      "name": "DISTRIBUTION_SEED",
+      "type": "bytes",
+      "value": "[100, 105, 115, 116]"
+    },
+    {
+      "name": "LP_SEED",
+      "docs": [
+        "LP vault (1/3 of buyback SOL + 50% of bought tokens); PumpSwap depositor and LP burner."
+      ],
+      "type": "bytes",
+      "value": "[108, 112]"
+    },
+    {
+      "name": "NFT_REGISTRY_SEED",
+      "type": "bytes",
+      "value": "[110, 102, 116, 95, 114, 101, 103, 105, 115, 116, 114, 121]"
+    },
+    {
+      "name": "NFT_RESERVE_SEED",
+      "docs": [
+        "10% of rewards SOL, reserved for the 50 commemorative alpha NFTs."
+      ],
+      "type": "bytes",
+      "value": "[110, 102, 116, 95, 114, 101, 115, 101, 114, 118, 101]"
+    },
+    {
+      "name": "OPS_SEED",
+      "type": "bytes",
+      "value": "[111, 112, 115]"
+    },
+    {
+      "name": "ORACLE_SEED",
+      "type": "bytes",
+      "value": "[111, 114, 97, 99, 108, 101]"
+    },
+    {
+      "name": "REVENUE_SEED",
+      "docs": [
+        "SOL intake. Point creator-fee forwarding / any project revenue here."
+      ],
+      "type": "bytes",
+      "value": "[114, 101, 118, 101, 110, 117, 101]"
+    },
+    {
+      "name": "REWARDS_SEED",
+      "docs": [
+        "Weekly-rewards SOL vault; also token authority of the weekly-rewards token ATA."
+      ],
+      "type": "bytes",
+      "value": "[114, 101, 119, 97, 114, 100, 115]"
+    }
+  ]
+}

@@ -42,7 +42,7 @@ Squads charges no multisig creation fee (checked on mainnet).
 
 1. **Back up the deploy keypair** (`~/.config/solana/id.json`) offline. Losing it before step 6 means a different treasury address.
 2. Multisig = **solo**: voter `DkUoDn…RXAFy`, threshold 1 (already set in `keeper/launch.config.json`). Put that wallet on a hardware device and keep ~0.05 SOL in it for approval fees.
-3. Create **keeper** and **publisher** hot wallets: `solana-keygen new -o keeper.json` (and `publisher.json`).
+3. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The installer generates the **keeper** and **publisher** keys on their own servers; put the printed addresses in `launch.config.json` → `bots`.
 4. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
 5. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). Anchor uploads it on-chain with `anchor program deploy --security-metadata`.
 6. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on security.json placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
@@ -102,7 +102,9 @@ node scripts/launch.ts timelock-execute --config launch.config.json
 ```
 Rehearsed: with it on, an approved transfer out of the vault was refused (`TimeLockNotReleased`) and the watchdog alerted on the pending proposal.
 
-## Step 5 — start the bots (cron / a small server)
+## Step 5 — start the bots
+
+On the servers from [HOSTING.md](HOSTING.md): fill `TOKEN_MINT` into the env files and re-run `sudo bash install.sh <roles>` (HOSTING.md step 5). The systemd timers then run:
 
 | Every | Command | Wallet |
 |---|---|---|

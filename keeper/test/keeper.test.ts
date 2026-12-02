@@ -165,3 +165,22 @@ test("headroomBuyLamports keeps the post-trade price inside the band, at pump-co
     assert.equal(headroomBuyLamports(Q, median * 1.026, median, 250), 0n);
   }
 });
+
+test("committed IDLs in idls/ match the current build (run `npm run sync-idl` after anchor build)", async () => {
+  const { existsSync, readFileSync } = await import("node:fs");
+  for (const n of ["buyback_splitter", "token_locks"]) {
+    const built = new URL(`../../target/idl/${n}.json`, import.meta.url);
+    if (!existsSync(built)) continue; // plain clone (server): nothing to compare
+    assert.deepEqual(JSON.parse(readFileSync(new URL(`../../idls/${n}.json`, import.meta.url), "utf8")), JSON.parse(readFileSync(built, "utf8")), n);
+  }
+});
+
+test("priority fee is capped per transaction", async () => {
+  const { cappedPrice } = await import("../src/fees.ts");
+  const e = { PRIORITY_MAX_LAMPORTS_PER_TX: "50000", PRIORITY_MICROLAMPORTS: "50000", PRIORITY_MIN_MICROLAMPORTS: "1000" } as any;
+  assert.equal(cappedPrice(20_000, 600_000, e), 20_000); // estimate used when under the cap
+  assert.equal(cappedPrice(10_000_000, 600_000, e), 83_333); // spike: 600k CU × 83,333 µL ≈ 50,000 lamports
+  assert.ok((cappedPrice(10_000_000, 600_000, e) * 600_000) / 1e6 <= 50_000);
+  assert.equal(cappedPrice(null, 200_000, e), 50_000); // no estimate (non-Helius RPC): fixed price
+  assert.equal(cappedPrice(5, 200_000, e), 1_000); // floor
+});

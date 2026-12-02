@@ -1,0 +1,96 @@
+# Hosting the bots: Helius RPC + servers
+
+This guide sets up the **keeper** (every-minute pipeline), the **publisher** (hourly snapshot plus the weekly/daily reward roots) and the **watchdog** (read-only alerts). Everything here is scripted in `keeper/ops/server/`. Do steps 1–4 **before launch day**, because the bot addresses go into `launch.config.json`. Turn the bots on in step 5, right after `launch.ts init`.
+
+## What you'll have
+
+| Server | Runs | RPC | Holds |
+|---|---|---|---|
+| **A — keeper** | `tokenomics-pipeline.timer` (every minute: oracle → buyback → crank → LP) | Helius key #1 | keeper key only |
+| **B — publisher + watchdog** | `tokenomics-snapshot.timer` (hourly), weekly/daily roots by hand (`tk-run`), `tokenomics-watchdog.timer` (every 5 min) | Helius key #2; watchdog on a **different provider** | publisher key only |
+
+The keeper and the publisher run on separate machines, so one stolen server can't do both jobs. Both bots are bounded on-chain anyway: they can't move funds anywhere except the fixed vaults. The deploy wallet and `DkUoDn…` never go on either server.
+
+Rough monthly cost. Prices change, so check each provider's pricing page:
+
+- **Two small VPS** (Ubuntu 24.04, 1–2 vCPU, 2 GB RAM). DigitalOcean's Basic 2 GB droplet is reported at about $12/month each. Hetzner's US CPX11 is reported at about $20/month after its 2026 price increases.
+- **Helius Developer plan:** $49/month for 10M credits, 50 requests/s, 5 sendTransaction/s. The Free plan's 1M credits and 1 sendTransaction/s are **not enough** for an every-minute keeper.
+- **Bot fees:** about 0.04 SOL/day in base fees. Priority fees are capped at 0.00005 SOL per transaction, so the worst case is about 0.29 SOL/day.
+
+**Credit estimate.** The pipeline makes roughly 40–80 RPC calls a minute after graduation, which is about 2–4M credits/month. The hourly snapshot (one 10-credit `getProgramAccounts`) and the weekly/daily runs are small, and the Pump fee-recipient lookup is cached for 6h. Check real usage in the Helius dashboard during the first week and set a usage alert there.
+
+## 1. Helius (you sign up; keys never go in git)
+
+1. Create an account at helius.dev and choose the **Developer** plan.
+2. In the dashboard, create **two API keys**: `keeper` and `publisher`. Separate keys let you revoke one without stopping the other.
+3. After step 2 below (once the servers exist), set each key's **Access Control → Allowed IPs** to its server's public IP. A leaked key is then useless anywhere else. Helius calls skipping this a common mistake.
+4. Each RPC URL looks like `https://mainnet.helius-rpc.com/?api-key=<KEY>`. It only ever goes into `/etc/tokenomics/*.env` on the server, which is root-owned and readable only by that bot's user.
+
+The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. The level comes from `PRIORITY_LEVEL`, default `High`. The fee is capped by `PRIORITY_MAX_LAMPORTS_PER_TX` (`keeper/src/fees.ts`); on other RPCs a fixed fee is used.
+
+**Watchdog RPC:** use an independent provider's free tier (any reputable Solana RPC), so a problem at Helius can't hide a problem on-chain. Every 5 minutes it uses about 350k calls/month.
+
+## 2. Servers
+
+1. Create two **Ubuntu 24.04** VPS in a US-East region (close to most Solana stake). Use **SSH-key login only**, with no password.
+2. Log in and, on each server, read and run the installer. Pass server A's role on server A and server B's roles on server B:
+   ```bash
+   curl -fsSLO https://raw.githubusercontent.com/OrmythiaDev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh
+   less install.sh                              # read it first
+   sudo bash install.sh keeper                  # on server A
+   sudo bash install.sh publisher watchdog      # on server B
+   ```
+   It turns on security updates, sets a firewall that allows SSH only (the bots only connect outward), and installs Node 26 and the code at `/opt/tokenomics`. It creates the locked-down users `tk-keeper` / `tk-publisher` / `tk-watchdog`, and installs systemd timers with sandboxing (read-only system, no home access, private /tmp, 1 GB memory cap). It also **generates the bot key on that server** and prints its address.
+3. Write down the printed **keeper** and **publisher** addresses. Then back up `/etc/tokenomics/keys/<role>.json` offline: copy it to an encrypted USB or your password manager, never to the cloud or git.
+4. Recommended: create a sudo user with your SSH key, then set `PasswordAuthentication no` and `PermitRootLogin no` in `/etc/ssh/sshd_config`.
+
+## 3. Fund and configure
+
+1. Put both addresses into `keeper/launch.config.json` → `bots.keeper` / `bots.publisher`. The program's `init` writes them on-chain.
+2. Fund them: keeper ≥ 2 SOL, publisher ≥ 0.5 SOL. `launch.ts preflight` checks this.
+3. On each server, fill in the env files with `sudo nano /etc/tokenomics/<role>.env`, replacing every `<…>`:
+   - `keeper.env` / `publisher.env`: the Helius URL with that server's key, and `TOKEN_MINT` (after the coin exists).
+   - `watchdog.env`: the independent RPC URL, `TOKEN_MINT`, the Squads vault and multisig addresses, and `ALERT_WEBHOOK_URL` (a Discord or Slack webhook).
+   - `/etc/tokenomics/alert.env`: `ALERT_WEBHOOK_URL=` the same webhook, so a crashed bot posts an alert.
+
+## 4. Check before turning on
+
+```bash
+tk-run keeper rpc-check.ts       # server A
+tk-run publisher rpc-check.ts    # server B
+```
+This is read-only. It checks the RPC answers on mainnet and is in sync, shows its latency, and checks that the Helius priority-fee estimate works and what it will cost. It also checks the wallet has SOL and, after `init`, that the on-chain config lists this wallet as keeper or publisher.
+
+## 5. Turn on (launch Step 5, after `launch.ts init` / `treasury` / `handover`)
+
+Re-run the installer once the env files are complete. It enables the timers only when no `<…>` placeholders remain:
+```bash
+sudo bash install.sh keeper                 # server A
+sudo bash install.sh publisher watchdog     # server B
+systemctl list-timers 'tokenomics-*'
+journalctl -u tokenomics-pipeline -f        # watch the first few minutes
+```
+Before graduation the pipeline only cranks fees and splits revenue; oracle, buyback and LP report "not graduated" and skip. After graduation it needs 10 oracle samples (about 10 minutes) before the first buyback.
+
+## Day-to-day
+
+- **Weekly / daily rewards** (publisher, by hand on server B). Build the file, upload it to IPFS or Arweave, then publish and push claims as described in `LAUNCH.md` Step 5:
+  ```bash
+  tk-run publisher weekly.ts --events data/events.jsonl --activity data/activity-week.json
+  # upload out/weekly-<epoch>.json, then:
+  tk-run publisher weekly.ts ... --publish --uri ipfs://<cid>
+  tk-run publisher push-claims.ts ...
+  ```
+- **Update the code:** `sudo bash install.sh <roles>` pulls the latest `main` and reinstalls. Running timers pick up the new code on their next run.
+- **Alerts you may get:**
+  - `KEEPER WALLET LOW`: top up the keeper.
+  - `KEEPER PIPELINE STALLED`: no oracle sample for over 10 minutes after graduation. Check `systemctl status tokenomics-pipeline.timer` and `journalctl -u tokenomics-pipeline`.
+  - `revenue PDA … not being split`: the crank is stuck.
+  - `<unit> failed`: a bot crashed or timed out.
+  - Plus every on-chain check described in `LAUNCH.md`.
+- **Lost or stolen server or key:**
+  - Rotate the Helius key in its dashboard.
+  - Install a fresh server, which generates a new bot key.
+  - Rotate the bot key on-chain with a multisig `set_roles` proposal (48h time lock).
+  - A stolen keeper key can only make bounded swaps into fixed vaults. A stolen publisher key is limited by the payout caps and veto windows (see `LAUNCH.md` → "Protecting the reward and airdrop vaults").
+- **Tuning:** `PRIORITY_LEVEL` (`Medium` is cheaper, `VeryHigh` lands faster when the network is congested) and `PRIORITY_MAX_LAMPORTS_PER_TX` in `keeper.env`. The watchdog thresholds `MIN_KEEPER_SOL`, `MAX_ORACLE_AGE_SECS` and `REVENUE_STALL_SOL` are in `watchdog.env`.
