@@ -43,7 +43,6 @@ const swapSol = await spendableLamports(connection, P.buyback);
 check("split → buyback vault (2/3 of 40%)", swapSol === 2_666_666_667n, `${swapSol} lamports`);
 
 // ── buyback: real PumpSwap buy via our program's router CPI ──
-await T.methods.setRouter(PUMPSWAP_PROGRAM_ID).accountsPartial({ admin: signer.publicKey }).rpc();
 // Price guard runs at the default 300 bps: it quotes from PumpSwap's effective reserves.
 const amountIn = 2_000_000_000n; // within max_swap_lamports (5 SOL)
 const baseRes = await tokenAmount(connection, pool.baseVault);

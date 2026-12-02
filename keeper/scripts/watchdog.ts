@@ -4,6 +4,7 @@
 //
 //   RPC_URL=... TOKEN_MINT=... node scripts/watchdog.ts [--state data/watchdog.json]
 //   optional: ALERT_WEBHOOK_URL=<your Discord/Slack webhook> to post alerts
+//             EXPECTED_MULTISIG=<Squads vault> (treasury-lock authority until governance takes over)
 //
 // What it can and cannot do: it cannot STOP Pump (or anyone) from changing Pump's programs
 // or using Pump's admin overrides — nothing can. It makes any such change visible within
@@ -19,7 +20,7 @@ import { canonicalPool, connect, env, pdas, tokenProgramOf } from "../src/chain.
 import { PUMP_AMM_PROGRAM, PUMP_FEES_PROGRAM, PUMP_PROGRAM, sharingConfigOf } from "../src/pumpfees.ts";
 
 const { values } = parseArgs({ options: { state: { type: "string", default: "data/watchdog.json" } } });
-const { connection, provider, tokenomics } = connect();
+const { connection, provider, tokenomics, locks: locksProgram } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const P = pdas(tokenomics.programId);
 const idl = (n: string) => JSON.parse(rf(fileURLToPath(new URL(`../../idls/${n}.json`, import.meta.url)), "utf8"));
@@ -79,10 +80,20 @@ expect(c.treasury.toBase58() === TREASURY_LOCK, "treasury = 1-year lock", `treas
 expect(c.devBeneficiary.toBase58() === DEV_WALLET, "dev wallet unchanged", `dev wallet now ${c.devBeneficiary.toBase58()} (only the dev can rotate it)`);
 const ours = await programInfo(tokenomics.programId);
 const locks = await programInfo(new PublicKey("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"));
-ok.push(`buyback_splitter upgrade authority: ${ours.authority}`);
+expect(ours.authority === "none (immutable)", "buyback_splitter: immutable", `buyback_splitter still upgradeable by ${ours.authority} — finalize it`);
 expect(locks.authority === "none (immutable)", "token_locks: immutable", `token_locks still upgradeable by ${locks.authority} — make it immutable`);
-const expectedAuth = process.env.EXPECTED_UPGRADE_AUTHORITY;
-if (expectedAuth) expect(ours.authority === expectedAuth, "buyback_splitter authority = expected multisig", `buyback_splitter upgrade authority is ${ours.authority}, expected ${expectedAuth}`);
+// Treasury lock: fixed ≥1-year schedule; authority is the multisig or a Realms governance account.
+const lock: any = await (locksProgram.account as any).timeLock.fetchNullable(new PublicKey(TREASURY_LOCK));
+if (!lock) alerts.push("treasury lock account missing");
+else {
+  const len = Number(lock.unlockTs) - Number(lock.createdTs);
+  expect(len >= 365 * 86_400, `treasury lock: ${Math.floor(len / 86_400)} days, unlocks ${new Date(Number(lock.unlockTs) * 1000).toISOString()}`, `treasury lock shorter than a year (${len}s)`);
+  const authInfo = await connection.getAccountInfo(lock.authority);
+  const isGov = authInfo?.owner.toBase58() === "GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw";
+  const multisig = process.env.EXPECTED_MULTISIG;
+  expect(isGov || !multisig || lock.authority.toBase58() === multisig, `treasury lock authority: ${lock.authority.toBase58()}${isGov ? " (Realms governance)" : ""}`, `treasury lock authority is ${lock.authority.toBase58()}, expected multisig ${multisig} or a Realms governance`);
+  if (!lock.pendingAuthority.equals(PublicKey.default)) ok.push(`treasury lock: governance handoff pending → ${lock.pendingAuthority.toBase58()}`);
+}
 
 // ── report ──
 mkdirSync(dirname(values.state!), { recursive: true });

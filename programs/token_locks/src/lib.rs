@@ -1,16 +1,21 @@
 //! Governance treasury lock.
 //!
 //! `TimeLock` — the 5% treasury share of incoming SOL is sent here by
-//! `buyback_splitter` and stays locked for 1 year (the lock can only be extended).
-//! After unlock it is controlled by `authority`, which you hand to a
-//! Realms/SPL-Governance PDA later. No project tokens are allocated to it at launch.
+//! `buyback_splitter`. Rules (permanent once this program is made immutable):
+//!   * The unlock time is fixed at creation (≥ 1 year) and can NEVER be changed.
+//!   * The initial `authority` (your Squads multisig) has exactly ONE power:
+//!     nominate an SPL Governance (Realms) DAO governance account as the new
+//!     authority, which must accept by signing through a DAO proposal.
+//!   * Withdrawals require the authority to be an SPL Governance account AND the
+//!     lock to have expired. A multisig or any wallet can never withdraw.
+//! No project tokens are allocated to it at launch.
 //!
 //! (The 5% developer share is paid in SOL monthly by `buyback_splitter`; there is
 //! no token vesting.)
 //!
 //! Deploy this program, verify the build, then make it immutable
 //! (`solana program set-upgrade-authority <ID> --final`) so nobody — including
-//! you — can ever change the lock rules. That is what gives holders confidence.
+//! you or the multisig — can ever change these rules.
 
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
@@ -18,6 +23,11 @@ use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, Tran
 declare_id!("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE");
 
 pub const TIMELOCK_SEED: &[u8] = b"timelock";
+/// Minimum lock length for any TimeLock.
+pub const MIN_LOCK_SECS: i64 = 365 * 24 * 60 * 60;
+/// SPL Governance (Realms) program. Only accounts it owns (Governance accounts, which
+/// sign via executed DAO proposals) can become the authority or withdraw.
+pub const SPL_GOVERNANCE_PROGRAM_ID: Pubkey = pubkey!("GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw");
 
 #[program]
 pub mod token_locks {
@@ -32,7 +42,7 @@ pub mod token_locks {
         authority: Pubkey,
     ) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
-        require!(unlock_ts > now, LockError::InvalidSchedule);
+        require!(unlock_ts >= now.saturating_add(MIN_LOCK_SECS), LockError::InvalidSchedule);
         let l = &mut ctx.accounts.timelock;
         l.creator = ctx.accounts.creator.key();
         l.authority = authority;
@@ -49,25 +59,15 @@ pub mod token_locks {
         Ok(())
     }
 
-    /// Lock can only ever be lengthened.
-    pub fn extend_timelock(ctx: Context<TimeLockAuthority>, new_unlock_ts: i64) -> Result<()> {
-        let l = &mut ctx.accounts.timelock;
-        require!(new_unlock_ts > l.unlock_ts, LockError::InvalidSchedule);
-        l.unlock_ts = new_unlock_ts;
-        emit!(TimeLockExtended {
-            timelock: l.key(),
-            unlock_ts: new_unlock_ts
-        });
-        Ok(())
-    }
-
-    /// Step 1 of handing control to governance (or a new multisig).
+    /// Step 1 of handing control to governance: the current authority nominates an
+    /// SPL Governance account. This is the multisig's ONLY power over the lock.
     pub fn propose_timelock_authority(ctx: Context<TimeLockAuthority>, new_authority: Pubkey) -> Result<()> {
         ctx.accounts.timelock.pending_authority = new_authority;
         Ok(())
     }
 
-    /// Step 2 — the new authority must sign (a governance PDA signs via its proposal).
+    /// Step 2 — the nominated governance account accepts (signs via an executed DAO
+    /// proposal). Rejected unless it is owned by the SPL Governance program.
     pub fn accept_timelock_authority(ctx: Context<AcceptTimeLockAuthority>) -> Result<()> {
         let l = &mut ctx.accounts.timelock;
         l.authority = ctx.accounts.new_authority.key();
@@ -178,6 +178,7 @@ pub struct AcceptTimeLockAuthority<'info> {
         constraint = timelock.pending_authority == new_authority.key() @ LockError::Unauthorized
     )]
     pub timelock: Account<'info, TimeLock>,
+    #[account(constraint = *new_authority.to_account_info().owner == SPL_GOVERNANCE_PROGRAM_ID @ LockError::NotGovernance)]
     pub new_authority: Signer<'info>,
 }
 
@@ -189,6 +190,7 @@ pub struct WithdrawTimeLockTokens<'info> {
         has_one = authority @ LockError::Unauthorized
     )]
     pub timelock: Account<'info, TimeLock>,
+    #[account(constraint = *authority.to_account_info().owner == SPL_GOVERNANCE_PROGRAM_ID @ LockError::NotGovernance)]
     pub authority: Signer<'info>,
     pub mint: InterfaceAccount<'info, Mint>,
     /// Treasury deposits go to this ATA (owner = timelock PDA). Anyone can top it up.
@@ -213,8 +215,9 @@ pub struct WithdrawTimeLockSol<'info> {
         has_one = authority @ LockError::Unauthorized
     )]
     pub timelock: Account<'info, TimeLock>,
+    #[account(constraint = *authority.to_account_info().owner == SPL_GOVERNANCE_PROGRAM_ID @ LockError::NotGovernance)]
     pub authority: Signer<'info>,
-    /// CHECK: any SOL recipient chosen by the authority.
+    /// CHECK: any SOL recipient chosen by the governance proposal.
     #[account(mut)]
     pub destination: UncheckedAccount<'info>,
 }
@@ -225,11 +228,6 @@ pub struct WithdrawTimeLockSol<'info> {
 pub struct TimeLockCreated {
     pub timelock: Pubkey,
     pub authority: Pubkey,
-    pub unlock_ts: i64,
-}
-#[event]
-pub struct TimeLockExtended {
-    pub timelock: Pubkey,
     pub unlock_ts: i64,
 }
 #[event]
@@ -254,4 +252,6 @@ pub enum LockError {
     StillLocked,
     #[msg("Insufficient funds")]
     InsufficientFunds,
+    #[msg("Authority must be an SPL Governance (Realms) governance account")]
+    NotGovernance,
 }

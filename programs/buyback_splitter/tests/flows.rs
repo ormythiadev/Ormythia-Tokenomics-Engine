@@ -834,12 +834,12 @@ fn nft_drip_pays_point_two_percent_per_nft() {
 
 #[test]
 fn treasury_timelock_one_year() {
+    // admin = the Squads multisig in production
     let mut env = Env::new();
     let admin = env.admin.insecure_clone();
     let seed = 1u64;
     let lock = locks_pda(&[token_locks::TIMELOCK_SEED, admin.pubkey().as_ref(), &seed.to_le_bytes()]);
-    let unlock = T0 + 365 * DAY;
-    let ix = Instruction {
+    let create = |unlock_ts: i64| Instruction {
         program_id: token_locks::ID,
         accounts: token_locks::accounts::CreateTimeLock {
             creator: admin.pubkey(),
@@ -847,18 +847,23 @@ fn treasury_timelock_one_year() {
             system_program: anchor_lang::system_program::ID,
         }
         .to_account_metas(None),
-        data: token_locks::instruction::CreateTimelock { seed, unlock_ts: unlock, authority: admin.pubkey() }.data(),
+        data: token_locks::instruction::CreateTimelock { seed, unlock_ts, authority: admin.pubkey() }.data(),
     };
-    env.send(&[ix], &[&admin]).unwrap();
+    // A lock shorter than one year is refused
+    assert!(env.send(&[create(T0 + 364 * DAY)], &[&admin]).is_err());
+    let unlock = T0 + 365 * DAY;
+    env.send(&[create(unlock)], &[&admin]).unwrap();
     let vault = env.give_tokens(&lock, 50_000_000);
-    let dest = ata(&admin.pubkey(), &env.mint, &spl_token::ID);
+    env.svm.airdrop(&lock, 3 * SOL).unwrap(); // 5% SOL share lands here
+    let mint = env.mint;
+    let dest = ata(&admin.pubkey(), &mint, &spl_token::ID);
 
-    let withdraw = Instruction {
+    let withdraw_tokens = |authority: Pubkey| Instruction {
         program_id: token_locks::ID,
         accounts: token_locks::accounts::WithdrawTimeLockTokens {
             timelock: lock,
-            authority: admin.pubkey(),
-            mint: env.mint,
+            authority,
+            mint,
             vault,
             destination: dest,
             token_program: spl_token::ID,
@@ -866,10 +871,64 @@ fn treasury_timelock_one_year() {
         .to_account_metas(None),
         data: token_locks::instruction::WithdrawTimelockTokens { amount: 1 }.data(),
     };
-    assert!(env.send(&[withdraw.clone()], &[&admin]).is_err(), "locked for a year");
+    let withdraw_sol = |authority: Pubkey, to: Pubkey| Instruction {
+        program_id: token_locks::ID,
+        accounts: token_locks::accounts::WithdrawTimeLockSol { timelock: lock, authority, destination: to }.to_account_metas(None),
+        data: token_locks::instruction::WithdrawTimelockSol { amount: SOL }.data(),
+    };
+    let propose = |authority: Pubkey, new_authority: Pubkey| Instruction {
+        program_id: token_locks::ID,
+        accounts: token_locks::accounts::TimeLockAuthority { timelock: lock, authority }.to_account_metas(None),
+        data: token_locks::instruction::ProposeTimelockAuthority { new_authority }.data(),
+    };
+    let accept = |new_authority: Pubkey| Instruction {
+        program_id: token_locks::ID,
+        accounts: token_locks::accounts::AcceptTimeLockAuthority { timelock: lock, new_authority }.to_account_metas(None),
+        data: token_locks::instruction::AcceptTimelockAuthority {}.data(),
+    };
+
+    // 1. The multisig can never withdraw — not before, not after the year.
+    assert!(env.send(&[withdraw_tokens(admin.pubkey())], &[&admin]).is_err());
+    set_clock(&mut env.svm, unlock + DAY);
+    assert!(env.send(&[withdraw_tokens(admin.pubkey())], &[&admin]).is_err(), "multisig can't withdraw after unlock");
+    assert!(env.send(&[withdraw_sol(admin.pubkey(), admin.pubkey())], &[&admin]).is_err());
+    set_clock(&mut env.svm, T0);
+
+    // 2. The multisig can't hand control to a plain wallet (or itself).
+    let wallet = Keypair::new();
+    env.svm.airdrop(&wallet.pubkey(), SOL).unwrap();
+    env.send(&[propose(admin.pubkey(), wallet.pubkey())], &[&admin]).unwrap();
+    let w = wallet.insecure_clone();
+    assert!(env.send(&[accept(w.pubkey())], &[&admin, &w]).is_err(), "non-governance can't accept");
+
+    // 3. It CAN hand control to an SPL Governance account (signs via a DAO proposal).
+    let gov = Keypair::new();
+    env.svm
+        .set_account(
+            gov.pubkey(),
+            solana_account::Account {
+                lamports: SOL,
+                data: vec![0u8; 64],
+                owner: token_locks::SPL_GOVERNANCE_PROGRAM_ID,
+                executable: false,
+                rent_epoch: 0,
+            },
+        )
+        .unwrap();
+    env.send(&[propose(admin.pubkey(), gov.pubkey())], &[&admin]).unwrap();
+    env.send(&[accept(gov.pubkey())], &[&admin, &gov]).unwrap();
+    // the multisig has no power left at all
+    assert!(env.send(&[propose(admin.pubkey(), admin.pubkey())], &[&admin]).is_err());
+
+    // 4. Governance still can't withdraw before the year is up…
+    assert!(env.send(&[withdraw_tokens(gov.pubkey())], &[&admin, &gov]).is_err(), "locked for a year");
     set_clock(&mut env.svm, unlock - 1);
-    assert!(env.send(&[withdraw.clone()], &[&admin]).is_err());
+    assert!(env.send(&[withdraw_sol(gov.pubkey(), admin.pubkey())], &[&admin, &gov]).is_err());
+    // …and can afterwards.
     set_clock(&mut env.svm, unlock);
-    env.send(&[withdraw], &[&admin]).unwrap();
+    env.send(&[withdraw_tokens(gov.pubkey())], &[&admin, &gov]).unwrap();
     assert_eq!(env.token_balance(&vault), 50_000_000 - 1);
+    let before = env.lamports(&admin.pubkey());
+    env.send(&[withdraw_sol(gov.pubkey(), admin.pubkey())], &[&admin, &gov]).unwrap();
+    assert_eq!(env.lamports(&admin.pubkey()) + 10_000 - before, SOL);
 }

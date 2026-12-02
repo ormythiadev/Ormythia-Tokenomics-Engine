@@ -31,6 +31,7 @@ pub mod state;
 use instructions::*;
 use state::Params;
 
+
 declare_id!("3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT");
 
 #[program]
@@ -47,20 +48,8 @@ pub mod buyback_splitter {
         admin::initialize(ctx, params, keeper, publisher)
     }
 
-    pub fn set_params(ctx: Context<AdminOnly>, params: Params) -> Result<()> {
-        admin::set_params(ctx, params)
-    }
-
     pub fn set_roles(ctx: Context<AdminOnly>, keeper: Pubkey, publisher: Pubkey) -> Result<()> {
         admin::set_roles(ctx, keeper, publisher)
-    }
-
-    pub fn set_router(ctx: Context<AdminOnly>, router_program: Pubkey) -> Result<()> {
-        admin::set_router(ctx, router_program)
-    }
-
-    pub fn set_paused(ctx: Context<AdminOnly>, paused: bool) -> Result<()> {
-        admin::set_paused(ctx, paused)
     }
 
     pub fn propose_admin(ctx: Context<AdminOnly>, new_admin: Pubkey) -> Result<()> {
@@ -87,10 +76,6 @@ pub mod buyback_splitter {
     // ── graduation ──
     pub fn register_graduation(ctx: Context<RegisterGraduation>) -> Result<()> {
         admin::register_graduation(ctx)
-    }
-
-    pub fn admin_set_pool(ctx: Context<AdminSetPool>) -> Result<()> {
-        admin::admin_set_pool(ctx)
     }
 
     // ── revenue / buyback / LP ──

@@ -108,6 +108,9 @@ pub const TREASURY_LOCK_ADDRESS: Pubkey = pubkey!("Ed77UoZ7otqhLjCjfxXat49k7Efm5
 pub const MIN_TREASURY_LOCK_SECS: i64 = 365 * 24 * 60 * 60;
 /// Anchor discriminator of token_locks `TimeLock` = sha256("account:TimeLock")[..8].
 pub const TIMELOCK_DISCRIMINATOR: [u8; 8] = [254, 6, 114, 1, 127, 220, 253, 110];
+/// Swap routers the keeper may use for buybacks / LP rebalancing. Hard-coded: no admin can
+/// add one. Every swap is still bounded by size cap, min-out, tamper checks and price guard.
+pub const ALLOWED_ROUTERS: [Pubkey; 2] = [JUPITER_V6_PROGRAM_ID, PUMPSWAP_PROGRAM_ID];
 pub const WSOL_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 
 /// PumpSwap `deposit` Anchor discriminator = sha256("global:deposit")[..8].

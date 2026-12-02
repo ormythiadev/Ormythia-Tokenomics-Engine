@@ -1,7 +1,9 @@
 // One-time launch setup. Run as the program UPGRADE AUTHORITY (KEYPAIR=...).
 //
 //   TOKEN_MINT=<mint> KEEPER=<pubkey> PUBLISHER=<pubkey> node scripts/setup.ts init
-//   node scripts/setup.ts treasury [--authority <multisig>]
+//   node scripts/setup.ts treasury --authority <Squads vault>
+//       The multisig's ONLY power over the lock: later nominate a Realms governance account
+//       (propose_timelock_authority). The lock length can never change; only governance can withdraw.
 //       Creates the canonical 1-year treasury lock (must be run by the TREASURY_CREATOR wallet,
 //       seed 1 → Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa) and pins it as the 5% SOL treasury.
 //   The 5% dev SOL wallet is hard-coded in the program (DEV_WALLET) and set automatically by `init`.
@@ -83,13 +85,6 @@ switch (positionals[0]) {
     );
     if (!(await connection.getAccountInfo(timelock))) {
       await locks.methods.createTimelock(toBN(seed), toBN(unlockTs), authority).accountsPartial({ creator: signer.publicKey }).rpc();
-    }
-    const lock: any = await (locks.account as any).timeLock.fetch(timelock);
-    const minUnlock = Number(lock.createdTs) + 365 * DAY + 3600;
-    if (Number(lock.unlockTs) < minUnlock) {
-      // Locks can only be lengthened — this just tops it up to a full year.
-      await locks.methods.extendTimelock(toBN(minUnlock)).accountsPartial({ timelock, authority: signer.publicKey }).rpc();
-      console.log("extended lock to a full year + 1h");
     }
     const finalLock: any = await (locks.account as any).timeLock.fetch(timelock);
     console.log("timelock:", timelock.toBase58(), "unlocks", new Date(Number(finalLock.unlockTs) * 1000).toISOString());

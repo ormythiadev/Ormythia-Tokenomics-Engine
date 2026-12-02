@@ -42,14 +42,7 @@ const cfg = () => T.account.config.fetch(P.config, "confirmed");
 const sendSol = (to: PublicKey, amount: bigint) =>
   provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: signer.publicKey, toPubkey: to, lamports: amount })));
 
-// Devnet only: claims open immediately so the check can finish in one run.
-{
-  const c = await cfg();
-  if (Number(c.params.challengePeriod[0]) !== 0 || Number(c.params.challengePeriod[1]) !== 0) {
-    await T.methods.setParams({ ...c.params, challengePeriod: [toBN(0), toBN(0)] }).accountsPartial({ admin: signer.publicKey }).rpc();
-    console.log("(devnet) challenge periods set to 0");
-  }
-}
+// (The devnet config was initialized with 0 s challenge periods so checks finish in one run.)
 
 // ── 1. Revenue split ─────────────────────────────────────────────────────────
 console.log("\n── 1. SOL into the revenue PDA → split_revenue");

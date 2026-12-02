@@ -72,7 +72,7 @@ pub fn initialize(
     c.publisher = publisher;
     c.token_mint = ctx.accounts.token_mint.key();
     c.token_program = ctx.accounts.token_program.key();
-    c.router_program = JUPITER_V6_PROGRAM_ID;
+    c.router_program = JUPITER_V6_PROGRAM_ID; // informational; routers are a hard-coded whitelist
     c.params = params;
     c.paused = false;
     c.graduated = false;
@@ -133,7 +133,14 @@ pub fn initialize(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// admin setters
+// admin (multisig) — deliberately minimal. It can NOT change params, ratios,
+// schedules, routers, destinations or pause anything. Its only powers:
+//   * set_roles: rotate the keeper / publisher bot keys (they can't move funds
+//     anywhere but fixed destinations)
+//   * revoke_distribution: veto a bad reward root during its challenge period
+//   * register_nfts / finalize_nfts: register the 50 alpha NFTs once (then locked)
+//   * set_treasury: one-time, canonical lock only
+//   * propose_admin / accept_admin: hand these powers to a new multisig/DAO
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Accounts)]
@@ -143,30 +150,11 @@ pub struct AdminOnly<'info> {
     pub admin: Signer<'info>,
 }
 
-pub fn set_params(ctx: Context<AdminOnly>, params: Params) -> Result<()> {
-    require!(params.validate(), TokenomicsError::InvalidParam);
-    ctx.accounts.config.params = params;
-    emit!(ParamsUpdated { params });
-    Ok(())
-}
-
 pub fn set_roles(ctx: Context<AdminOnly>, keeper: Pubkey, publisher: Pubkey) -> Result<()> {
     let c = &mut ctx.accounts.config;
     c.keeper = keeper;
     c.publisher = publisher;
     emit!(RolesUpdated { keeper, publisher });
-    Ok(())
-}
-
-pub fn set_router(ctx: Context<AdminOnly>, router_program: Pubkey) -> Result<()> {
-    ctx.accounts.config.router_program = router_program;
-    emit!(RouterUpdated { router_program });
-    Ok(())
-}
-
-pub fn set_paused(ctx: Context<AdminOnly>, paused: bool) -> Result<()> {
-    ctx.accounts.config.paused = paused;
-    emit!(PausedSet { paused });
     Ok(())
 }
 
@@ -222,28 +210,6 @@ pub fn register_graduation(ctx: Context<RegisterGraduation>) -> Result<()> {
     Ok(())
 }
 
-#[derive(Accounts)]
-pub struct AdminSetPool<'info> {
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bumps.config, has_one = admin @ TokenomicsError::Unauthorized)]
-    pub config: Box<Account<'info, Config>>,
-    pub admin: Signer<'info>,
-    /// CHECK: must be a PumpSwap-owned account; admin attests it is the right pool.
-    pub pool: UncheckedAccount<'info>,
-}
-
-/// Fallback only if Pump changes its canonical-pool seeds. Still requires a
-/// PumpSwap-owned pool, and the LP mint / vaults are derived from it.
-pub fn admin_set_pool(ctx: Context<AdminSetPool>) -> Result<()> {
-    let c = &mut ctx.accounts.config;
-    require!(!c.graduated, TokenomicsError::AlreadyGraduated);
-    let pool = &ctx.accounts.pool;
-    require_keys_eq!(*pool.owner, PUMPSWAP_PROGRAM_ID, TokenomicsError::InvalidPoolAccount);
-    require!(!pool.data_is_empty(), TokenomicsError::InvalidPoolAccount);
-    let derived = pumpswap::derive_pool_accounts(&pool.key(), &c.token_mint, &c.token_program);
-    apply_pool(c, derived);
-    Ok(())
-}
-
 fn apply_pool(c: &mut Config, p: pumpswap::CanonicalPool) {
     c.graduated = true;
     c.pool = p.pool;
@@ -267,21 +233,9 @@ pub struct Initialized {
     pub token_program: Pubkey,
 }
 #[event]
-pub struct ParamsUpdated {
-    pub params: Params,
-}
-#[event]
 pub struct RolesUpdated {
     pub keeper: Pubkey,
     pub publisher: Pubkey,
-}
-#[event]
-pub struct RouterUpdated {
-    pub router_program: Pubkey,
-}
-#[event]
-pub struct PausedSet {
-    pub paused: bool,
 }
 #[event]
 pub struct AdminChanged {

@@ -220,7 +220,6 @@ check("split_revenue routes them onward", !err && (await lamports(c.treasury)) >
 // 6. full launch state: OUR buyback / routing / LP against this sharing-config pool
 const P = pdas(tokenomics.programId);
 await T.methods.registerGraduation().accountsPartial({ pool: x.pool.pool }).rpc();
-await T.methods.setRouter(AMM).accountsPartial({ admin: launch.publicKey }).rpc();
 await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: launch.publicKey, toPubkey: P.revenue, lamports: 6 * LAMPORTS_PER_SOL })));
 await T.methods.splitRevenue().accountsPartial({ treasury: c.treasury }).rpc();
 const { buildBuybackViaPumpSwap } = await import("../../src/pumpswap.ts");

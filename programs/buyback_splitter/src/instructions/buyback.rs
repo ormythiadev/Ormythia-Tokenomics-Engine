@@ -61,8 +61,8 @@ pub struct ExecuteBuyback<'info> {
     #[account(address = config.pool_quote_vault @ TokenomicsError::InvalidPoolAccount)]
     pub pool_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
 
-    /// CHECK: must equal the whitelisted router.
-    #[account(address = config.router_program @ TokenomicsError::Unauthorized)]
+    /// CHECK: must be one of the hard-coded ALLOWED_ROUTERS.
+    #[account(constraint = ALLOWED_ROUTERS.contains(&router_program.key()) @ TokenomicsError::Unauthorized)]
     pub router_program: UncheckedAccount<'info>,
 
     #[account(address = config.token_program)]
@@ -304,8 +304,8 @@ pub struct RebalanceLp<'info> {
     #[account(address = config.pool_quote_vault @ TokenomicsError::InvalidPoolAccount)]
     pub pool_quote_vault: Box<InterfaceAccount<'info, TokenAccount>>,
 
-    /// CHECK: must equal the whitelisted router.
-    #[account(address = config.router_program @ TokenomicsError::Unauthorized)]
+    /// CHECK: must be one of the hard-coded ALLOWED_ROUTERS.
+    #[account(constraint = ALLOWED_ROUTERS.contains(&router_program.key()) @ TokenomicsError::Unauthorized)]
     pub router_program: UncheckedAccount<'info>,
     #[account(address = config.token_program)]
     pub token_program: Interface<'info, TokenInterface>,
