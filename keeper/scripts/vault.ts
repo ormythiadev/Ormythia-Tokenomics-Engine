@@ -15,7 +15,10 @@
 //   node scripts/vault.ts run [--role keeper|publisher|launch|watchdog] [--keypair NAME] -- <cmd…>
 //        runs a command with RPC_URL etc. from the vault in its environment (memory only);
 //        --keypair writes that keypair to a private tmpfs file for the command and deletes it after
-//   node scripts/vault.ts server-env <keeper|publisher|watchdog>   print /etc/tokenomics/<role>.env
+//   node scripts/vault.ts server-push <role> <ssh-host> [--set KEY=VALUE …]
+//        send that role's keypair + filled-in env file (and alert.env) straight to the server over
+//        SSH — nothing written locally or shown on screen. Then re-run the installer there.
+//   node scripts/vault.ts server-env <keeper|publisher|watchdog> [--show]   print /etc/tokenomics/<role>.env
 //   node scripts/vault.ts passwd                  change the passphrase
 //
 // File: $VAULT_FILE or ~/.config/ormythia/vault.enc (0600). Back up the file AND remember the
@@ -130,6 +133,26 @@ function roleEnv(s: Secrets, role: string): Record<string, string> {
   if (s.ALERT_WEBHOOK_URL) e.ALERT_WEBHOOK_URL = s.ALERT_WEBHOOK_URL;
   for (const [k, v] of Object.entries(s)) if (k.startsWith("ENV_")) e[k.slice(4)] = v; // ENV_FOO → FOO
   return e;
+}
+
+/** /etc/tokenomics/<role>.env: the server template with vault secrets and any --set KEY=VALUE filled in. */
+function renderEnv(s: Secrets, role: string, args: string[]): string {
+  const tpl = readFileSync(new URL(`../ops/server/${role}.env.example`, import.meta.url), "utf8");
+  const e = roleEnv(s, role);
+  args.forEach((a, i) => {
+    if (args[i - 1] === "--set") {
+      const m = a.match(/^([A-Z_]+)=(.*)$/);
+      if (!m) throw new Error(`--set expects KEY=VALUE, got ${a}`);
+      e[m[1]] = m[2];
+    }
+  });
+  const lines = tpl.split("\n").map((l) => {
+    const m = l.match(/^([A-Z_]+)=/);
+    return m && e[m[1]] !== undefined ? `${m[1]}=${e[m[1]]}` : l;
+  });
+  const present = new Set(lines.map((l) => l.match(/^([A-Z_]+)=/)?.[1]).filter(Boolean));
+  for (const [k, v] of Object.entries(e)) if (!present.has(k) && args.includes(`${k}=${v}`)) lines.push(`${k}=${v}`);
+  return lines.join("\n").replace(/\n*$/, "\n");
 }
 
 async function rpc(url: string, method: string, params: unknown[] = []): Promise<{ ok: boolean; ms: number; result?: any; error?: string; status: number }> {
@@ -315,19 +338,40 @@ try {
       child.on("error", (e) => { cleanup(); console.error(e.message); process.exit(127); });
       break;
     }
+    case "server-push": {
+      const [role, host] = rest;
+      if (!["keeper", "publisher", "watchdog"].includes(role) || !host) throw new Error("usage: vault.ts server-push keeper|publisher|watchdog <ssh-host> [--set KEY=VALUE …]");
+      const { secrets } = await unlock();
+      const sh = (remote: string, input: string, what: string) =>
+        new Promise<void>((res, rej) => {
+          const c = spawn("ssh", [host, remote], { stdio: ["pipe", "inherit", "inherit"] });
+          c.stdin!.end(input);
+          c.on("error", (e) => rej(new Error(`ssh failed: ${e.message}`)));
+          c.on("exit", (code) => (code === 0 ? (console.log(`sent  ${what} → ${host}`), res()) : rej(new Error(`ssh ${host}: ${what} failed (exit ${code})`))));
+        });
+      const put = (path: string, mode: string) =>
+        `sudo install -d -m 0755 /etc/tokenomics /etc/tokenomics/keys && sudo tee ${path} >/dev/null && sudo chmod ${mode} ${path}`;
+      if (role !== "watchdog") {
+        const kp = secrets[`KEYPAIR_${role.toUpperCase()}`];
+        if (!kp) throw new Error(`KEYPAIR_${role.toUpperCase()} not in vault (run: vault.ts bootstrap)`);
+        await sh(put(`/etc/tokenomics/keys/${role}.json`, "0400"), kp, `${role} keypair (${keypairOf(kp).publicKey.toBase58()})`);
+      }
+      await sh(put(`/etc/tokenomics/${role}.env`, "0640"), renderEnv(secrets, role, rest), `${role}.env`);
+      if (secrets.ALERT_WEBHOOK_URL) await sh(put("/etc/tokenomics/alert.env", "0640"), `ALERT_WEBHOOK_URL=${secrets.ALERT_WEBHOOK_URL}\n`, "alert.env");
+      const left = renderEnv(secrets, role, rest).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").match(/<[^>]+>/g);
+      console.log(`\nNext on ${host}: sudo bash install.sh ${role}   (fixes ownership; enables the timer once no <placeholders> remain)`);
+      if (left) console.log(`still placeholders: ${[...new Set(left)].join(", ")} — re-run with --set KEY=VALUE (e.g. --set TOKEN_MINT=<mint>) when you have them`);
+      break;
+    }
     case "server-env": {
       const role = rest[0];
-      if (!["keeper", "publisher", "watchdog"].includes(role)) throw new Error("usage: vault.ts server-env keeper|publisher|watchdog");
+      if (!["keeper", "publisher", "watchdog"].includes(role)) throw new Error("usage: vault.ts server-env keeper|publisher|watchdog [--show]");
+      if (process.stdout.isTTY && !rest.includes("--show")) throw new Error("this prints secrets — pipe it, use server-push, or add --show");
       const { secrets } = await unlock();
-      const tpl = readFileSync(new URL(`../ops/server/${role}.env.example`, import.meta.url), "utf8");
-      const e = roleEnv(secrets, role);
-      const out = tpl.split("\n").map((l) => {
-        const m = l.match(/^([A-Z_]+)=/);
-        return m && e[m[1]] !== undefined ? `${m[1]}=${e[m[1]]}` : l;
-      }).join("\n");
+      const out = renderEnv(secrets, role, rest);
       console.error(`# Paste into /etc/tokenomics/${role}.env on the ${role} server (sudo nano …); it contains secrets — don't save this output anywhere else.`);
       process.stdout.write(out);
-      const left = out.match(/<[^>]+>/g);
+      const left = out.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").match(/<[^>]+>/g);
       if (left) console.error(`# still to fill in: ${[...new Set(left)].join(", ")}`);
       break;
     }

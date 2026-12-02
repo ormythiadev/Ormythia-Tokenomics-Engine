@@ -50,50 +50,69 @@ The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. Th
 
 ## 2. Servers
 
-1. Create two **Ubuntu 24.04** VPS in a US-East region (close to most Solana stake). Use **SSH-key login only**, with no password.
-2. Log in and, on each server, read and run the installer. Pass server A's role on server A and server B's roles on server B:
-   ```bash
-   curl -fsSLO https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh
-   less install.sh                              # read it first
-   sudo bash install.sh keeper                  # on server A
-   sudo bash install.sh publisher watchdog      # on server B
+1. **Provider account** (e.g. DigitalOcean): turn on **2FA**. Under *Settings → Security → SSH keys*, add this computer's server-login key (`cat ~/.ssh/id_ed25519_ormythia_servers.pub`).
+2. **Create two servers**, also called droplets:
+   - Ubuntu **24.04 LTS**, Basic, **2 GB RAM**, region **New York or Virginia** (US-East)
+   - authentication: **SSH key only**, picking that key
+   - names `ormythia-keeper` and `ormythia-publisher`
+   - turn on the provider's free monitoring
+3. **Short names on this computer.** Add to `~/.ssh/config`, using your servers' IPs:
    ```
-   It turns on security updates, sets a firewall that allows SSH only (the bots only connect outward), and installs Node 26 and the code at `/opt/tokenomics`. It creates the locked-down users `tk-keeper` / `tk-publisher` / `tk-watchdog`, and installs systemd timers with sandboxing (read-only system, no home access, private /tmp, 1 GB memory cap). It also **generates the bot key on that server** and prints its address.
-   **If your bot keys are in the vault** (`vault.ts bootstrap`), copy each one to its server **before the installer's first run**, so the installer uses it instead of generating a new one. Run this from this computer; the key goes straight through SSH and is never written here or shown on screen:
+   Host ormythia-keeper
+     HostName <keeper server IP>
+     User root
+     IdentityFile ~/.ssh/id_ed25519_ormythia_servers
+     IdentitiesOnly yes
+   Host ormythia-publisher
+     HostName <publisher server IP>
+     User root
+     IdentityFile ~/.ssh/id_ed25519_ormythia_servers
+     IdentitiesOnly yes
+   ```
+   Test with `ssh ormythia-keeper` (answer `yes` to the first fingerprint question) and type `exit`.
+4. **Install** the bots' software on each server. It's read first, then run:
+   ```bash
+   ssh ormythia-keeper 'curl -fsSLO https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh && bash install.sh keeper'
+   ssh ormythia-publisher 'curl -fsSLO https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh && bash install.sh publisher watchdog'
+   ```
+   It turns on security updates, sets a firewall that allows SSH only (the bots only connect outward), and installs Node 26 and the code at `/opt/tokenomics`. It creates the locked-down users `tk-keeper` / `tk-publisher` / `tk-watchdog` and sandboxed systemd timers. The timers stay **off** until the settings are filled in.
+5. **Send each bot its key and settings from your vault.** They go straight through SSH: nothing is written to this computer or shown on screen.
    ```bash
    cd keeper
-   node scripts/vault.ts export-keypair KEEPER | ssh <user>@<server-A> 'sudo install -d -m 0755 /etc/tokenomics/keys && sudo tee /etc/tokenomics/keys/keeper.json >/dev/null && sudo chmod 0400 /etc/tokenomics/keys/keeper.json'
-   node scripts/vault.ts export-keypair PUBLISHER | ssh <user>@<server-B> 'sudo install -d -m 0755 /etc/tokenomics/keys && sudo tee /etc/tokenomics/keys/publisher.json >/dev/null && sudo chmod 0400 /etc/tokenomics/keys/publisher.json'
+   node scripts/vault.ts server-push keeper ormythia-keeper
+   node scripts/vault.ts server-push publisher ormythia-publisher
+   node scripts/vault.ts server-push watchdog ormythia-publisher
    ```
-   The installer then gives the key to its bot user. If the installer already generated a key there, this replaces it; re-run the installer afterwards.
-3. Write down the printed **keeper** and **publisher** addresses (vault users: `node scripts/vault.ts list`). Then back up `/etc/tokenomics/keys/<role>.json` offline: copy it to an encrypted USB or your password manager, never to the cloud or git.
-4. Recommended: create a sudo user with your SSH key, then set `PasswordAuthentication no` and `PermitRootLogin no` in `/etc/ssh/sshd_config`.
+   Then re-run the installer on each server. It gives each key to its bot's user, and the installer's own key generation is skipped because a key is now present.
+   ```bash
+   ssh ormythia-keeper 'bash install.sh keeper'
+   ssh ormythia-publisher 'bash install.sh publisher watchdog'
+   ```
+6. **Lock the Helius keys:** in the Helius dashboard, set the *keeper* key's **Allowed IPs** to the keeper server's IP and the *publisher* key's to the publisher server's IP. The *launch* key stays usable from your own computer.
 
-## 3. Fund and configure
+## 3. Fund
 
-1. Put both addresses into `keeper/launch.config.json` → `bots.keeper` / `bots.publisher`. The program's `init` writes them on-chain.
-2. Fund them: keeper ≥ 2 SOL, publisher ≥ 0.5 SOL. `launch.ts preflight` checks this.
-3. On each server, fill in the env files with `sudo nano /etc/tokenomics/<role>.env`, replacing every `<…>`:
-   - `keeper.env` / `publisher.env`: the Helius URL with that server's key, and `TOKEN_MINT` (after the coin exists).
-   - `watchdog.env`: the independent RPC URL, `TOKEN_MINT`, the Squads vault and multisig addresses, and `ALERT_WEBHOOK_URL` (a Discord or Slack webhook).
-   - `/etc/tokenomics/alert.env`: `ALERT_WEBHOOK_URL=` the same webhook, so a crashed bot posts an alert.
+Your bot addresses are in `node scripts/vault.ts list`, and already in `launch.config.json`. Fund the keeper with ≥ 2 SOL and the publisher with ≥ 0.5 SOL before launch; `launch.ts preflight` checks this. Watchdog alerts are optional for now. Later, run `node scripts/vault.ts set ALERT_WEBHOOK_URL`, then repeat step 5.
 
 ## 4. Check before turning on
 
 ```bash
-tk-run keeper rpc-check.ts       # server A
-tk-run publisher rpc-check.ts    # server B
+ssh -t ormythia-keeper tk-run keeper rpc-check.ts
+ssh -t ormythia-publisher tk-run publisher rpc-check.ts
 ```
 This is read-only. It checks the RPC answers on mainnet and is in sync, shows its latency, and checks that the Helius priority-fee estimate works and what it will cost. It also checks the wallet has SOL and, after `init`, that the on-chain config lists this wallet as keeper or publisher.
 
 ## 5. Turn on (launch Step 5, after `launch.ts init` / `treasury` / `handover`)
 
-Re-run the installer once the env files are complete. It enables the timers only when no `<…>` placeholders remain:
+Fill in the launch values from this computer, then re-run the installer. It enables the timers only when no `<…>` placeholders remain:
 ```bash
-sudo bash install.sh keeper                 # server A
-sudo bash install.sh publisher watchdog     # server B
-systemctl list-timers 'tokenomics-*'
-journalctl -u tokenomics-pipeline -f        # watch the first few minutes
+cd keeper
+node scripts/vault.ts server-push keeper ormythia-keeper --set TOKEN_MINT=<mint>
+node scripts/vault.ts server-push publisher ormythia-publisher --set TOKEN_MINT=<mint>
+node scripts/vault.ts server-push watchdog ormythia-publisher --set TOKEN_MINT=<mint> --set EXPECTED_MULTISIG=<vault> --set MULTISIG=<multisig>
+ssh ormythia-keeper 'bash install.sh keeper' && ssh ormythia-publisher 'bash install.sh publisher watchdog'
+ssh ormythia-keeper "systemctl list-timers 'tokenomics-*'"
+ssh ormythia-keeper journalctl -u tokenomics-pipeline -f     # watch the first few minutes (Ctrl-C to stop)
 ```
 Before graduation the pipeline only cranks fees and splits revenue; oracle, buyback and LP report "not graduated" and skip. After graduation it needs 10 oracle samples (about 10 minutes) before the first buyback.
 

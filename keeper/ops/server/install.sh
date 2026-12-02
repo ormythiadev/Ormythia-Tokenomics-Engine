@@ -107,7 +107,7 @@ for role in "$@"; do
     install -m 0644 "$APP/keeper/ops/server/systemd/tokenomics-$u.service" "$APP/keeper/ops/server/systemd/tokenomics-$u.timer" /etc/systemd/system/
   done
   systemctl daemon-reload
-  if grep -q '<' "$env_file" || { [ "$role" != watchdog ] && [ ! -f "$key" ]; }; then
+  if grep -v '^[[:space:]]*#' "$env_file" | grep -q '<' || { [ "$role" != watchdog ] && [ ! -f "$key" ]; }; then
     echo "   NOT started yet: fill in $env_file, then re-run: sudo bash install.sh $role"
   else
     for u in "${units[@]}"; do systemctl enable --now "tokenomics-$u.timer" >/dev/null; done
