@@ -15,7 +15,7 @@
     "metadataUri": "<https://… metadata JSON (name, symbol, description, image)>"
   },
   "bots": {
-    "keeper": "<keeper hot wallet>",
-    "publisher": "<publisher hot wallet>"
+    "keeper": "CmFDQKBa4wi3ac3tScmFyDn88QecZdNJer2uvJwABwVL",
+    "publisher": "CrmQPaychvjMHNYrKLgMXVW1ynrPdGeTXGAz42yefZsY"
   }
 }
