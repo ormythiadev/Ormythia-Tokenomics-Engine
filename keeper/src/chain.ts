@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { AnchorProvider, BN, Program, Wallet } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { installPriorityFees } from "./fees.ts";
+import { installPriorityFees, withRebateAddress } from "./fees.ts";
 
 export { BN };
 
@@ -26,8 +26,9 @@ export function loadKeypair(path: string): Keypair {
 
 /** RPC_URL, KEYPAIR (signer for this script) */
 export function connect(keypairEnv = "KEYPAIR") {
-  const connection = new Connection(env("RPC_URL", "http://127.0.0.1:8899"), "confirmed");
   const signer = loadKeypair(env(keypairEnv, "~/.config/solana/id.json"));
+  // HELIUS_REBATES=on → backrun rebates paid to this bot's wallet (src/fees.ts)
+  const connection = new Connection(withRebateAddress(env("RPC_URL", "http://127.0.0.1:8899"), signer.publicKey.toBase58()), "confirmed");
   const provider = new AnchorProvider(connection, new Wallet(signer), { commitment: "confirmed" });
   installPriorityFees(provider); // Helius estimate (or fixed), capped per tx — see src/fees.ts
   const tokenomics = new Program(JSON.parse(readFileSync(idlPath("buyback_splitter"), "utf8")), provider);

@@ -32,6 +32,8 @@ if (isHelius(connection.rpcEndpoint)) {
     const p = cappedPrice(est, 600_000);
     ok(`Helius priority fee (${process.env.PRIORITY_LEVEL ?? "High"}): ${est} µlamports/CU → used ${p} (a 600k-CU swap pays ≤ ${(p * 600_000) / 1e9 / 1e6} SOL priority)`);
   }
+  const reb = new URL(connection.rpcEndpoint).searchParams.get("rebate-address");
+  ok(reb ? `Helius backrun rebates ON → ${reb} (50% of the MEV our swaps create, paid in SOL; mainnet only)` : "Helius backrun rebates off (HELIUS_REBATES=on in keeper.env to enable)");
 } else ok(`not a Helius URL: fixed priority fee ${cappedPrice(null, 200_000)} µlamports/CU (PRIORITY_MICROLAMPORTS), capped per tx`);
 
 const bal = (await connection.getBalance(signer.publicKey)) / 1e9;

@@ -184,3 +184,14 @@ test("priority fee is capped per transaction", async () => {
   assert.equal(cappedPrice(null, 200_000, e), 50_000); // no estimate (non-Helius RPC): fixed price
   assert.equal(cappedPrice(5, 200_000, e), 1_000); // floor
 });
+
+test("Helius backrun rebate address is added only when enabled, only on Helius", async () => {
+  const { withRebateAddress } = await import("../src/fees.ts");
+  const h = "https://mainnet.helius-rpc.com/?api-key=abc";
+  const me = "3aisLifS4AsafXUeqLCJ12LAGnGSfabcbbyhF1zN8u26";
+  assert.equal(withRebateAddress(h, me, {} as any), h); // off by default
+  assert.equal(withRebateAddress(h, me, { HELIUS_REBATES: "on" } as any), `${h}&rebate-address=${me}`);
+  assert.equal(withRebateAddress(h, me, { HELIUS_REBATES: "on", HELIUS_REBATE_ADDRESS: "X1" } as any), `${h}&rebate-address=X1`);
+  assert.equal(withRebateAddress("https://api.mainnet-beta.solana.com", me, { HELIUS_REBATES: "on" } as any), "https://api.mainnet-beta.solana.com");
+  assert.equal(withRebateAddress(`${h}&rebate-address=Y`, me, { HELIUS_REBATES: "on" } as any), `${h}&rebate-address=Y`); // explicit wins
+});

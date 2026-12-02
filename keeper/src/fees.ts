@@ -19,6 +19,19 @@ export function isHelius(endpoint: string): boolean {
   return /helius-rpc\.com/.test(endpoint);
 }
 
+/** Helius backrun rebates: with `rebate-address=<pubkey>` on the RPC URL, every single
+ * sendTransaction on MAINNET opts in to Helius' post-trade-only backrun auction and 50% of the
+ * MEV our swap creates is paid to that address in SOL, in the same block. Helius: "only
+ * post-trade backruns — no frontrunning". Enabled by HELIUS_REBATES=on (keeper.env); the
+ * address defaults to the bot's own wallet (gas), or HELIUS_REBATE_ADDRESS. Devnet and batch
+ * requests are skipped by Helius. Our swaps keep their on-chain min-out + oracle checks. */
+export function withRebateAddress(endpoint: string, defaultAddress: string, e: NodeJS.ProcessEnv = process.env): string {
+  if (e.HELIUS_REBATES !== "on" || !isHelius(endpoint) || /[?&]rebate-address=/.test(endpoint)) return endpoint;
+  const u = new URL(endpoint);
+  u.searchParams.set("rebate-address", e.HELIUS_REBATE_ADDRESS || defaultAddress);
+  return u.toString();
+}
+
 /** Pure: final micro-lamports per CU, given an estimate (or null), the CU limit and env caps. */
 export function cappedPrice(estimate: number | null, cuLimit: number, e: NodeJS.ProcessEnv = process.env): number {
   const fixed = Number(e.PRIORITY_MICROLAMPORTS ?? "50000");

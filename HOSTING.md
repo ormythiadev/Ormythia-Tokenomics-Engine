@@ -6,7 +6,7 @@ This guide sets up the **keeper** (every-minute pipeline), the **publisher** (ho
 
 | Server | Runs | RPC | Holds |
 |---|---|---|---|
-| **A — keeper** | `tokenomics-pipeline.timer` (every minute: oracle → buyback → crank → LP) | Helius key #1 | keeper key only |
+| **A — keeper** | `tokenomics-pipeline.timer` (every minute: oracle → buyback → crank → LP → balance/rebates) | Helius key #1 | keeper key only |
 | **B — publisher + watchdog** | `tokenomics-snapshot.timer` (hourly), weekly/daily roots by hand (`tk-run`), `tokenomics-watchdog.timer` (every 5 min) | Helius key #2; watchdog on a **different provider** | publisher key only |
 
 The keeper and the publisher run on separate machines, so one stolen server can't do both jobs. Both bots are bounded on-chain anyway: they can't move funds anywhere except the fixed vaults. The deploy wallet and `DkUoDn…` never go on either server.
@@ -27,6 +27,8 @@ Rough monthly cost. Prices change, so check each provider's pricing page:
 4. Each RPC URL looks like `https://mainnet.helius-rpc.com/?api-key=<KEY>`. It only ever goes into `/etc/tokenomics/*.env` on the server, which is root-owned and readable only by that bot's user.
 
 The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. The level comes from `PRIORITY_LEVEL`, default `High`. The fee is capped by `PRIORITY_MAX_LAMPORTS_PER_TX` (`keeper/src/fees.ts`); on other RPCs a fixed fee is used.
+
+**Backrun rebates (keeper, on by default):** `HELIUS_REBATES=on` in `keeper.env` adds `rebate-address=<keeper wallet>` to the keeper's Helius URL. Helius then runs a post-trade backrun auction on each swap and pays **50% of the arbitrage profit our trade creates** to the keeper wallet in SOL, in the same block. This applies to mainnet single transactions only; Helius states "only post-trade backruns - no frontrunning allowed". Our swaps keep their on-chain min-out, 1%-of-pool and oracle checks, so a bad fill is refused either way. The arbitrage also pushes the price back toward the oracle median, so buybacks can resume sooner. Rebates top up the keeper's gas. Its balance is capped: above `KEEPER_SWEEP_ABOVE_SOL` (5) the pipeline's last step sends everything down to `KEEPER_KEEP_SOL` (2) into the revenue PDA, where it is split like any revenue. Each run logs `keeper X SOL (+Y since last run: rebates − fees)` in `journalctl -u tokenomics-pipeline`. Set `HELIUS_REBATES=off` to opt out, or `HELIUS_REBATE_ADDRESS=<address>` to send rebates elsewhere.
 
 **Watchdog RPC:** use an independent provider's free tier (any reputable Solana RPC), so a problem at Helius can't hide a problem on-chain. Every 5 minutes it uses about 350k calls/month.
 

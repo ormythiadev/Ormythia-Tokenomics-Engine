@@ -7,6 +7,8 @@
 //   4. lp       — deposit LP SOL + tokens into PumpSwap and burn the LP; then, if this minute's
 //                 swap slot is still free (no buyback ran), rebalance surplus LP SOL (≤ 1% of pool).
 //                 On-chain: ONE swap (buyback or rebalance) per minute, ≤ 1% of the pool's SOL.
+//   5. balance  — log the keeper's SOL change (Helius backrun rebates − fees); sweep anything above
+//                 KEEPER_SWEEP_ABOVE_SOL into the revenue PDA
 // Each step is its own transaction (the program requires swaps/LP/routing to be alone in a tx),
 // failures are isolated, and a lock file stops two runs from overlapping.
 //
@@ -34,6 +36,7 @@ const steps: [string, string[], Record<string, string>][] = [
   ["buyback", [here("./buyback.ts"), "--via", "pumpswap"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }],
   ["crank", [here("./crank.ts")], {}],
   ["lp", [here("./lp.ts"), "--slippage-bps", "50"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }],
+  ["balance", [here("./keeper-balance.ts")], {}],
 ];
 
 try {
