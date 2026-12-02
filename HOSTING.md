@@ -19,6 +19,22 @@ Rough monthly cost. Prices change, so check each provider's pricing page:
 
 **Credit estimate.** The pipeline makes roughly 40–80 RPC calls a minute after graduation, which is about 2–4M credits/month. The hourly snapshot (one 10-credit `getProgramAccounts`) and the weekly/daily runs are small, and the Pump fee-recipient lookup is cached for 6h. Check real usage in the Helius dashboard during the first week and set a usage alert there.
 
+## 0. Your encrypted vault (this computer)
+
+Keep every secret in one encrypted file: Helius keys, the watchdog RPC URL, the webhook, and optionally the deploy keypair. You type them into hidden prompts, so they never land in chats, files or shell history.
+```bash
+cd keeper
+node scripts/vault.ts init        # choose a passphrase (≥ 12 chars) — write it down OFFLINE
+node scripts/vault.ts setup       # Helius keeper/publisher keys, watchdog RPC, alert webhook
+node scripts/vault.ts check       # live test of every key
+node scripts/vault.ts list        # names + masked values
+node scripts/vault.ts server-env keeper    # prints /etc/tokenomics/keeper.env, filled in, to paste on the server
+node scripts/vault.ts run --role launch --keypair DEPLOY -- node scripts/launch.ts preflight --config launch.config.json
+```
+- **Encryption:** AES-256-GCM with a key derived from your passphrase by scrypt. The file is `~/.config/ormythia/vault.enc`, readable only by you. A wrong passphrase or any tampering is detected.
+- **Recovery:** if the passphrase is lost, the vault can't be recovered. Back up the file, and separately keep offline backups of keypairs.
+- **Keypairs:** `import-keypair DEPLOY ~/.config/solana/id.json` stores the deploy key encrypted. `run --keypair DEPLOY` writes it only to a RAM-backed temp file for that one command and deletes it afterwards. Once the vault holds the deploy key and you have an offline backup, you can remove the plaintext `id.json`.
+
 ## 1. Helius (you sign up; keys never go in git)
 
 1. Create an account at helius.dev and choose the **Developer** plan.
