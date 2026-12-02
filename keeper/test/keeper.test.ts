@@ -148,3 +148,20 @@ test("root verifier: accepts an honest root, catches tampering", () => {
   const gc = { kind: 0, epoch: 6n, root: greedy.root, numLeaves: 2, totalSol: 10_000n, totalTokens: 0n };
   assert.ok(verifyDistribution(gc, greedy, opts).some((i) => i.includes("90% of the SOL")));
 });
+
+test("headroomBuyLamports keeps the post-trade price inside the band, at pump-coin price scales", async () => {
+  const { headroomBuyLamports } = await import("../src/pumpswap.ts");
+  const Q = 25_000_000_000n; // 25 SOL effective
+  for (const median of [2e-5, 3.7e-8, 1.2e-3]) {
+    // at the median: room for ~+2.5% → x ≈ Q·(√1.025 − 1) ≈ 1.24% of Q
+    const x = headroomBuyLamports(Q, median, median, 250);
+    assert.ok(x > 300_000_000n && x < 320_000_000n, `${median}: ${x}`);
+    // post-trade price (1 + x/Q)² stays ≤ +2.5%
+    const r = (1 + Number(x) / Number(Q)) ** 2;
+    assert.ok(r <= 1.025 + 1e-9, String(r));
+    // already 2% above: only ~0.25% of Q left; 2.6% above: nothing
+    const y = headroomBuyLamports(Q, median * 1.02, median, 250);
+    assert.ok(y > 55_000_000n && y < 65_000_000n, `${median}: ${y}`);
+    assert.equal(headroomBuyLamports(Q, median * 1.026, median, 250), 0n);
+  }
+});

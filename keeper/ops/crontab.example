@@ -1,7 +1,6 @@
 # m h dom mon dow  command        (each line loads ONLY its role's env file)
-*/10 * * * *  cd /opt/keeper && set -a && . ops/keeper.env && node scripts/crank.ts >> logs/crank.log 2>&1
-*/15 * * * *  cd /opt/keeper && set -a && . ops/keeper.env && node scripts/buyback.ts --via pumpswap >> logs/buyback.log 2>&1
-0 */6 * * *   cd /opt/keeper && set -a && . ops/keeper.env && node scripts/lp.ts >> logs/lp.log 2>&1
+# Every minute: oracle → buyback (≤1% of pool) → crank (fees, split, route to LP/rewards/airdrop) → LP deposit + burn
+* * * * *     cd /opt/keeper && set -a && . ops/keeper.env && node scripts/pipeline.ts >> logs/pipeline.log 2>&1
 5 * * * *     cd /opt/keeper && set -a && . ops/publisher.env && node scripts/snapshot.ts >> logs/snapshot.log 2>&1
 */5 * * * *   cd /opt/keeper && set -a && . ops/watchdog.env && node scripts/watchdog.ts >> logs/watchdog.log 2>&1
 # weekly/daily distributions are run by the publisher (build → upload JSON → --publish --uri → push-claims)

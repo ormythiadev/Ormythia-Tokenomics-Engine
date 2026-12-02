@@ -1,28 +1,18 @@
 {
-  "name": "buyback_splitter",
-  "logo": "https://solana.com/src/img/branding/solanaLogoMark.png",
-  "description": "A fresh Anchor program!",
-  "notification": "Remember to review and publish this metadata with `anchor program deploy --security-metadata` once the contents are accurate.",
-  "sdk": "https://github.com/your-sdk",
-  "project_url": "https://github.com/your-project/",
+  "name": "<PROJECT NAME> Tokenomics (buyback_splitter + token_locks)",
+  "logo": "<https://… project logo PNG/SVG>",
+  "description": "Revenue split (50/40/5/5), PumpSwap buybacks with oracle + price guards, permanently burned LP, merkle holder rewards and airdrops, 1-year DAO treasury lock, monthly dev SOL. Programs 3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT and 3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE.",
+  "project_url": "<https://… your project website>",
   "contacts": [
-    "email:security@example.com",
-    "discord:MyProgram#1234",
-    "twitter:@MyProgram"
+    "email:<security contact email — use a dedicated address, e.g. security@yourdomain>",
+    "telegram:<optional handle>",
+    "twitter:<optional @handle>"
   ],
-  "policy": "https://example.com/security-policy",
-  "preferred_languages": [
-    "en",
-    "de"
-  ],
-  "encryption": "https://example.com/pgp-key",
-  "source_code": "https://github.com/your-source-code/",
-  "source_release": "v0.1.0",
-  "source_revision": "abc123def456",
-  "auditors": [
-    "Audit Firm A",
-    "Security Researcher B"
-  ],
-  "acknowledgements": "https://example.com/security-acknowledgements",
-  "version": "0.1.0"
+  "policy": "<https://… security policy / bug bounty page (can be SECURITY.md in your public repo)>",
+  "preferred_languages": ["en"],
+  "source_code": "<https://github.com/<you>/<repo>>",
+  "source_release": "v1.0.0",
+  "source_revision": "<git commit hash of the audited + deployed build>",
+  "auditors": ["<audit firm name, once audited — otherwise remove this field>"],
+  "acknowledgements": "<https://… page crediting researchers (optional; remove if unused)>"
 }

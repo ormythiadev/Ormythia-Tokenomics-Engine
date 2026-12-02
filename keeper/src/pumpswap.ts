@@ -100,6 +100,7 @@ export async function buildGuardedPumpSwapBuy(
       keeper,
       tokenMint: mint,
       wsolMint: NATIVE_MINT,
+      oracle: PublicKey.findProgramAddressSync([Buffer.from("oracle")], tokenomics.programId)[0],
       pool: pool.pool,
       poolBaseVault: pool.baseVault,
       poolQuoteVault: pool.quoteVault,
@@ -121,6 +122,16 @@ export async function buildGuardedPumpSwapBuy(
       .remainingAccounts(buy.keys.map((k) => ({ ...k, isSigner: false })))
       .instruction() as Promise<TransactionInstruction>;
   };
+  // Skip early (instead of a failing tx) if the on-chain oracle would refuse.
+  const { tokenPrice } = await import("./price.ts");
+  const tp = await tokenPrice(provider, tokenomics, mint);
+  // On-chain limit is 5%; by default stay under 4.5%. The every-minute pipeline uses 2.5% so
+  // consecutive buybacks pause early instead of running into the on-chain band.
+  const maxDev = Number(process.env.BUYBACK_MAX_DEVIATION_BPS ?? "450");
+  // buying moves the price UP: refuse when spot is already > maxDev above the median, or so far
+  // below it that the program's 5% band would refuse anyway
+  const above = (tp.spotLamportsPerRaw ?? tp.lamportsPerRaw) >= tp.lamportsPerRaw;
+  if ((tp.deviationBps ?? 0) > (above ? maxDev : 480)) throw new Error(`pool price is ${(tp.deviationBps! / 100).toFixed(2)}% from the 30-min oracle median (limit ${maxDev / 100}%) - skipping this round`);
   const probe = await build(1n);
   const tx = new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), probe);
   tx.feePayer = keeper;
@@ -150,12 +161,33 @@ export const buildBuybackViaPumpSwap = (
   slippageBps: number,
 ) => buildGuardedPumpSwapBuy(provider, tokenomics, keeper, mint, baseTokenProgram, amountIn, slippageBps, "buyback");
 
+/** Largest swap the program allows for one buyback/rebalance: 1% of the pool's effective
+ * SOL reserve (vault + virtual_quote_reserves) — about 2% price impact. */
+export async function maxSwapForPool(provider: AnchorProvider, mint: PublicKey, baseTokenProgram: PublicKey): Promise<bigint> {
+  const pool = canonicalPool(mint, baseTokenProgram);
+  const ps: any = await (pumpAmm(provider).account as any).pool.fetch(pool.pool);
+  const q = await provider.connection.getTokenAccountBalance(pool.quoteVault);
+  return ((BigInt(q.value.amount) + BigInt(ps.virtualQuoteReserves.toString())) * 100n) / 10_000n;
+}
+
+/** Largest buy (lamports) that keeps the post-trade pool price ≤ median × (1 + maxDevBps).
+ * Constant product: buying x SOL multiplies the price by (1 + x/Q)², Q = effective SOL reserve
+ * (fees make the real impact slightly smaller, so this is conservative). Lets the every-minute
+ * pipeline keep buying in smaller pieces while the 30-min median catches up, instead of stalling. */
+export function headroomBuyLamports(effQuote: bigint, spotPerRaw: number, medianPerRaw: number, maxDevBps: number): bigint {
+  if (!(spotPerRaw > 0) || !(medianPerRaw > 0)) return 0n;
+  const ratio = (medianPerRaw * (1 + maxDevBps / 10_000)) / spotPerRaw;
+  if (ratio <= 1) return 0n;
+  return BigInt(Math.floor(Number(effQuote) * (Math.sqrt(ratio) - 1)));
+}
+
 /** Mirrors math::lp_rebalance_max_sol in the program. */
 export function lpRebalanceMaxSol(lpSol: bigint, lpTokens: bigint, base: bigint, quote: bigint, effQuote: bigint): bigint {
-  const bs = base * lpSol;
-  const tq = lpTokens * quote;
-  if (bs <= tq || base === 0n) return 0n;
-  return ((bs - tq) * effQuote) / (base * (quote + effQuote));
+  if (base === 0n) return 0n;
+  const solForTokens = (lpTokens * quote + base - 1n) / base;
+  if (solForTokens >= lpSol) return 0n;
+  const den = quote + effQuote;
+  return den === 0n ? 0n : ((lpSol - solForTokens) * effQuote) / den;
 }
 
 /**

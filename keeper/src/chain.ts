@@ -41,6 +41,7 @@ export const SEEDS = {
   nftRegistry: "nft_registry",
   dev: "dev",
   dist: "dist",
+  ops: "ops",
 } as const;
 
 export const KIND_WEEKLY = 0;
@@ -65,6 +66,7 @@ export function pdas(programId: PublicKey) {
     airdrop: p(SEEDS.airdrop),
     nftRegistry: p(SEEDS.nftRegistry),
     dev: p(SEEDS.dev),
+    ops: p(SEEDS.ops),
     distribution: (kind: number, epoch: bigint) => {
       const e = Buffer.alloc(8);
       e.writeBigUInt64LE(epoch);

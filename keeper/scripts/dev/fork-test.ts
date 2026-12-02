@@ -41,6 +41,22 @@ await T.methods.registerGraduation().accountsPartial({ pool: pool.pool }).rpc();
 const c1 = await T.account.config.fetch(P.config, "confirmed");
 check("register_graduation (canonical pool)", c1.graduated && c1.pool.equals(pool.pool) && c1.lpMint.equals(pool.lpMint), `lp_mint ${c1.lpMint.toBase58()}`);
 
+// ── oracle: 10 samples, one per minute (the program refuses swaps/LP without them) ──
+// the test validator's clock can lag wall time, so wait on the CHAIN clock between samples
+const chainNow = async () => (await connection.getBlockTime(await connection.getSlot("confirmed"))) ?? 0;
+for (let i = 0; i < 10; i++) {
+  await T.methods.recordPrice().accountsPartial({ payer: signer.publicKey, pool: pool.pool, poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault }).rpc();
+  if (i < 9) {
+    const t0 = await chainNow();
+    while ((await chainNow()) < t0 + 61) await new Promise((r) => setTimeout(r, 5_000));
+  }
+}
+{
+  const { tokenPrice } = await import("../../src/price.ts");
+  const tp = await tokenPrice(provider, tokenomics, mint);
+  check("oracle: 10 samples, spot ≈ median", tp.observations === 10 && (tp.deviationBps ?? 999) < 50, `median ${tp.lamportsPerRaw} lamports/raw, deviation ${tp.deviationBps} bps`);
+}
+
 // ── 10 SOL of creator fees arrive → split ──
 await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: signer.publicKey, toPubkey: P.revenue, lamports: 10e9 })));
 await T.methods.splitRevenue().accountsPartial({ treasury: c1.treasury }).rpc();
@@ -49,7 +65,8 @@ check("split → buyback vault (2/3 of 40%)", swapSol === 2_666_666_667n, `${swa
 
 // ── buyback: real PumpSwap buy via our program's router CPI ──
 // Price guard runs at the default 300 bps: it quotes from PumpSwap's effective reserves.
-const amountIn = 2_000_000_000n; // within max_swap_lamports (5 SOL)
+const { maxSwapForPool } = await import("../../src/pumpswap.ts");
+const amountIn = await maxSwapForPool(provider, mint, tp); // largest swap the program allows (1% of effective SOL)
 const baseRes = await tokenAmount(connection, pool.baseVault);
 const quoteRes = await tokenAmount(connection, pool.quoteVault);
 const expected = (baseRes * amountIn) / (quoteRes + amountIn); // raw CP, for reference only
@@ -76,7 +93,12 @@ try {
 } catch (e: any) {
   cooldownErr = String(e.message ?? e);
 }
-check("second buyback within 15 min refused", /Cooldown/.test(cooldownErr), cooldownErr.match(/Cooldown[^.]*/)?.[0] ?? "NOT refused");
+check("second buyback within 15 min refused", /Cooldown/.test(cooldownErr), cooldownErr.match(/Cooldown[^.]*/)?.[0] ?? `NOT refused (${cooldownErr.slice(0, 120)})`);
+{
+  const { tokenPrice } = await import("../../src/price.ts");
+  const tp2 = await tokenPrice(provider, tokenomics, mint);
+  check("our 1% buyback keeps price inside the 5% oracle band", (tp2.deviationBps ?? 9999) < 500, `${tp2.deviationBps} bps from median after buying`);
+}
 
 // ── route bought tokens: LP value-matched to LP SOL at the pool ratio, rest 50/50 ──
 const lpSolBefore = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
@@ -107,8 +129,8 @@ check("deposit_lp_and_burn into PumpSwap", BigInt(c2.totalLpBurned.toString()) >
 check("LP tokens burned (supply unchanged)", supplyAfter === supplyBefore && lpLeft === 0n, `LP supply ${supplyBefore} → ${supplyAfter}, vault LP ${lpLeft}, burned ${c2.totalLpBurned}`);
 const solLeft = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
 const tokLeft = await tokenAmount(connection, ata(P.lp, mint, tp));
-check("LP SOL left over ≤ 2% (carried forward)", solLeft * 50n <= lpSolBefore, `${solLeft} of ${lpSolBefore} lamports (${((Number(solLeft) / Number(lpSolBefore)) * 100).toFixed(2)}%) carried to next deposit`);
-check("LP tokens left over ≤ 2% (carried forward)", tokLeft * 50n <= lpTokIn, `${tokLeft} of ${lpTokIn} tokens (${((Number(tokLeft) / Number(lpTokIn)) * 100).toFixed(2)}%) carried to next deposit`);
+check("LP deposit used the token side fully (≤ 2% left)", tokLeft * 50n <= lpTokIn, `${tokLeft} of ${lpTokIn} tokens (${((Number(tokLeft) / Number(lpTokIn)) * 100).toFixed(2)}%) left`);
+console.log(`      LP SOL carried to the next round: ${solLeft} of ${lpSolBefore} lamports — small pools pair it over several 1%-sized rebalances`);
 
 console.log(`\n${failures === 0 ? "ALL FORK CHECKS PASSED" : `${failures} FORK CHECK(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);

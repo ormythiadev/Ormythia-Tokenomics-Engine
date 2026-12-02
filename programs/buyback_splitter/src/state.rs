@@ -201,3 +201,46 @@ pub struct OpsState {
     pub last_rebalance_ts: i64,
     pub bump: u8,
 }
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, InitSpace, Default, Debug)]
+pub struct Observation {
+    pub ts: i64,
+    /// Effective quote per base (lamports per raw token) as Q64.64.
+    pub price_x64: u128,
+}
+
+/// Ring buffer of pool price observations (manipulation-resistant reference price).
+#[account]
+#[derive(InitSpace)]
+pub struct PriceOracle {
+    pub obs: [Observation; ORACLE_SLOTS],
+    pub head: u8,
+    pub count: u8,
+    pub bump: u8,
+}
+
+impl PriceOracle {
+    pub fn last_ts(&self) -> i64 {
+        if self.count == 0 {
+            return 0;
+        }
+        let i = (self.head as usize + ORACLE_SLOTS - 1) % ORACLE_SLOTS;
+        self.obs[i].ts
+    }
+
+    pub fn push(&mut self, ts: i64, price_x64: u128) {
+        self.obs[self.head as usize] = Observation { ts, price_x64 };
+        self.head = ((self.head as usize + 1) % ORACLE_SLOTS) as u8;
+        self.count = (self.count as usize + 1).min(ORACLE_SLOTS) as u8;
+    }
+
+    /// Median price of observations inside the window, if there are enough of them.
+    pub fn median_in_window(&self, now: i64) -> Option<u128> {
+        let mut v: Vec<u128> = self.obs[..self.count as usize]
+            .iter()
+            .filter(|o| o.ts > 0 && now - o.ts <= ORACLE_WINDOW_SECS && o.ts <= now)
+            .map(|o| o.price_x64)
+            .collect();
+        crate::math::median(&mut v, ORACLE_MIN_OBSERVATIONS)
+    }
+}

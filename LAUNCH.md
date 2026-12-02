@@ -25,8 +25,9 @@ all-green. Commands run from `keeper/`.
 | Deploy buffers (temporary, refunded when each deploy completes) | ~4.0 |
 | Squads vault funding (coin + fee-config rent) | 0.1 |
 | Config / vault ATAs / Realm / lock / lookup table / multisig rent + fees | ~0.15 |
-| Keeper and publisher wallets | 0.5 each |
-| **Have in the deploy wallet** | **~9 SOL** (it holds 0 SOL on mainnet today) |
+| Publisher wallet | 0.5 |
+| Keeper wallet — the every-minute pipeline costs ~0.04 SOL/day in base fees, ~0.2–0.3 SOL/day with priority fees after graduation; top up monthly | 2 to start (~7–9 per month after graduation) |
+| **Have in the deploy wallet** | **~11 SOL** (it holds 0 SOL on mainnet today) |
 
 Squads charges no multisig creation fee (checked on mainnet).
 
@@ -36,11 +37,12 @@ Squads charges no multisig creation fee (checked on mainnet).
 2. Multisig = **solo**: voter `DkUoDn…RXAFy`, threshold 1 (already set in `keeper/launch.config.json`). Put that wallet on a hardware device and keep ~0.05 SOL in it for approval fees.
 3. Create **keeper** and **publisher** hot wallets: `solana-keygen new -o keeper.json` (and `publisher.json`).
 4. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
-5. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
+5. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). Anchor uploads it on-chain with `anchor program deploy --security-metadata`.
+6. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on security.json placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
    ```bash
    export RPC_URL=<paid mainnet RPC> KEYPAIR=~/.config/solana/id.json
    ```
-6. Re-run the checks on the final build: `cargo test`, `npm test`, `scripts/dev/fork-test.ts`, `scripts/dev/fork-graduated-fees.ts`, and `scripts/verify-pumpswap.ts <any graduated mint>`. Get the audit done.
+7. Re-run the checks on the final build: `cargo test`, `npm test`, `scripts/dev/fork-test.ts`, `scripts/dev/fork-graduated-fees.ts`, and `scripts/verify-pumpswap.ts <any graduated mint>`. Get the audit done.
 
 ## Step 1 — deploy the programs (deploy wallet)
 
@@ -97,9 +99,7 @@ Rehearsed: with it on, an approved transfer out of the vault was refused (`TimeL
 
 | Every | Command | Wallet |
 |---|---|---|
-| 10 min | `TOKEN_MINT=<mint> node scripts/crank.ts` — collects Pump creator fees → revenue PDA (bonding curve or PumpSwap, automatically), splits 50/40/5/5, routes bought tokens, releases dev SOL from the 1st, detects graduation | keeper |
-| every 15 min, after graduation | `node scripts/buyback.ts --via pumpswap` — pre-graduation buybacks are **disabled** (no pool to price-check against); buyback SOL waits for graduation. Swaps and LP actions must be alone in their transaction (Jito tips in a separate bundle transaction) and are rate-limited to one per 15 min | keeper |
-| after graduation | `node scripts/lp.ts` (rebalance surplus SOL, deposit, burn LP) | keeper |
+| **every minute** | `node scripts/pipeline.ts` — one run does: **oracle** price sample → **buyback** (after graduation; each swap ≤ 1% of the pool's effective SOL reserve ≈ 2% impact; sized so the post-trade price stays ≤ 2.5% above the 30-min median, so it keeps buying in smaller pieces while the median catches up) → **crank** (collect Pump creator fees → revenue PDA, split 50/40/5/5, route bought tokens to the LP vault / weekly rewards / daily airdrop, dev SOL on the 1st) → **LP** (deposit + burn first; then rebalance surplus SOL ≤ 1% of pool only if no buyback used this minute's swap slot). On-chain there is **one swap per minute in total** (buyback or LP rebalance) — buyback has priority. Routing pairs the LP vault's SOL with value-matched tokens first, so right after graduation early buybacks may all go to LP before rewards/airdrop receive tokens. Each step is its own transaction; a lock prevents overlapping runs. Before graduation only the split/routing parts do anything. Fees: ~4–5 small txs/min ≈ 0.2–0.3 SOL/day | keeper |
 | hourly | `node scripts/snapshot.ts` (holder balances for scoring) | any |
 | weekly / daily | `weekly.ts` / `daily.ts` → upload JSON → `--publish --uri` → `push-claims.ts` | publisher |
 | 5 min | `EXPECTED_MULTISIG=<vault> MULTISIG=<multisig> EXPECTED_VOTERS=DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy EXPECTED_MIN_TIMELOCK=172800 ALERT_WEBHOOK_URL=<discord> node scripts/watchdog.ts` | anyone |
@@ -124,6 +124,11 @@ Both programs get upgrade authority **none**. From then on nobody — you, the m
 
 - Per-role env templates are in `keeper/ops/` (`keeper.env`, `publisher.env`, `watchdog.env`) with an example crontab. Each job loads **only its own key**. Keep the keeper, publisher, deploy and `DkUoDn…` keys on different machines or devices, and keep only fee SOL in the bot wallets.
 - Use a private paid RPC for the bots. The watchdog can use any RPC, and you can publish it so holders run it too.
+
+## Prices for the bots
+
+- **Keeper**: uses the program's on-chain oracle (30-min median of the PumpSwap price) and skips a buyback/LP round instead of sending a doomed transaction when the pool is > 4.5% off the median.
+- **Publisher**: holder thresholds can be set in USD (`MIN_TWAB_USD`, `DAILY_MIN_HOLDING_USD`, `DAILY_MAX_PER_WALLET_USD`) and are converted each run with the oracle token price × **Pyth SOL/USD** (on-chain sponsored feed `7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE`, rejected if not fully verified, older than 2 min, or confidence > 2%). The price used is written into each distribution file for auditability. Before graduation the bonding-curve price is used.
 
 ## Protecting the reward and airdrop vaults
 

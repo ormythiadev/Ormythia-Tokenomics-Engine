@@ -101,6 +101,10 @@ pub mod buyback_splitter {
         buyback::rebalance_lp(ctx, amount_in, min_tokens_out, router_data)
     }
 
+    pub fn record_price(ctx: Context<RecordPrice>) -> Result<()> {
+        oracle::record_price(ctx)
+    }
+
     pub fn route_bought_tokens(ctx: Context<RouteBoughtTokens>) -> Result<()> {
         buyback::route_bought_tokens(ctx)
     }

@@ -29,13 +29,34 @@ const tokenProgram = await tokenProgramOf(connection, mint);
 const P = pdas(tokenomics.programId);
 const config: any = await (tokenomics.account as any).config.fetch(P.config);
 
+if (!config.graduated && !config.params.allowPreGraduationBuyback) {
+  console.log("not graduated yet - buybacks start at graduation (SOL keeps accumulating in the buyback vault)");
+  process.exit(0);
+}
 const available = (await spendableLamports(connection, P.buyback)) + BigInt((await connection.getTokenAccountBalance(wsolAta(P.buyback)).catch(() => ({ value: { amount: "0" } }))).value.amount);
 const cap = BigInt(config.params.maxSwapLamports.toString());
 let amount = values.lamports ? BigInt(values.lamports) : available;
 if (amount > cap) amount = cap;
 if (amount > available) amount = available;
+if (config.graduated) {
+  // program cap: one swap ≤ 1% of the pool's effective SOL reserve (many small buybacks, not few big ones)
+  const { maxSwapForPool } = await import("../src/pumpswap.ts");
+  const poolCap = await maxSwapForPool(provider, mint, tokenProgram);
+  if (amount > poolCap) amount = poolCap;
+  // ...and no bigger than keeps the post-trade price within BUYBACK_MAX_DEVIATION_BPS above the
+  // 30-min oracle median, so consecutive minutes keep buying (smaller) instead of pausing
+  const { tokenPrice } = await import("../src/price.ts");
+  const { headroomBuyLamports } = await import("../src/pumpswap.ts");
+  const tp = await tokenPrice(provider, tokenomics, mint);
+  const maxDev = Number(process.env.BUYBACK_MAX_DEVIATION_BPS ?? "450");
+  const headroom = headroomBuyLamports(poolCap * 100n, tp.spotLamportsPerRaw ?? tp.lamportsPerRaw, tp.lamportsPerRaw, maxDev);
+  if (amount > headroom) {
+    console.log(`sizing to oracle headroom: ${headroom} lamports (spot ${tp.deviationBps} bps from median, limit ${maxDev})`);
+    amount = headroom;
+  }
+}
 if (amount < 10_000_000n) {
-  console.log(`only ${amount} lamports available — skipping`);
+  console.log(`nothing to buy this minute (${amount} lamports after caps; min 0.01 SOL) — skipping`);
   process.exit(0);
 }
 
@@ -91,13 +112,14 @@ const ix = await tokenomics.methods
     buybackToken: ata(P.buyback, mint, tokenProgram),
     tokenMint: mint,
     wsolMint: NATIVE_MINT,
+    oracle: graduated ? PublicKey.findProgramAddressSync([Buffer.from("oracle")], tokenomics.programId)[0] : null,
     pool: graduated ? config.pool : null,
     poolBaseVault: graduated ? config.poolBaseVault : null,
     poolQuoteVault: graduated ? config.poolQuoteVault : null,
     routerProgram: new PublicKey(ixs.swapInstruction.programId),
     tokenProgram,
     splTokenProgram: TOKEN_PROGRAM_ID,
-  })
+  } as any)
   .remainingAccounts(remaining)
   .instruction();
 

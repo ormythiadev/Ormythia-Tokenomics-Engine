@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { PublicKey } from "@solana/web3.js";
 import { buildDistribution } from "../src/merkle.ts";
 import { DEFAULT_DAILY, dailyPayouts } from "../src/daily.ts";
+import { tokenUsd } from "../src/price.ts";
 import { ata, connect, env, hexToBytes, KIND_DAILY, pdas, tokenAmount, tokenProgramOf, toBN } from "../src/chain.ts";
 
 const { values } = parseArgs({
@@ -23,7 +24,7 @@ const { values } = parseArgs({
   },
 });
 
-const { connection, signer, tokenomics } = connect();
+const { connection, signer, provider, tokenomics } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
 const P = pdas(tokenomics.programId);
@@ -35,10 +36,13 @@ const holdings: Record<string, string> = JSON.parse(readFileSync(values.state!, 
 const connects = (JSON.parse(readFileSync(values.connects!, "utf8")) as { wallet: string; streakDays: number }[]).map(
   (c) => ({ ...c, holding: BigInt(holdings[c.wallet] ?? "0") }),
 );
+// USD-denominated thresholds (DAILY_MIN_HOLDING_USD / DAILY_MAX_PER_WALLET_USD) track the token price.
+const usd = process.env.DAILY_MIN_HOLDING_USD || process.env.DAILY_MAX_PER_WALLET_USD ? await tokenUsd(provider, tokenomics, mint) : null;
 const params = {
   ...DEFAULT_DAILY,
-  minHolding: BigInt(env("DAILY_MIN_HOLDING", "1")),
-  maxPerWallet: BigInt(env("DAILY_MAX_PER_WALLET", (2n ** 63n).toString())),
+  minHolding: usd && process.env.DAILY_MIN_HOLDING_USD ? usd.usdToRaw(Number(process.env.DAILY_MIN_HOLDING_USD)) : BigInt(env("DAILY_MIN_HOLDING", "1")),
+  maxPerWallet: usd && process.env.DAILY_MAX_PER_WALLET_USD ? usd.usdToRaw(Number(process.env.DAILY_MAX_PER_WALLET_USD)) : BigInt(env("DAILY_MAX_PER_WALLET", (2n ** 63n).toString())),
+  ...(usd ? { usdPerToken: usd.usdPerToken, solUsd: usd.solUsd, priceSource: usd.source } : {}),
   excluded: values.exclude ? JSON.parse(readFileSync(values.exclude, "utf8")) : [],
 };
 const payouts = dailyPayouts(connects, free, params);

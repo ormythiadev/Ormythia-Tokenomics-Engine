@@ -22,7 +22,7 @@ pub enum TokenomicsError {
     PreGraduationBuybackDisabled,
     #[msg("Account does not match the canonical PumpSwap pool derivation")]
     InvalidPoolAccount,
-    #[msg("Swap amount exceeds the per-call cap")]
+    #[msg("Swap exceeds the per-call cap (5 SOL and 1% of the pool's effective SOL reserve)")]
     SwapTooLarge,
     #[msg("Swap returned fewer tokens than the minimum")]
     SlippageExceeded,
@@ -84,6 +84,12 @@ pub enum TokenomicsError {
     PayoutCapExceeded,
     #[msg("Swap/LP instructions must be the only instruction in the transaction (besides compute budget) and called directly")]
     NotSoleInstruction,
-    #[msg("Cooldown: wait 15 minutes between swaps")]
+    #[msg("Cooldown: one swap (buyback or LP rebalance) per minute")]
     Cooldown,
+    #[msg("Price oracle has too few recent observations (needs 10 in the last 30 minutes)")]
+    OracleStale,
+    #[msg("Pool price deviates more than 5% from the 30-minute oracle median")]
+    OracleDeviation,
+    #[msg("Price already recorded within the last minute")]
+    OracleTooSoon,
 }

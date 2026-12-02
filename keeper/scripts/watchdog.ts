@@ -31,6 +31,7 @@ const TREASURY_LOCK = "Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa";
 const DEV_WALLET = "DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy";
 
 const alerts: string[] = [];
+let now6: { sol: string; tok: string } | undefined;
 const ok: string[] = [];
 const expect = (cond: boolean, good: string, bad: string) => (cond ? ok.push(good) : alerts.push(bad));
 
@@ -165,9 +166,38 @@ if (process.env.MULTISIG) {
   }
 }
 
+// ── 6. Buyback execution quality since the last run (catches a misbehaving keeper) ──
+{
+  const c6: any = await (tokenomics.account as any).config.fetch(P.config);
+  const sol = BigInt(c6.totalSolSwapped.toString());
+  const tok = BigInt(c6.totalTokensBought.toString());
+  const last = prev.buybacks as { sol: string; tok: string } | undefined;
+  now6 = { sol: sol.toString(), tok: tok.toString() };
+  if (last && c6.graduated) {
+    const dSol = sol - BigInt(last.sol);
+    const dTok = tok - BigInt(last.tok);
+    if (dSol > 0n && dTok > 0n) {
+      try {
+        const { tokenPrice } = await import("../src/price.ts");
+        const ref = await tokenPrice(provider, tokenomics, mint); // lamports per raw token (30-min median)
+        const paid = Number(dSol) / Number(dTok);
+        const worseBps = Math.round(((paid - ref.lamportsPerRaw) / ref.lamportsPerRaw) * 10_000);
+        const maxWorse = Number(process.env.MAX_BUYBACK_OVERPAY_BPS ?? "600"); // fees ~1.2% + impact ~2% + slack
+        expect(
+          worseBps <= maxWorse,
+          `buybacks since last run: ${Number(dSol) / 1e9} SOL at ${worseBps} bps vs oracle median`,
+          `BUYBACKS PAYING ${(worseBps / 100).toFixed(2)}% ABOVE the oracle median (${Number(dSol) / 1e9} SOL since last run) — possible keeper compromise: rotate the keeper key via the multisig`,
+        );
+      } catch (e) {
+        ok.push(`buyback quality not checked: ${(e as Error).message}`);
+      }
+    }
+  }
+}
+
 // ── report ──
 mkdirSync(dirname(values.state!), { recursive: true });
-writeFileSync(values.state!, JSON.stringify({ programs: now, checkedAt: new Date().toISOString() }, null, 2));
+writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, checkedAt: new Date().toISOString() }, null, 2));
 for (const o of ok) console.log(`OK     ${o}`);
 for (const a of alerts) console.log(`ALERT  ${a}`);
 if (alerts.length && process.env.ALERT_WEBHOOK_URL) {

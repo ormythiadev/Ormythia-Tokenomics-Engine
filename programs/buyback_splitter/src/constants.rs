@@ -87,11 +87,26 @@ pub const MIN_CHALLENGE_PERIOD: [i64; 2] = [24 * 60 * 60, 6 * 60 * 60];
 pub const MAX_PAYOUT_BPS: [u64; 2] = [5_000, 500];
 pub const MIN_CLAIM_WINDOW: i64 = 7 * 24 * 60 * 60;
 pub const MAX_CLAIM_WINDOW: i64 = 365 * 24 * 60 * 60;
-/// Minimum seconds between two buybacks, and between two LP rebalances (rate-limits any
-/// value a compromised keeper could extract with repeated swaps).
-pub const SWAP_COOLDOWN_SECS: i64 = 15 * 60;
+/// Max size of one buyback / LP-rebalance swap as a share of the pool's EFFECTIVE quote
+/// reserve (1% ≈ 2% price impact). Keeps our own swaps inside the oracle band and caps
+/// what a compromised keeper could extract by sandwiching a large swap.
+pub const MAX_SWAP_POOL_BPS: u64 = 100;
+/// Minimum seconds between two buybacks, and between two LP rebalances: once a minute
+/// (55 s so a once-a-minute scheduler with a few seconds of jitter never skips a run).
+/// Combined with the 1%-of-pool size cap and the oracle band, this paces buybacks as many
+/// small swaps; the oracle pauses them if consecutive buys push price >5% from the median.
+pub const SWAP_COOLDOWN_SECS: i64 = 55;
 #[constant]
 pub const OPS_SEED: &[u8] = b"ops";
+#[constant]
+pub const ORACLE_SEED: &[u8] = b"oracle";
+/// On-chain TWAP oracle built from the canonical PumpSwap pool's effective price.
+pub const ORACLE_SLOTS: usize = 32;
+pub const ORACLE_MIN_INTERVAL_SECS: i64 = 55;
+pub const ORACLE_WINDOW_SECS: i64 = 30 * 60;
+pub const ORACLE_MIN_OBSERVATIONS: usize = 10;
+/// Swaps / LP deposits refuse when the live price is further than this from the 30-min median.
+pub const ORACLE_MAX_DEVIATION_BPS: u64 = 500;
 pub const COMPUTE_BUDGET_PROGRAM_ID: Pubkey = pubkey!("ComputeBudget111111111111111111111111111111");
 /// Lamports the swap router may spend from the buyback PDA (e.g. temp-account rent).
 pub const MAX_ROUTER_LAMPORT_SPEND: u64 = 10_000_000;

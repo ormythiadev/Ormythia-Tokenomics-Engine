@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { PublicKey } from "@solana/web3.js";
 import { buildDistribution } from "../src/merkle.ts";
+import { tokenUsd } from "../src/price.ts";
 import { DEFAULT_WEEKLY, weeklyPayouts, type BalanceEvent } from "../src/scoring.ts";
 import {
   ata, canonicalPool, connect, env, hexToBytes, KIND_WEEKLY, pdas, PUMP_PROGRAM_ID,
@@ -32,7 +33,7 @@ const { values } = parseArgs({
   },
 });
 
-const { connection, signer, tokenomics } = connect();
+const { connection, signer, provider, tokenomics } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
 const P = pdas(tokenomics.programId);
@@ -56,12 +57,24 @@ const excluded = [
   ...(values.exclude && existsSync(values.exclude) ? JSON.parse(readFileSync(values.exclude, "utf8")) : []),
 ];
 
+// Holder minimum: MIN_TWAB_USD (converted with the oracle token price x Pyth SOL/USD) or raw MIN_TWAB.
+let priceInfo: Record<string, unknown> = {};
+async function minTwabRaw(): Promise<bigint> {
+  if (process.env.MIN_TWAB_USD) {
+    const u = await tokenUsd(provider, tokenomics, mint);
+    const raw = u.usdToRaw(Number(process.env.MIN_TWAB_USD));
+    priceInfo = { minTwabUsd: Number(process.env.MIN_TWAB_USD), usdPerToken: u.usdPerToken, solUsd: u.solUsd, priceSource: u.source };
+    console.log(`min holding $${process.env.MIN_TWAB_USD} = ${raw} raw units (token $${u.usdPerToken.toPrecision(4)}, SOL $${u.solUsd.toFixed(2)}, ${u.source})`);
+    return raw;
+  }
+  return BigInt(env("MIN_TWAB", "0"));
+}
 const end = values.end ? Number(values.end) : Math.floor(Date.now() / 1000);
 const params = {
   ...DEFAULT_WEEKLY,
   epochStart: end - 7 * 86_400,
   epochEnd: end,
-  minTwab: BigInt(env("MIN_TWAB", "0")),
+  minTwab: await minTwabRaw(),
   excluded,
 };
 const events: BalanceEvent[] = readFileSync(values.events!, "utf8")
@@ -78,6 +91,7 @@ if (payouts.length === 0) throw new Error("no eligible holders");
 
 const dist = buildDistribution(KIND_WEEKLY, epoch, payouts, {
   ...params,
+  ...priceInfo,
   minTwab: params.minTwab.toString(),
   minSolPayout: params.minSolPayout.toString(),
   minTokenPayout: params.minTokenPayout.toString(),

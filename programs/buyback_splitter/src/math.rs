@@ -97,18 +97,24 @@ pub fn matched_lp_tokens(
 
 /// Max SOL the LP vault may swap so that, at swap price B/Qe (PumpSwap's effective
 /// reserves) and deposit ratio B/Q (real vaults), the rest of its SOL and all its
-/// tokens pair exactly:  T + x·B/Qe = (S − x)·B/Q  ⇒  x = (B·S − T·Q)·Qe / (B·(Q + Qe)).
-/// Zero if the vault isn't SOL-heavy. Ignores price impact and fees (slightly
-/// conservative on the token side; any residue carries to the next deposit).
+/// tokens pair exactly:  T + x·B/Qe = (S − x)·B/Q  ⇒  x = (S − T·Q/B) · Qe / (Q + Qe).
+/// Computed in lamports so no intermediate can overflow (found by property fuzzing:
+/// the earlier B·S·Qe form overflowed u128 for large pools). Zero if not SOL-heavy.
 pub fn lp_rebalance_max_sol(lp_sol: u64, lp_tokens: u64, base: u64, quote: u64, eff_quote: u64) -> Option<u64> {
-    let bs = (base as u128).checked_mul(lp_sol as u128)?;
-    let tq = (lp_tokens as u128).checked_mul(quote as u128)?;
-    if bs <= tq || base == 0 {
+    if base == 0 {
         return Some(0);
     }
-    let num = (bs - tq).checked_mul(eff_quote as u128)?;
-    let den = (base as u128).checked_mul((quote as u128).checked_add(eff_quote as u128)?)?;
-    u64::try_from(num / den).ok()
+    // SOL needed to pair with the tokens already held, at the deposit ratio (rounded up).
+    let sol_for_tokens = ((lp_tokens as u128) * (quote as u128)).div_ceil(base as u128);
+    if sol_for_tokens >= lp_sol as u128 {
+        return Some(0);
+    }
+    let surplus = lp_sol as u128 - sol_for_tokens; // ≤ u64::MAX
+    let den = (quote as u128).checked_add(eff_quote as u128)?;
+    if den == 0 {
+        return Some(0);
+    }
+    u64::try_from(surplus * eff_quote as u128 / den).ok()
 }
 
 /// `to_lp` to the LP vault, the remainder 50/50 → daily airdrop / weekly rewards.
@@ -139,6 +145,33 @@ pub fn cp_quote(base_reserve: u64, quote_reserve: u64, quote_in: u64) -> Option<
         return None;
     }
     u64::try_from(num / den).ok()
+}
+
+/// Price as Q64.64 quote-per-base.
+pub fn price_x64(base: u64, quote: u64) -> Option<u128> {
+    if base == 0 {
+        return None;
+    }
+    ((quote as u128) << 64).checked_div(base as u128)
+}
+
+/// Median of `v` (sorted in place); None if fewer than `min_len` values.
+pub fn median(v: &mut [u128], min_len: usize) -> Option<u128> {
+    if v.len() < min_len || v.is_empty() {
+        return None;
+    }
+    v.sort_unstable();
+    Some(v[v.len() / 2])
+}
+
+/// True if `spot` is within `max_bps` of `reference`.
+pub fn within_deviation(spot: u128, reference: u128, max_bps: u64) -> bool {
+    let diff = spot.abs_diff(reference);
+    // diff / reference <= max_bps / 10_000, without overflow: compare diff*10_000 vs reference*max_bps
+    match (diff.checked_mul(BPS_DENOMINATOR as u128), reference.checked_mul(max_bps as u128)) {
+        (Some(l), Some(r)) => l <= r,
+        _ => false,
+    }
 }
 
 /// True if `actual` is no worse than `expected` minus `slippage_bps`.
@@ -351,6 +384,19 @@ mod tests {
         assert!((tokens_after - tokens_needed).abs() / tokens_needed < 1e-6);
         // Token-heavy vault → nothing to swap
         assert_eq!(lp_rebalance_max_sol(1_000, 1_000_000_000, b, q, qe), Some(0));
+    }
+
+    #[test]
+    fn oracle_math() {
+        let p = price_x64(1_000_000, 50).unwrap();
+        assert_eq!(p, (50u128 << 64) / 1_000_000);
+        let mut v = vec![5u128, 1, 9, 3, 7];
+        assert_eq!(median(&mut v, 5), Some(5));
+        assert_eq!(median(&mut [1u128, 2], 3), None);
+        assert!(within_deviation(105, 100, 500));
+        assert!(!within_deviation(106, 100, 500));
+        assert!(within_deviation(95, 100, 500));
+        assert!(!within_deviation(94, 100, 500));
     }
 
     #[test]

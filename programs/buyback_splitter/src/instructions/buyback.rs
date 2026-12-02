@@ -57,6 +57,9 @@ pub struct ExecuteBuyback<'info> {
     #[account(address = WSOL_MINT)]
     pub wsol_mint: Box<InterfaceAccount<'info, Mint>>,
 
+    /// Required after graduation: 30-minute median price reference.
+    #[account(seeds = [ORACLE_SEED], bump = oracle.bump)]
+    pub oracle: Option<Box<Account<'info, PriceOracle>>>,
     /// Required after graduation for the price guard (PumpSwap pool: virtual quote reserves).
     /// CHECK: address pinned in config; owner checked in handler.
     #[account(address = config.pool @ TokenomicsError::InvalidPoolAccount)]
@@ -89,7 +92,7 @@ pub fn execute_buyback<'info>(
     require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
     let now = Clock::get()?.unix_timestamp;
     ctx.accounts.ops.bump = ctx.bumps.ops;
-    enforce_cooldown(&mut ctx.accounts.ops.last_buyback_ts, now)?;
+    enforce_cooldown(&mut ctx.accounts.ops, false, now)?;
     let c = &ctx.accounts.config;
     require!(!c.paused, TokenomicsError::Paused);
     require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
@@ -110,6 +113,12 @@ pub fn execute_buyback<'info>(
             a.pool_base_vault.as_deref(),
             a.pool_quote_vault.as_deref(),
         )?;
+        let oracle = a.oracle.as_ref().ok_or(TokenomicsError::OracleStale)?;
+        crate::instructions::oracle::check_oracle(oracle, math::price_x64(b, qe).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
+        require!(
+            amount_in <= math::mul_div(qe, MAX_SWAP_POOL_BPS, BPS_DENOMINATOR).unwrap_or(0),
+            TokenomicsError::SwapTooLarge
+        );
         Some((b, qe))
     } else {
         None
@@ -168,10 +177,17 @@ pub fn require_sole_instruction(ix_sysvar: &AccountInfo) -> Result<()> {
     Ok(())
 }
 
-/// Enforces SWAP_COOLDOWN_SECS for the given timestamp slot and stamps it with `now`.
-pub fn enforce_cooldown(last: &mut i64, now: i64) -> Result<()> {
+/// Enforces SWAP_COOLDOWN_SECS across BOTH swap kinds (buyback and LP rebalance share one
+/// slot per minute, so their combined price impact is one ≤1%-of-pool swap per minute), then
+/// stamps the slot of the swap being made with `now`.
+pub fn enforce_cooldown(ops: &mut OpsState, rebalance: bool, now: i64) -> Result<()> {
+    let last = ops.last_buyback_ts.max(ops.last_rebalance_ts);
     require!(now >= last.saturating_add(SWAP_COOLDOWN_SECS), TokenomicsError::Cooldown);
-    *last = now;
+    if rebalance {
+        ops.last_rebalance_ts = now;
+    } else {
+        ops.last_buyback_ts = now;
+    }
     Ok(())
 }
 
@@ -343,6 +359,8 @@ pub struct RebalanceLp<'info> {
     #[account(address = WSOL_MINT)]
     pub wsol_mint: Box<InterfaceAccount<'info, Mint>>,
 
+    #[account(seeds = [ORACLE_SEED], bump = oracle.bump)]
+    pub oracle: Box<Account<'info, PriceOracle>>,
     /// CHECK: pinned in config; owner checked in handler.
     pub pool: UncheckedAccount<'info>,
     #[account(address = config.pool_base_vault @ TokenomicsError::InvalidPoolAccount)]
@@ -368,7 +386,7 @@ pub fn rebalance_lp<'info>(
     require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
     let now = Clock::get()?.unix_timestamp;
     ctx.accounts.ops.bump = ctx.bumps.ops;
-    enforce_cooldown(&mut ctx.accounts.ops.last_rebalance_ts, now)?;
+    enforce_cooldown(&mut ctx.accounts.ops, true, now)?;
     let c = &ctx.accounts.config;
     require!(!c.paused, TokenomicsError::Paused);
     require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
@@ -380,11 +398,16 @@ pub fn rebalance_lp<'info>(
         Some(&a.pool_base_vault),
         Some(&a.pool_quote_vault),
     )?;
+    crate::instructions::oracle::check_oracle(&a.oracle, math::price_x64(base, eff_quote).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
     let vault_ai = a.lp_vault.to_account_info();
     let lp_sol = spendable(&vault_ai)?.saturating_add(a.lp_wsol.amount);
     let cap = math::lp_rebalance_max_sol(lp_sol, a.lp_token.amount, base, quote, eff_quote)
         .ok_or(TokenomicsError::MathOverflow)?;
     require!(amount_in <= cap, TokenomicsError::RebalanceTooLarge);
+    require!(
+        amount_in <= math::mul_div(eff_quote, MAX_SWAP_POOL_BPS, BPS_DENOMINATOR).unwrap_or(0),
+        TokenomicsError::SwapTooLarge
+    );
 
     let bump = c.bumps.lp;
     let max_slippage_bps = c.params.max_slippage_bps;
@@ -573,4 +596,22 @@ pub struct TokensRouted {
     pub to_lp: u64,
     pub to_rewards: u64,
     pub to_airdrop: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buyback_and_rebalance_share_one_swap_per_minute() {
+        let mut ops = OpsState { last_buyback_ts: 0, last_rebalance_ts: 0, bump: 0 };
+        let t = 1_000_000;
+        enforce_cooldown(&mut ops, false, t).unwrap(); // buyback
+        assert!(enforce_cooldown(&mut ops, true, t + 10).is_err()); // rebalance same minute
+        assert!(enforce_cooldown(&mut ops, false, t + 54).is_err()); // buyback again too soon
+        enforce_cooldown(&mut ops, true, t + 55).unwrap(); // rebalance next minute
+        assert!(enforce_cooldown(&mut ops, false, t + 100).is_err()); // buyback blocked by the rebalance
+        enforce_cooldown(&mut ops, false, t + 110).unwrap();
+        assert_eq!((ops.last_buyback_ts, ops.last_rebalance_ts), (t + 110, t + 55));
+    }
 }

@@ -24,15 +24,16 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
    - the NFT holder (`claim_nft_drip`)
    - the dev beneficiary
    - PumpSwap pools (deposit) and whitelisted routers (swaps)
-3. **Swaps** (`execute_buyback`, `rebalance_lp`):
+3. **Swaps** (`execute_buyback`, `rebalance_lp`) — also ≤ 1% of the pool's effective SOL reserve per swap:
    - router ∈ {Jupiter v6, PumpSwap}
-   - no more than `max_swap_lamports` per call, and at least 15 minutes between swaps
+   - no more than `max_swap_lamports` per call, and at least 55 s between swaps — **shared** by `execute_buyback` and `rebalance_lp` (one swap of either kind per minute)
    - `min_tokens_out` is enforced
    - the router can't re-point authorities or delegates, or spend more than 0.01 SOL of vault lamports
    - after graduation, output is within `max_slippage_bps` of a constant-product quote on (base vault, quote vault + `virtual_quote_reserves`)
    - the instruction must be top-level and the only non-compute-budget instruction in its transaction
 4. `rebalance_lp` can only swap up to the on-chain-computed SOL surplus of the LP vault.
 5. `deposit_lp_and_burn` burns 100% of LP tokens received.
+5a. **Oracle:** after graduation, `execute_buyback`, `rebalance_lp` and `deposit_lp_and_burn` refuse unless the live effective pool price is within 5% of the median of ≥ 10 `record_price` samples from the last 30 minutes (fail-closed when stale). `record_price` is keeper-only, rate-limited to once a minute, sole-instruction and top-level.
 
 **Distributions**
 
@@ -55,8 +56,9 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
   - Their published IDLs lagged the deployed code. We found 3 undocumented account requirements on forks.
   - Raw layout offsets are hard-coded: Pool `virtual_quote_reserves` @245, BondingCurve `creator` @49, the canonical-pool PDA seeds, and TimeLock offsets read by `set_treasury`. All were verified against mainnet accounts.
   - If Pump changes the `deposit` layout after the programs are frozen, LP deposits stop permanently. Funds would stay in the LP vault.
-- **LP deposit has no price oracle.** The keeper-only, sole-instruction guard prevents same-transaction sandwiches, but a cross-transaction sandwich (e.g. a malicious keeper's own Jito bundle) can skew the deposit ratio. Exposure is bounded by deposit size; the 15-minute swap cooldown doesn't cover deposits.
-- **Buyback price guard** reads reserves at instruction start. Cross-transaction manipulation is limited by the 3% tolerance, the 5 SOL cap and the 15-minute cooldown, not eliminated.
+- **On-chain TWAP oracle.** Swaps and LP deposits are checked against a 30-minute median of the pool's own price, so a manipulator must hold the price >5% off for most of 30 minutes against arbitrage. Residual: a sustained manipulation (or genuine fast move) beyond that window, and the 5% band itself. Samples come from the same pool (no external token price exists for a new Pump coin).
+- **Buyback price guard** additionally bounds each swap to 3% of a constant-product quote on effective reserves; plus 5 SOL / 1%-of-pool caps and a one-per-minute cooldown.
+- **Compromised keeper:** the keeper records the oracle samples and runs the swaps, so a stolen keeper key can bias both. Loss is bounded per swap (oracle band + price guard, ≈ 8% worst case of the SOL actually swapped) but at one swap per minute it accrues quickly — especially right after graduation, when pre-graduation buyback SOL is spent. The watchdog compares realized buyback prices since its last run with the oracle median and alerts above `MAX_BUYBACK_OVERPAY_BPS` (6%); rotate the keeper via the multisig (48h time lock). Consider an on-chain daily spend cap if this exposure is unacceptable.
 - **Pre-graduation buybacks are disabled** at init (no pool to price-check against). Buyback and LP SOL accumulate until graduation; if the coin never graduates, they stay in the vaults.
 - **Publisher trust.** Reward scoring is off-chain. Mitigations are funding plus caps, veto windows, and independent root verification in the watchdog. A compromised publisher can still misallocate up to the caps if no veto happens in time.
 - **Admin powers kept:** bot-key rotation, root veto, and one-time NFT registration. With a solo multisig these sit behind one key plus a 48h Squads time lock.
@@ -89,6 +91,23 @@ Mainnet-fork suites, which clone the real Pump, PumpSwap, Pump Fees, Squads and 
 
    Ackee's **Trident** fuzzer works with Anchor programs.
 4. Freeze the commit, tag it (e.g. `v1.0.0-audit`), and give the auditor that exact hash.
+
+## Self-audit results (2026-12-02)
+
+| Check | Result | Action |
+|---|---|---|
+| `cargo clippy` (both programs + all tests) | **clean** (0 warnings) | fixed a doc nit in `token_locks` and test-style nits |
+| Property-based fuzzing (`tests/props.rs`, proptest): 11 properties — revenue split, token routing, LP value-matching, LP rebalance, merkle proofs, price/deviation guards, oracle median, pool-layout parsing, claim bitmap, calendar, payout caps | 4,000 cases each in normal runs; **deep run 50,000 cases each (550k total): all pass** | **found 1 real bug:** `lp_rebalance_max_sol` overflowed u128 for large pools (e.g. 1,000 SOL LP vs a 10,000 SOL pool), which would have disabled LP rebalancing at scale. Fixed by computing in lamports. |
+| Oracle threat review | `record_price` was permissionless → an outsider could bundle *pump → record → dump* each minute to poison the median | **fixed:** keeper-only recording (LiteSVM test: outsider refused) |
+| Mainnet-fork oracle run | our own 2 SOL buyback moved a ~25 SOL-effective pool **~22%**, so the oracle then (correctly) blocked LP deposits and further swaps until the median caught up — large buybacks would repeatedly stall the bot in small pools, and large-impact swaps are what a compromised keeper would sandwich | **fixed:** on-chain cap — one buyback / LP-rebalance swap ≤ **1% of the pool's effective SOL reserve** (≈2% impact); keeper sizes to it (LiteSVM test: oversized swap refused) |
+| `cargo audit` (433 crates) | 3 advisories, **none reach the on-chain programs**: `crypto-bigint` (RUSTSEC-2026-0387) and `ctutils` (RUSTSEC-2026-0385) only via `litesvm` (test simulator); `curve25519-dalek` 4.1.3 (RUSTSEC-2026-0620, AVX-512 backend) is a dependency of `solana-address` **only when target_os ≠ solana** — on-chain uses syscalls. 6 "unmaintained" warnings, all transitive via the Solana/Anchor SDK | triaged with reasons in `.cargo/audit.toml`; `cargo audit` → 0 vulnerabilities |
+| `npm audit` (keeper) | 15 transitive advisories (6 high, 9 moderate) via `@solana/web3.js` v1 / spl-token / Anchor TS / Squads: `bigint-buffer`, `toml`, `uuid`/`jayson`/`stream-json` | low practical risk (bots talk only to a trusted RPC; no untrusted TOML/buffers). **Run bots only against a private paid RPC.** No non-breaking fix; revisit on `@solana/kit` migration |
+| Unchecked accounts | every `UncheckedAccount` is address-, seed- or relation-pinned, or validated in its handler | — |
+| `overflow-checks` (release) | on | — |
+| Secrets (tracked files + full git history) | none; program keypairs in `target/deploy` are git-ignored | back them up offline |
+| Mainnet-fork **every-minute pipeline** run (15 cycles) | buyback and LP rebalance had separate cooldowns → two 1% swaps per minute (~4% impact); the rebalance pushed the price out of the oracle band right before its own deposit (deposit refused); after one buyback the keeper's 2.5% pre-check paused buybacks for the rest of the run | **fixed:** (1) on-chain **shared** cooldown — one swap (buyback *or* rebalance) per minute (unit test added); (2) `lp.ts` deposits first, then rebalances only if the swap slot is free and within band; (3) buybacks are sized to the oracle headroom (post-trade price ≤ median + 2.5%) instead of pausing; (4) fork check corrected: routing pairs LP SOL with tokens first, so early post-graduation buybacks legitimately all go to LP |
+| Second 30-cycle fork pipeline run | **found a keeper bug:** `tokenPrice()` rounded lamports-per-raw-token to 6 decimals; pump coins trade near 1e-5 lamports/raw, so prices were off by up to ±5% (and a cheaper coin would round to **0**, breaking the holder USD thresholds in `tokenUsd()`). Headroom sizing bought a full 1% when only ~0.25% was safe | **fixed:** full-precision prices plus a zero/NaN guard in `tokenUsd`; keeper test added for headroom sizing at 1e-3…4e-8 price scales |
+| Test suite (final build) | 15 unit + 12 LiteSVM integration + 11 property tests; 11 keeper tests; mainnet-fork suites incl. oracle and 30-cycle pipeline | — |
 
 ## Choosing an auditor
 

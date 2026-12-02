@@ -257,7 +257,8 @@ switch (step) {
     for (const role of ["keeper", "publisher"]) {
       if (/^</.test(cfg.bots[role])) continue; // placeholder, already reported
       const b = (await connection.getBalance(new PublicKey(cfg.bots[role])).catch(() => 0)) / 1e9;
-      if (b < 0.05) bad(`${role} wallet has ${b} SOL (fund ≥ 0.1 SOL for fees)`);
+      const min = role === "keeper" ? 1 : 0.1; // keeper runs the every-minute pipeline (~0.2–0.3 SOL/day after graduation)
+      if (b < min) bad(`${role} wallet has ${b} SOL (fund ≥ ${min} SOL for fees)`);
       else okp(`${role} wallet funded (${b} SOL)`);
     }
     if (!placeholders) {
@@ -268,6 +269,12 @@ switch (step) {
       } catch (e) {
         bad(`coin metadata not reachable: ${(e as Error).message}`);
       }
+    }
+    {
+      const sec = readFileSync(fileURLToPath(new URL("../../security.json", import.meta.url)), "utf8");
+      const holes = sec.match(/<[^>]+>|example\.com|Audit Firm A/g);
+      if (holes) bad(`security.json still has placeholders (${holes.length}) — fill in contact, URLs, source revision`);
+      else okp("security.json filled in (upload with: anchor program deploy --security-metadata)");
     }
     for (const [name, id] of [["token_locks", "3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"], ["buyback_splitter", tokenomics.programId.toBase58()]]) {
       const info = await connection.getAccountInfo(new PublicKey(id));

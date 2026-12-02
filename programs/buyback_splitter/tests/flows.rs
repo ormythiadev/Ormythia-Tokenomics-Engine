@@ -651,6 +651,7 @@ fn swaps_must_be_the_only_instruction_in_their_transaction() {
             buyback_token: ata(&bb, &m, &spl_token::ID),
             token_mint: m,
             wsol_mint,
+            oracle: None,
             pool: None,
             pool_base_vault: None,
             pool_quote_vault: None,
@@ -675,6 +676,113 @@ fn swaps_must_be_the_only_instruction_in_their_transaction() {
     assert!(!err.contains("NotSoleInstruction") && !err.contains("Cooldown"), "{err}");
 }
 
+fn set_quote_vault(env: &mut Env, amount: u64) {
+    let p = buyback_splitter::pumpswap::derive_canonical_pool(&env.mint, &spl_token::ID);
+    let mut acc = env.svm.get_account(&p.quote_vault).unwrap();
+    let mut ta = spl_token::state::Account::unpack(&acc.data).unwrap();
+    ta.amount = amount;
+    ta.pack_into_slice(&mut acc.data);
+    env.svm.set_account(p.quote_vault, acc).unwrap();
+}
+
+#[test]
+fn oracle_guards_swaps_against_price_manipulation() {
+    let mut env = Env::new();
+    env.initialize();
+    stage_graduation(&mut env, 1_000_000_000_000_000, 100_000_000_000);
+    let p = buyback_splitter::pumpswap::derive_canonical_pool(&env.mint, &spl_token::ID);
+    let k = env.keeper.insecure_clone();
+    let record = Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::RecordPrice {
+            config: pda(&[CONFIG_SEED]),
+            oracle: pda(&[ORACLE_SEED]),
+            pool: p.pool,
+            pool_base_vault: p.base_vault,
+            pool_quote_vault: p.quote_vault,
+            payer: k.pubkey(),
+            instructions_sysvar: solana_instructions_sysvar::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: buyback_splitter::instruction::RecordPrice {}.data(),
+    };
+    // buyback instruction against the staged pool
+    let bb = pda(&[BUYBACK_SEED]);
+    let m = env.mint;
+    let wsol_mint = anchor_spl::token::spl_token::native_mint::ID;
+    let mut data = vec![0u8; spl_token::state::Mint::LEN];
+    spl_token::state::Mint { decimals: 9, is_initialized: true, ..Default::default() }.pack_into_slice(&mut data);
+    let lamports = env.svm.minimum_balance_for_rent_exemption(data.len());
+    env.svm.set_account(wsol_mint, solana_account::Account { lamports, data, owner: spl_token::ID, executable: false, rent_epoch: 0 }).unwrap();
+    env.create_ata(&bb, &wsol_mint);
+    env.create_ata(&bb, &m);
+    env.fund_revenue(10 * SOL);
+    env.split().unwrap();
+    let buyback = Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::ExecuteBuyback {
+            config: pda(&[CONFIG_SEED]),
+            keeper: k.pubkey(),
+            ops: pda(&[OPS_SEED]),
+            instructions_sysvar: solana_instructions_sysvar::ID,
+            buyback_vault: bb,
+            buyback_wsol: ata(&bb, &wsol_mint, &spl_token::ID),
+            buyback_token: ata(&bb, &m, &spl_token::ID),
+            token_mint: m,
+            wsol_mint,
+            oracle: Some(pda(&[ORACLE_SEED])),
+            pool: Some(p.pool),
+            pool_base_vault: Some(p.base_vault),
+            pool_quote_vault: Some(p.quote_vault),
+            router_program: PUMPSWAP_PROGRAM_ID,
+            token_program: spl_token::ID,
+            spl_token_program: spl_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: buyback_splitter::instruction::ExecuteBuyback { amount_in: SOL, min_tokens_out: 1, router_data: vec![] }.data(),
+    };
+
+    // Only the keeper may record prices (outsiders can't poison the window).
+    let outsider = Keypair::new();
+    env.svm.airdrop(&outsider.pubkey(), SOL).unwrap();
+    let mut rogue = record.clone();
+    for m in rogue.accounts.iter_mut() { if m.pubkey == k.pubkey() { m.pubkey = outsider.pubkey(); } }
+    assert!(env.send(&[rogue], &[&outsider]).unwrap_err().contains("Unauthorized"));
+    // Recording must be alone in its transaction, and at most once a minute.
+    let noise = system_instruction::transfer(&k.pubkey(), &k.pubkey(), 1);
+    assert!(env.send(&[noise, record.clone()], &[&k]).unwrap_err().contains("NotSoleInstruction"));
+    env.send(std::slice::from_ref(&record), &[&k]).unwrap();
+    assert!(env.send(std::slice::from_ref(&record), &[&k]).unwrap_err().contains("OracleTooSoon"));
+    // Too few samples → swaps refused (fail closed).
+    assert!(env.send(std::slice::from_ref(&buyback), &[&k]).unwrap_err().contains("OracleStale"));
+    let mut t = T0;
+    for _ in 0..10 {
+        t += 60;
+        set_clock(&mut env.svm, t);
+        env.send(std::slice::from_ref(&record), &[&k]).unwrap();
+    }
+    // Stable price → the oracle passes and the swap proceeds to the router CPI
+    // (which fails here only because LiteSVM has no PumpSwap program).
+    let err = env.send(std::slice::from_ref(&buyback), &[&k]).unwrap_err();
+    assert!(!err.contains("Oracle"), "{err}");
+    // Someone pumps the pool 10% → refused.
+    set_quote_vault(&mut env, 110_000_000_000);
+    assert!(env.send(std::slice::from_ref(&buyback), &[&k]).unwrap_err().contains("OracleDeviation"));
+    // Within 5% → allowed through the oracle.
+    set_quote_vault(&mut env, 104_000_000_000);
+    let err = env.send(std::slice::from_ref(&buyback), &[&k]).unwrap_err();
+    assert!(!err.contains("Oracle") && !err.contains("SwapTooLarge"), "{err}");
+    // A swap bigger than 1% of the pool's effective SOL reserve is refused (here 1.04 SOL max).
+    let mut big = buyback.clone();
+    big.data = buyback_splitter::instruction::ExecuteBuyback { amount_in: 1_100_000_000, min_tokens_out: 1, router_data: vec![] }.data();
+    assert!(env.send(&[big], &[&k]).unwrap_err().contains("SwapTooLarge"));
+    // 31 minutes with no new samples → stale, refused.
+    set_clock(&mut env.svm, t + 31 * 60);
+    assert!(env.send(&[buyback], &[&k]).unwrap_err().contains("OracleStale"));
+}
+
 /// Places a fake canonical PumpSwap pool (owned by PumpSwap) with the given reserves
 /// and registers graduation, so routing can read a live pool ratio.
 fn stage_graduation(env: &mut Env, base_reserve: u64, quote_reserve: u64) {
@@ -686,7 +794,7 @@ fn stage_graduation(env: &mut Env, base_reserve: u64, quote_reserve: u64) {
         executable: false,
         rent_epoch: 0,
     };
-    let pool_acc = acct(PUMPSWAP_PROGRAM_ID, vec![1u8; 300], &env.svm);
+    let pool_acc = acct(PUMPSWAP_PROGRAM_ID, vec![0u8; 300], &env.svm); // virtual_quote_reserves = 0
     env.svm.set_account(p.pool, pool_acc).unwrap();
     let token_acc = |mint: Pubkey, amount: u64| {
         let mut data = vec![0u8; spl_token::state::Account::LEN];
@@ -748,7 +856,7 @@ fn weekly_rewards_merkle_lifecycle() {
 
     let holders: Vec<Pubkey> = (0..5).map(|_| Keypair::new().pubkey()).collect();
     let pay: Vec<(u64, u64)> = vec![
-        (1 * SOL, 200_000),
+        (SOL, 200_000),
         (SOL / 2, 100_000),
         (SOL / 4, 50_000),
         (SOL / 10, 20_000),
@@ -901,7 +1009,7 @@ fn nft_drip_pays_point_two_percent_per_nft() {
         data: buyback_splitter::instruction::ClaimNftDrip { index: 7 }.data(),
     };
     // Not claimable before finalize
-    assert!(env.send(&[claim_ix.clone()], &[&holder]).is_err());
+    assert!(env.send(std::slice::from_ref(&claim_ix), &[&holder]).is_err());
     env.send(&[manage(buyback_splitter::instruction::FinalizeNfts {}.data())], &[&admin]).unwrap();
     // Registry is now immutable
     assert!(env
@@ -909,10 +1017,10 @@ fn nft_drip_pays_point_two_percent_per_nft() {
         .is_err());
 
     let b0 = env.lamports(&holder.pubkey());
-    env.send(&[claim_ix.clone()], &[&holder]).unwrap();
+    env.send(std::slice::from_ref(&claim_ix), &[&holder]).unwrap();
     let got = env.lamports(&holder.pubkey()) + 5_000 - b0; // + tx fee
     assert_eq!(got, 20_000_000); // 0.02 SOL = 0.2% of 10 SOL rewards
-    assert!(env.send(&[claim_ix.clone()], &[&holder]).is_err(), "nothing new to claim");
+    assert!(env.send(std::slice::from_ref(&claim_ix), &[&holder]).is_err(), "nothing new to claim");
 
     // More revenue later → more drip for the same NFT
     env.fund_revenue(20 * SOL);
@@ -981,7 +1089,7 @@ fn treasury_timelock_governance_handoff() {
         data: token_locks::instruction::AcceptTimelockAuthority {}.data(),
     };
     // Governance-program-owned signer accounts (signing = an executed DAO proposal)
-    let mut gov_signer = |env: &mut Env, account_type: u8, realm: Pubkey| {
+    let gov_signer = |env: &mut Env, account_type: u8, realm: Pubkey| {
         let kp = Keypair::new();
         let mut data = vec![0u8; 120];
         data[0] = account_type;

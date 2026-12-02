@@ -60,6 +60,8 @@ pub struct DepositLpAndBurn<'info> {
     )]
     pub lp_pool_tokens: Box<InterfaceAccount<'info, TokenAccount>>,
 
+    #[account(seeds = [ORACLE_SEED], bump = oracle.bump)]
+    pub oracle: Box<Account<'info, PriceOracle>>,
     /// CHECK: canonical pool, pinned in config at graduation.
     #[account(mut)]
     pub pool: UncheckedAccount<'info>,
@@ -105,6 +107,19 @@ pub fn deposit_lp_and_burn<'info>(
     require_keys_eq!(a.global_config.key(), pumpswap::global_config(), TokenomicsError::InvalidPoolAccount);
     require_keys_eq!(a.event_authority.key(), pumpswap::event_authority(), TokenomicsError::InvalidPoolAccount);
 
+    // Oracle guard: deposit only when the pool price is near its 30-minute median.
+    {
+        let amount_of = |ai: &AccountInfo| -> Result<u64> {
+            let d = ai.try_borrow_data()?;
+            require!(d.len() >= 72, TokenomicsError::InvalidPoolAccount);
+            Ok(u64::from_le_bytes(d[64..72].try_into().unwrap()))
+        };
+        require_keys_eq!(*a.pool.owner, PUMPSWAP_PROGRAM_ID, TokenomicsError::InvalidPoolAccount);
+        let base = amount_of(&a.pool_base_vault.to_account_info())?;
+        let quote = amount_of(&a.pool_quote_vault.to_account_info())?;
+        let eff = pumpswap::effective_quote_reserve(&a.pool.try_borrow_data()?, quote).ok_or(TokenomicsError::InvalidPoolAccount)?;
+        crate::instructions::oracle::check_oracle(&a.oracle, crate::math::price_x64(base, eff).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
+    }
     let bump = a.config.bumps.lp;
     let signer: &[&[&[u8]]] = &[&[LP_SEED, &[bump]]];
     let vault_ai = a.lp_vault.to_account_info();

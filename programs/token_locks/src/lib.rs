@@ -12,6 +12,7 @@
 //!     through an executed DAO proposal.
 //!   * Withdrawals require the authority to be that DAO's governance AND the lock
 //!     to have expired. A multisig or any wallet can never withdraw.
+//!
 //! No project tokens are allocated to it at launch.
 //!
 //! (The 5% developer share is paid in SOL monthly by `buyback_splitter`; there is
