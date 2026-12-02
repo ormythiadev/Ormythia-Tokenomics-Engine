@@ -51,32 +51,41 @@ async function ask(question: string, hidden = true): Promise<string> {
   return new Promise((res) => {
     const stdin = process.stdin;
     let value = "";
+    let esc = ""; // pending terminal escape sequence (arrows, Delete, Home/End, bracketed paste…)
+    const erase = (n: number) => { if (n > 0) process.stderr.write("\b \b".repeat(n)); };
+    const finish = () => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.off("data", onData);
+      process.stderr.write("\n");
+      res(value);
+    };
+    const onData = (chunk: string) => {
+      for (const c of chunk) {
+        if (esc) {
+          // ESC [ params… final (0x40–0x7E), or ESC + one char. Ignored — except paste markers,
+          // which are dropped too, so pasted text arrives clean.
+          esc += c;
+          if (esc.length === 2 && c !== "[" && c !== "O") esc = "";
+          else if (esc.length > 2 && c >= "@" && c <= "~") esc = "";
+          continue;
+        }
+        if (c === "\u001b") { esc = c; continue; }
+        if (c === "\r" || c === "\n") return finish();
+        if (c === "\u0003") { stdin.setRawMode(false); process.stderr.write("\n"); process.exit(130); }
+        if (c === "\u007f" || c === "\b") {
+          if (value) { value = value.slice(0, -1); erase(1); }
+          continue;
+        }
+        if (c === "\u0015") { erase(value.length); value = ""; continue; } // Ctrl-U: clear the line
+        if (c < " ") continue; // other control keys
+        value += c;
+        process.stderr.write(hidden ? "•" : c);
+      }
+    };
     stdin.setRawMode(true);
     stdin.resume();
     stdin.setEncoding("utf8");
-    const onData = (ch: string) => {
-      for (const c of ch) {
-        if (c === "\r" || c === "\n") {
-          stdin.setRawMode(false);
-          stdin.pause();
-          stdin.off("data", onData);
-          process.stderr.write("\n");
-          return res(value);
-        } else if (c === "\u0003") {
-          stdin.setRawMode(false);
-          process.stderr.write("\n");
-          process.exit(130);
-        } else if (c === "\u007f" || c === "\b") {
-          if (value) {
-            value = value.slice(0, -1);
-            if (!hidden) process.stderr.write("\b \b");
-          }
-        } else {
-          value += c;
-          process.stderr.write(hidden ? "•" : c);
-        }
-      }
-    };
     stdin.on("data", onData);
   });
 }
@@ -98,7 +107,7 @@ async function unlock(): Promise<{ secrets: Secrets; passphrase: string }> {
 
 async function newPassphrase(): Promise<string> {
   for (;;) {
-    const a = await ask("New passphrase (≥ 12 chars; a few random words is good): ");
+    const a = await ask("New passphrase (≥ 12 chars; a few random words is good; Backspace / Ctrl-U to fix): ");
     if (a.length < 12) { console.error("too short"); continue; }
     if ((await ask("Repeat passphrase: ")) !== a) { console.error("didn't match, try again"); continue; }
     return a;
