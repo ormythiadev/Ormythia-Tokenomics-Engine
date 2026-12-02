@@ -15,6 +15,10 @@
 //   node scripts/vault.ts run [--role keeper|publisher|launch|watchdog] [--keypair NAME] -- <cmd…>
 //        runs a command with RPC_URL etc. from the vault in its environment (memory only);
 //        --keypair writes that keypair to a private tmpfs file for the command and deletes it after
+//   node scripts/vault.ts launch <step> [args…]   = launch.ts <step> --config launch.config.json, signed
+//        by the vault's DEPLOY key over the Helius launch key (e.g. vault.ts launch preflight)
+//   node scripts/vault.ts solana <args…>         run the Solana CLI signed by the vault's DEPLOY key
+//        (e.g. `solana program deploy …`): the key exists only in a RAM temp file for that command
 //   node scripts/vault.ts server-push <role> <ssh-host> [--set KEY=VALUE …]
 //        send that role's keypair + filled-in env file (and alert.env) straight to the server over
 //        SSH — nothing written locally or shown on screen. Then re-run the installer there.
@@ -27,6 +31,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { Keypair } from "@solana/web3.js";
 import { mask, open, redact, seal, type Secrets, type VaultFile } from "../src/vault.ts";
 
@@ -153,6 +158,17 @@ function renderEnv(s: Secrets, role: string, args: string[]): string {
   const present = new Set(lines.map((l) => l.match(/^([A-Z_]+)=/)?.[1]).filter(Boolean));
   for (const [k, v] of Object.entries(e)) if (!present.has(k) && args.includes(`${k}=${v}`)) lines.push(`${k}=${v}`);
   return lines.join("\n").replace(/\n*$/, "\n");
+}
+
+/** Writes a keypair to a private file in RAM (XDG_RUNTIME_DIR or /dev/shm) for one command. */
+function ramKeyFile(name: string, v: string): { tmpDir: string; path: string } {
+  const base = process.env.XDG_RUNTIME_DIR && existsSync(process.env.XDG_RUNTIME_DIR) ? process.env.XDG_RUNTIME_DIR : existsSync("/dev/shm") ? "/dev/shm" : undefined;
+  if (!base) throw new Error("no RAM-backed temp dir (XDG_RUNTIME_DIR or /dev/shm) for the keypair");
+  const tmpDir = mkdtempSync(join(base, "ormythia-"));
+  chmodSync(tmpDir, 0o700);
+  const path = join(tmpDir, `${name}.json`);
+  writeFileSync(path, v, { mode: 0o600 });
+  return { tmpDir, path };
 }
 
 async function rpc(url: string, method: string, params: unknown[] = []): Promise<{ ok: boolean; ms: number; result?: any; error?: string; status: number }> {
@@ -310,6 +326,37 @@ try {
       process.exitCode = bad ? 1 : 0;
       break;
     }
+    case "launch": {
+      if (!rest.length) throw new Error("usage: vault.ts launch <step> [args…]   e.g. vault.ts launch preflight");
+      const { secrets } = await unlock();
+      const v = secrets.KEYPAIR_DEPLOY;
+      if (!v) throw new Error("KEYPAIR_DEPLOY not in vault (vault.ts bootstrap)");
+      const { tmpDir, path } = ramKeyFile("DEPLOY", v);
+      const env = { ...process.env, ...roleEnv(secrets, "launch"), KEYPAIR: path };
+      const cfg = rest.includes("--config") ? [] : ["--config", "launch.config.json"];
+      const child = spawn(process.execPath, [fileURLToPath(new URL("./launch.ts", import.meta.url)), ...rest, ...cfg], { env, stdio: "inherit" });
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () => child.kill(sig));
+      const cleanup = () => rmSync(tmpDir, { recursive: true, force: true });
+      child.on("exit", (code, signal) => { cleanup(); process.exit(code ?? (signal ? 1 : 0)); });
+      child.on("error", (e) => { cleanup(); console.error(e.message); process.exit(127); });
+      break;
+    }
+    case "solana": {
+      if (!rest.length) throw new Error("usage: vault.ts solana <solana CLI args…>   e.g. vault.ts solana address");
+      if (rest.some((a) => a === "-k" || a === "--keypair")) throw new Error("don't pass -k/--keypair: the DEPLOY key from the vault is used");
+      const { secrets } = await unlock();
+      const v = secrets.KEYPAIR_DEPLOY;
+      if (!v) throw new Error("KEYPAIR_DEPLOY not in vault (vault.ts bootstrap)");
+      const { tmpDir, path } = ramKeyFile("DEPLOY", v);
+      const env = { ...process.env, ...roleEnv(secrets, "launch") };
+      const urlArgs = rest.some((a) => a === "-u" || a === "--url") || !env.RPC_URL ? [] : ["--url", env.RPC_URL];
+      const child = spawn("solana", [...rest, "--keypair", path, ...urlArgs], { env, stdio: "inherit" });
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(sig, () => child.kill(sig));
+      const cleanup = () => rmSync(tmpDir, { recursive: true, force: true });
+      child.on("exit", (code, signal) => { cleanup(); process.exit(code ?? (signal ? 1 : 0)); });
+      child.on("error", (e) => { cleanup(); console.error(e.message); process.exit(127); });
+      break;
+    }
     case "run": {
       const dd = rest.indexOf("--");
       if (dd < 0 || dd === rest.length - 1) throw new Error("usage: vault.ts run [--role keeper] [--keypair NAME] -- <command…>");
@@ -324,12 +371,9 @@ try {
       if (kpName) {
         const v = secrets[`KEYPAIR_${kpName}`];
         if (!v) throw new Error(`KEYPAIR_${kpName} not in vault (import-keypair first)`);
-        const base = process.env.XDG_RUNTIME_DIR && existsSync(process.env.XDG_RUNTIME_DIR) ? process.env.XDG_RUNTIME_DIR : existsSync("/dev/shm") ? "/dev/shm" : undefined;
-        if (!base) throw new Error("no RAM-backed temp dir (XDG_RUNTIME_DIR or /dev/shm) for the keypair");
-        tmpDir = mkdtempSync(join(base, "ormythia-"));
-        chmodSync(tmpDir, 0o700);
-        env.KEYPAIR = join(tmpDir, `${kpName}.json`);
-        writeFileSync(env.KEYPAIR, v, { mode: 0o600 });
+        const f = ramKeyFile(kpName, v);
+        tmpDir = f.tmpDir;
+        env.KEYPAIR = f.path;
       }
       const cleanup = () => { if (tmpDir) rmSync(tmpDir, { recursive: true, force: true }); };
       const child = spawn(rest[dd + 1], rest.slice(dd + 2), { env, stdio: "inherit" });

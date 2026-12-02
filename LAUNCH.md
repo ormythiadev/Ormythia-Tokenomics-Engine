@@ -14,6 +14,18 @@ upgrade authority, so you can later deploy a governance framework (e.g. a Realms
 multisig's 48h time lock and triggers watchdog alerts. `buyback_splitter` (splits, swaps,
 rewards) is still frozen permanently.
 
+## Signing with the encrypted vault
+
+The deploy key lives in your encrypted vault (`KEYPAIR_DEPLOY`), not in a plain file. Run every signing command below through the vault from `keeper/`. It asks for your passphrase, puts the key in a RAM-only temp file for that one command, deletes it afterwards, and uses your Helius **launch** key:
+
+| Runbook says | Run instead |
+|---|---|
+| `node scripts/launch.ts <step> --config launch.config.json` | `node scripts/vault.ts launch <step>` |
+| `solana <args>` (e.g. `solana program deploy …`) | `node scripts/vault.ts solana <args>` |
+| `node scripts/setup.ts …` / other scripts | `node scripts/vault.ts run --keypair DEPLOY -- node scripts/setup.ts …` |
+
+For example, step 1 becomes `node scripts/vault.ts solana program deploy --program-id ../target/deploy/token_locks-keypair.json ../target/deploy/token_locks.so`.
+
 ## Roles
 
 | Wallet | What it is | Powers |
@@ -40,7 +52,7 @@ Squads charges no multisig creation fee (checked on mainnet).
 
 ## Step 0 — before launch day
 
-1. **Back up the deploy keypair** (`~/.config/solana/id.json`) offline. Losing it before step 6 means a different treasury address.
+1. **Back up the deploy keypair** offline (a USB copy of `~/.config/solana/id.json`). It is also in your encrypted vault. Once the backup is confirmed, the plain file can be deleted; sign with `vault.ts launch` / `vault.ts solana`. Losing the key before step 6 means a different treasury address.
 2. Multisig = **solo**: voter `DkUoDn…RXAFy`, threshold 1 (already set in `keeper/launch.config.json`). Put that wallet on a hardware device and keep ~0.05 SOL in it for approval fees.
 3. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The installer generates the **keeper** and **publisher** keys on their own servers; put the printed addresses in `launch.config.json` → `bots`.
 4. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
