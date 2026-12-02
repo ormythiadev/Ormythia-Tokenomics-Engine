@@ -6,6 +6,10 @@
 //   node scripts/vault.ts set <NAME>              add/replace one secret (hidden prompt)
 //   node scripts/vault.ts unset <NAME>
 //   node scripts/vault.ts import-keypair <NAME> <file.json>   store a Solana keypair (e.g. DEPLOY)
+//   node scripts/vault.ts new-keypair <NAME>      generate a keypair INSIDE the vault (never on disk)
+//   node scripts/vault.ts bootstrap               one unlock: import the deploy wallet (~/.config/solana/id.json)
+//                                                 as DEPLOY + create KEEPER and PUBLISHER bot keypairs
+//   node scripts/vault.ts export-keypair <NAME>   write a keypair to stdout for piping to a server (refuses a screen)
 //   node scripts/vault.ts list                    names + masked values
 //   node scripts/vault.ts check                   test every Helius key / RPC / webhook format live
 //   node scripts/vault.ts run [--role keeper|publisher|launch|watchdog] [--keypair NAME] -- <cmd…>
@@ -191,6 +195,42 @@ try {
       secrets[`KEYPAIR_${name}`] = JSON.stringify([...kp.secretKey]);
       save(secrets, passphrase);
       console.log(`stored KEYPAIR_${name} → ${kp.publicKey.toBase58()}. The original file is untouched: once you have an offline backup, you may delete it and use --keypair ${name}.`);
+      break;
+    }
+    case "new-keypair": {
+      const name = rest[0];
+      if (!name || !/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error("usage: vault.ts new-keypair NAME");
+      const { secrets, passphrase } = await unlock();
+      if (secrets[`KEYPAIR_${name}`]) throw new Error(`KEYPAIR_${name} already exists (${keypairOf(secrets[`KEYPAIR_${name}`]).publicKey.toBase58()}) — not overwriting`);
+      const kp = Keypair.generate();
+      secrets[`KEYPAIR_${name}`] = JSON.stringify([...kp.secretKey]);
+      save(secrets, passphrase);
+      console.log(`KEYPAIR_${name} → ${kp.publicKey.toBase58()}`);
+      break;
+    }
+    case "bootstrap": {
+      const deployPath = (rest[0] ?? "~/.config/solana/id.json").replace(/^~/, process.env.HOME ?? "~");
+      const { secrets, passphrase } = await unlock();
+      if (!secrets.KEYPAIR_DEPLOY) {
+        if (!existsSync(deployPath)) throw new Error(`deploy keypair not found at ${deployPath}`);
+        const kp = keypairOf(readFileSync(deployPath, "utf8").trim());
+        if (kp.publicKey.toBase58() !== "Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D")
+          console.error(`WARNING: ${deployPath} is ${kp.publicKey.toBase58()}, not the launch wallet Evic8y… (the treasury lock address depends on Evic8y)`);
+        secrets.KEYPAIR_DEPLOY = JSON.stringify([...kp.secretKey]);
+      }
+      for (const n of ["KEEPER", "PUBLISHER"]) if (!secrets[`KEYPAIR_${n}`]) secrets[`KEYPAIR_${n}`] = JSON.stringify([...Keypair.generate().secretKey]);
+      save(secrets, passphrase);
+      for (const n of ["DEPLOY", "KEEPER", "PUBLISHER"]) console.log(`KEYPAIR_${n.padEnd(10)} ${keypairOf(secrets[`KEYPAIR_${n}`]).publicKey.toBase58()}`);
+      console.log("saved. The original deploy file is untouched — back it up offline before ever deleting it.");
+      break;
+    }
+    case "export-keypair": {
+      const name = rest[0];
+      if (process.stdout.isTTY) throw new Error("refusing to print a private key to the screen — pipe it, e.g. | ssh <server> 'sudo tee /etc/tokenomics/keys/keeper.json >/dev/null'");
+      const { secrets } = await unlock();
+      const v = secrets[`KEYPAIR_${name}`];
+      if (!v) throw new Error(`KEYPAIR_${name} not in vault`);
+      process.stdout.write(v);
       break;
     }
     case "list": {
