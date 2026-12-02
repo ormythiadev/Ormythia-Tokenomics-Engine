@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-shot server setup for the tokenomics bots on a fresh Ubuntu 24.04 VPS (run as root).
 #
-#   curl -fsSLO https://raw.githubusercontent.com/OrmythiaDev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh
+#   curl -fsSLO https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh
 #   less install.sh                 # read it first
 #   sudo bash install.sh keeper     # roles: keeper | publisher | watchdog (any combination)
 #
@@ -16,7 +16,7 @@
 #     watchdog every 5 min — enabled only once that role's env file and key are filled in
 set -euo pipefail
 
-REPO="${REPO:-https://github.com/OrmythiaDev/Ormythia-Tokenomics-Engine.git}"
+REPO="${REPO:-https://github.com/ormythiadev/Ormythia-Tokenomics-Engine.git}"
 BRANCH="${BRANCH:-main}"
 NODE_MAJOR="${NODE_MAJOR:-26}"
 APP=/opt/tokenomics

@@ -2,15 +2,15 @@
   "name": "Ormythia Tokenomics Engine (buyback_splitter + token_locks)",
   "logo": "https://plain-wnam-prod-public.komododecks.com/202612/02/yCetuU4TSY6PLmG2i4Aj/image.png",
   "description": "Revenue split (50/40/5/5), PumpSwap buybacks with oracle + price guards, permanently burned LP, merkle holder rewards and airdrops, treasury SOL locked until 2028-01-01, monthly dev SOL. Programs 3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT and 3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE.",
-  "project_url": "https://github.com/OrmythiaDev/Ormythia-Tokenomics-Engine",
+  "project_url": "https://github.com/ormythiadev/Ormythia-Tokenomics-Engine",
   "contacts": [
     "email:OrmythiaDev@gmail.com"
   ],
-  "policy": "https://github.com/OrmythiaDev/Ormythia-Tokenomics-Engine/blob/main/SECURITY.md",
+  "policy": "https://github.com/ormythiadev/Ormythia-Tokenomics-Engine/blob/main/SECURITY.md",
   "preferred_languages": [
     "en"
   ],
-  "source_code": "https://github.com/OrmythiaDev/Ormythia-Tokenomics-Engine",
+  "source_code": "https://github.com/ormythiadev/Ormythia-Tokenomics-Engine",
   "source_release": "v1.0.0",
   "source_revision": "<git commit hash of the audited + deployed build>",
   "auditors": [

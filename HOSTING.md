@@ -35,7 +35,7 @@ The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. Th
 1. Create two **Ubuntu 24.04** VPS in a US-East region (close to most Solana stake). Use **SSH-key login only**, with no password.
 2. Log in and, on each server, read and run the installer. Pass server A's role on server A and server B's roles on server B:
    ```bash
-   curl -fsSLO https://raw.githubusercontent.com/OrmythiaDev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh
+   curl -fsSLO https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh
    less install.sh                              # read it first
    sudo bash install.sh keeper                  # on server A
    sudo bash install.sh publisher watchdog      # on server B
