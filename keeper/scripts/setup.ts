@@ -41,7 +41,7 @@ switch (positionals[0]) {
       maxSlippageBps: Number(env("MAX_SLIPPAGE_BPS", "300")),
       allowPreGraduationBuyback: env("ALLOW_PRE_GRAD_BUYBACK", "true") === "true",
       minEpochInterval: [toBN(6 * DAY), toBN(20 * 3600)],
-      challengePeriod: [toBN(Number(env("CHALLENGE_WEEKLY_SECS", String(6 * 3600)))), toBN(Number(env("CHALLENGE_DAILY_SECS", "3600")))],
+      challengePeriod: [toBN(Number(env("CHALLENGE_WEEKLY_SECS", String(24 * 3600)))), toBN(Number(env("CHALLENGE_DAILY_SECS", String(6 * 3600))))],
       claimWindow: [toBN(90 * DAY), toBN(30 * DAY)],
     };
     const [programData] = PublicKey.findProgramAddressSync(

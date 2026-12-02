@@ -1,7 +1,7 @@
 // Weekly holder rewards: score → merkle → (optionally) publish.
 //
 //   node scripts/weekly.ts --events data/events.jsonl --activity data/activity-week.json \
-//        [--end <unix>] [--sol-bps 10000] [--token-bps 10000] [--exclude data/exclude.json]
+//        [--end <unix>] [--sol-bps 5000] [--token-bps 5000] [--exclude data/exclude.json]
 //   # upload out/weekly-<epoch>.json to IPFS/Arweave, then:
 //   node scripts/weekly.ts ... --publish --uri ipfs://<cid>
 //
@@ -24,8 +24,9 @@ const { values } = parseArgs({
     activity: { type: "string" },
     exclude: { type: "string" },
     end: { type: "string" },
-    "sol-bps": { type: "string", default: "10000" },
-    "token-bps": { type: "string", default: "10000" },
+    // on-chain cap: one weekly root may pay out at most 50% of the free balance
+    "sol-bps": { type: "string", default: "5000" },
+    "token-bps": { type: "string", default: "5000" },
     publish: { type: "boolean", default: false },
     uri: { type: "string" },
   },

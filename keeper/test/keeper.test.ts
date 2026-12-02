@@ -127,3 +127,24 @@ test("daily airdrop: holders only, streak bonus, budget slice", () => {
   assert.ok(total <= 99_900n); // 3.33% of 3_000_000
   assert.ok(payouts[0].tokens > payouts[1].tokens);
 });
+
+import { verifyDistribution } from "../src/verify-root.ts";
+
+test("root verifier: accepts an honest root, catches tampering", () => {
+  const payouts = Array.from({ length: 12 }, (_, i) => ({ claimant: wallet(i + 1), sol: BigInt(1_000 + i), tokens: BigInt(50 + i) }));
+  const d = buildDistribution(0, 5n, payouts, {});
+  const chain = { kind: 0, epoch: 5n, root: d.root, numLeaves: d.numLeaves, totalSol: BigInt(d.totalSol), totalTokens: BigInt(d.totalTokens) };
+  const opts = { maxLeafShareBps: 2_000 };
+  assert.deepEqual(verifyDistribution(chain, d, opts), []);
+  // publisher posted a different root than the public file
+  const evil = buildDistribution(0, 5n, [...payouts.slice(1), { claimant: wallet(99), sol: 50_000n, tokens: 0n }], {});
+  assert.ok(verifyDistribution({ ...chain, root: evil.root }, d, opts).some((i) => i.startsWith("ROOT MISMATCH")));
+  // file edited after publishing (amount changed, stale hashes left in place)
+  const edited = structuredClone(d);
+  edited.leaves[0].sol = "999999";
+  assert.ok(verifyDistribution(chain, edited, opts).some((i) => i.startsWith("ROOT MISMATCH")));
+  // a single wallet taking most of the epoch is flagged even if the root is consistent
+  const greedy = buildDistribution(0, 6n, [{ claimant: wallet(1), sol: 9_000n, tokens: 0n }, { claimant: wallet(2), sol: 1_000n, tokens: 0n }], {});
+  const gc = { kind: 0, epoch: 6n, root: greedy.root, numLeaves: 2, totalSol: 10_000n, totalTokens: 0n };
+  assert.ok(verifyDistribution(gc, greedy, opts).some((i) => i.includes("90% of the SOL")));
+});

@@ -6,6 +6,7 @@
 //   optional: ALERT_WEBHOOK_URL=<your Discord/Slack webhook> to post alerts
 //             EXPECTED_MULTISIG=<Squads vault> (treasury-lock authority until governance takes over)
 //             MULTISIG=<multisig address> EXPECTED_VOTERS=<a,b> EXPECTED_MIN_TIMELOCK=172800
+//             MAX_LEAF_SHARE_BPS=2500 (flag any wallet taking >25% of one epoch), IPFS_GATEWAY=…
 //
 // What it can and cannot do: it cannot STOP Pump (or anyone) from changing Pump's programs
 // or using Pump's admin overrides — nothing can. It makes any such change visible within
@@ -118,6 +119,50 @@ if (process.env.MULTISIG) {
   const minLock = Number(process.env.EXPECTED_MIN_TIMELOCK ?? "0");
   expect(i.timeLock >= minLock, `multisig: threshold ${i.threshold}, time lock ${i.timeLock}s`, `multisig time lock is ${i.timeLock}s (expected ≥ ${minLock}s)`);
   for (const p of i.pending) alerts.push(`multisig proposal #${p.index} is ${p.status} — review it in app.squads.so before its time lock expires`);
+}
+
+// ── 5. Every open reward root: re-derive it from its public data file ──
+{
+  const { verifyDistribution, gatewayUrl } = await import("../src/verify-root.ts");
+  const nowTs = Math.floor(Date.now() / 1000);
+  const dists: any[] = await (tokenomics.account as any).distribution.all();
+  for (const { publicKey, account: d } of dists) {
+    if (Number(d.claimDeadline) < nowTs) continue;
+    const label = `${d.kind === 0 ? "weekly" : "daily"} epoch ${d.epoch}`;
+    const inWindow = nowTs < Number(d.claimsOpenAt);
+    const deadline = new Date(Number(d.claimsOpenAt) * 1000).toISOString();
+    const uri = Buffer.from(d.dataUri).toString("utf8").replace(/\0+$/, "");
+    let issues: string[];
+    try {
+      const file = await (await fetch(gatewayUrl(uri), { signal: AbortSignal.timeout(20_000) })).json();
+      issues = verifyDistribution(
+        {
+          kind: d.kind, epoch: BigInt(d.epoch.toString()), root: Buffer.from(d.merkleRoot).toString("hex"),
+          numLeaves: d.numLeaves, totalSol: BigInt(d.totalSol.toString()), totalTokens: BigInt(d.totalTokens.toString()),
+        },
+        file,
+        { maxLeafShareBps: Number(process.env.MAX_LEAF_SHARE_BPS ?? "2500") },
+      );
+      // weekly rewards are for holders: spot-check the 10 largest claimants actually hold the token
+      if (d.kind === 0) {
+        const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+        const tp = (await connection.getAccountInfo(mint))!.owner;
+        const top = [...file.leaves].sort((a: any, b: any) => Number(BigInt(b.sol) - BigInt(a.sol))).slice(0, 10);
+        for (const l of top) {
+          const bal = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(mint, new PublicKey(l.claimant), true, tp)).catch(() => null);
+          if (!bal || bal.value.amount === "0") issues.push(`top claimant ${l.claimant} holds no tokens`);
+        }
+      }
+    } catch (e) {
+      issues = [`could not fetch/parse data file ${uri}: ${(e as Error).message}`];
+    }
+    if (issues.length === 0) ok.push(`${label}: root verified against ${uri}${inWindow ? ` (claims open ${deadline})` : ""}`);
+    else
+      alerts.push(
+        `${label} (${publicKey.toBase58()}) FAILED verification: ${issues.slice(0, 5).join("; ")}` +
+          (inWindow ? ` — REVOKE via multisig before ${deadline}` : " — claims already open; rotate the publisher key"),
+      );
+  }
 }
 
 // ── report ──

@@ -30,7 +30,8 @@ impl Params {
             && self
                 .challenge_period
                 .iter()
-                .all(|p| *p >= 0 && *p <= MAX_CHALLENGE_PERIOD)
+                .zip(MIN_CHALLENGE_PERIOD)
+                .all(|(p, min)| *p >= min && *p <= MAX_CHALLENGE_PERIOD)
             && self
                 .claim_window
                 .iter()

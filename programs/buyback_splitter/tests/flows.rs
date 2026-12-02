@@ -51,7 +51,7 @@ fn default_params() -> Params {
         max_slippage_bps: 300,
         allow_pre_graduation_buyback: true,
         min_epoch_interval: [6 * DAY, 20 * 3600],
-        challenge_period: [6 * 3600, 3600],
+        challenge_period: [24 * 3600, 6 * 3600],
         claim_window: [90 * DAY, 30 * DAY],
     }
 }
@@ -708,16 +708,20 @@ fn weekly_rewards_merkle_lifecycle() {
     let total_sol: u64 = pay.iter().map(|p| p.0).sum();
     let total_tok: u64 = pay.iter().map(|p| p.1).sum();
 
-    // Over-commit is rejected
+    // Over-commit is rejected, and so is anything above 50% of the free balance (4.5 SOL here)
     assert!(env.publish(KIND_WEEKLY, 1, 5, root, 100 * SOL, total_tok).is_err());
+    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 2_250_000_001, total_tok).is_err(), "weekly SOL cap 50%");
+    assert!(env.publish(KIND_WEEKLY, 1, 5, root, total_sol, 500_001).is_err(), "weekly token cap 50%");
     // Wrong epoch is rejected
     assert!(env.publish(KIND_WEEKLY, 2, 5, root, total_sol, total_tok).is_err());
     env.publish(KIND_WEEKLY, 1, 5, root, total_sol, total_tok).unwrap();
     assert_eq!(env.config().rewards_sol_committed, total_sol);
 
-    // Challenge period: claims not open yet
+    // 24h veto window: claims not open yet
     assert!(env.claim(KIND_WEEKLY, 1, 0, &holders[0], pay[0].0, pay[0].1, proofs[0].clone()).is_err());
-    set_clock(&mut env.svm, T0 + 6 * 3600);
+    set_clock(&mut env.svm, T0 + 24 * 3600 - 1);
+    assert!(env.claim(KIND_WEEKLY, 1, 0, &holders[0], pay[0].0, pay[0].1, proofs[0].clone()).is_err());
+    set_clock(&mut env.svm, T0 + 24 * 3600);
 
     for i in 0..5 {
         env.claim(KIND_WEEKLY, 1, i as u32, &holders[i], pay[i].0, pay[i].1, proofs[i].clone())
@@ -756,8 +760,9 @@ fn daily_airdrop_tokens_only_and_revocable() {
         .collect();
     let (root, proofs) = build_tree(&leaves);
 
-    // Daily cannot carry SOL
+    // Daily cannot carry SOL, and is capped at 5% of the free airdrop balance (1_000_000 here)
     assert!(env.publish(KIND_DAILY, 1, 3, root, 1, 30_000).is_err());
+    assert!(env.publish(KIND_DAILY, 1, 3, root, 0, 50_001).is_err(), "daily cap 5%");
     env.publish(KIND_DAILY, 1, 3, root, 0, 30_000).unwrap();
 
     // Admin revokes a bad root during the challenge period
@@ -787,7 +792,7 @@ fn daily_airdrop_tokens_only_and_revocable() {
     let (root, proofs2) = build_tree(&leaves);
     drop(proofs);
     env.publish(KIND_DAILY, 2, 3, root, 0, 30_000).unwrap();
-    set_clock(&mut env.svm, T0 + 3600);
+    set_clock(&mut env.svm, T0 + 6 * 3600);
     for i in 0..3 {
         env.claim(KIND_DAILY, 2, i as u32, &players[i], 0, 10_000, proofs2[i].clone()).unwrap();
         assert_eq!(env.token_balance(&ata(&players[i], &env.mint, &spl_token::ID)), 10_000);

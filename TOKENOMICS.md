@@ -87,8 +87,9 @@ Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0
 Scoring happens off-chain (weighting by game and community activity has to), so the chain enforces limits on it:
 
 - **Fully funded roots** — a root can't be published for more SOL/tokens than the vault holds uncommitted.
-- **Cadence floor** — weekly ≥ 6 days apart, daily ≥ 20 hours (hard minimums 1 day / 1 hour).
-- **Challenge period** — 6 h (weekly) / 1 h (daily) after publish, the admin multisig can revoke a bad root before any claim.
+- **Cadence floor** — weekly ≥ 6 days apart, daily ≥ 20 hours.
+- **Payout cap** — one root may pay at most 50% (weekly) / 5% (daily) of the vault's free balance (hard-coded).
+- **Challenge period** — at least 24 h (weekly) / 6 h (daily) after publish, during which the admin multisig can revoke a bad root before any claim. The watchdog re-derives every root from its public data file and alerts in time.
 - **Audit trail** — every root carries a `data_uri` pointing to the full leaf set + scoring inputs. Anyone can recompute it.
 - **Exactly-once, to the right wallet** — the bitmap stops double claims; payouts go only to the wallet inside the leaf, so the keeper can push payments (it pays the fees) and holders can also claim themselves.
 - Unclaimed amounts return to the pool when a distribution expires (90 days weekly / 30 days daily).

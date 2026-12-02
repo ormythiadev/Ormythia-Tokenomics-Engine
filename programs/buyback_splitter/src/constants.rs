@@ -79,6 +79,12 @@ pub const MIN_SLIPPAGE_BPS: u16 = 10;
 pub const MIN_WEEKLY_INTERVAL: i64 = 24 * 60 * 60;
 pub const MIN_DAILY_INTERVAL: i64 = 60 * 60;
 pub const MAX_CHALLENGE_PERIOD: i64 = 3 * 24 * 60 * 60;
+/// Minimum veto window before a published root becomes claimable [weekly, daily].
+pub const MIN_CHALLENGE_PERIOD: [i64; 2] = [24 * 60 * 60, 6 * 60 * 60];
+/// Max share of a vault's FREE (uncommitted) balance one root may pay out [weekly, daily].
+/// Even a stolen publisher key can't empty a vault in one go; with the veto window the
+/// multisig can revoke a bad root before anything is claimable.
+pub const MAX_PAYOUT_BPS: [u64; 2] = [5_000, 500];
 pub const MIN_CLAIM_WINDOW: i64 = 7 * 24 * 60 * 60;
 pub const MAX_CLAIM_WINDOW: i64 = 365 * 24 * 60 * 60;
 /// Lamports the swap router may spend from the buyback PDA (e.g. temp-account rent).

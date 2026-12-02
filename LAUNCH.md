@@ -120,6 +120,17 @@ Both programs get upgrade authority **none**. From then on nobody — you, the m
 4. Squads proposal: set the Realm authority to that governance, so the DAO governs itself.
 5. From 2028-01-01, only DAO proposals can withdraw treasury funds.
 
+## Protecting the reward and airdrop vaults
+
+The keeper bot can't drain anything: its swaps are bounded and every destination is fixed. The publisher bot posts reward roots, so if its key were stolen, these layers apply (all hard-coded in the frozen program, or in the watchdog):
+
+1. **Per-root payout cap** — one weekly root may pay at most **50%**, and one daily root at most **5%**, of that vault's free balance. A stolen key can't empty a vault in one go, and it can publish at most one weekly root per 6 days and one daily root per 20 hours.
+2. **Veto window** — every root waits at least **24 h** (weekly) / **6 h** (daily) before anything is claimable. The multisig can `revoke_distribution` during that window.
+3. **Independent verification** — on every run the watchdog downloads each open root's public data file and recomputes the root from the raw recipients and amounts. It alerts on any mismatch, total difference, duplicate recipient, a wallet taking more than `MAX_LEAF_SHARE_BPS` (default 25%), or a top weekly recipient holding no tokens. Each alert includes the revoke deadline. Tested: a file edited after publishing was flagged `ROOT MISMATCH` immediately. (In the first weeks with few holders, raise `MAX_LEAF_SHARE_BPS` to avoid false alarms.)
+4. **Rotation** — bot keys stay replaceable, but only through a multisig proposal that waits the 48-hour time lock with the watchdog alerting. A lost bot key never strands funds, and a stolen one can be removed.
+
+Keep the publisher key on a different machine from the deploy key and from `DkUoDn…`, and keep only fee SOL in it.
+
 ## Solo multisig — what one key can and cannot do
 
 If `DkUoDn…` were compromised, an attacker could (each only after the 48-hour time lock, with the watchdog alerting): rotate the keeper/publisher bot keys (a malicious publisher could then push bad reward roots — the reward and airdrop vaults are the exposure), change the dev payout wallet, or nominate a governance of the pinned DAO. They could **not**: touch the treasury before 2028-01-01, change any split/ratio/schedule, redirect creator fees, hand the treasury to another DAO, or upgrade the frozen programs. Adding a second voter later (a config proposal, also time-locked) removes the single point of failure.

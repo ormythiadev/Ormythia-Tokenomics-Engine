@@ -80,4 +80,6 @@ pub enum TokenomicsError {
     InvalidTreasury,
     #[msg("LP rebalance exceeds the LP vault's SOL surplus")]
     RebalanceTooLarge,
+    #[msg("Distribution exceeds the per-epoch payout cap (weekly 50%, daily 5% of free balance)")]
+    PayoutCapExceeded,
 }

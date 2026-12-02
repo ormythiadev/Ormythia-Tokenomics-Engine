@@ -103,11 +103,12 @@ pub fn publish_distribution(
         let sol_free = spendable(&ctx.accounts.vault.to_account_info())?
             .checked_sub(c.rewards_sol_committed)
             .ok_or(TokenomicsError::Underfunded)?;
-        require!(total_sol <= sol_free, TokenomicsError::Underfunded);
         let tok_free = token_bal
             .checked_sub(c.rewards_token_committed)
             .ok_or(TokenomicsError::Underfunded)?;
-        require!(total_tokens <= tok_free, TokenomicsError::Underfunded);
+        let cap = MAX_PAYOUT_BPS[k];
+        require!(total_sol <= math::mul_div(sol_free, cap, BPS_DENOMINATOR).unwrap_or(0), TokenomicsError::PayoutCapExceeded);
+        require!(total_tokens <= math::mul_div(tok_free, cap, BPS_DENOMINATOR).unwrap_or(0), TokenomicsError::PayoutCapExceeded);
         c.rewards_sol_committed += total_sol;
         c.rewards_token_committed += total_tokens;
     } else {
@@ -115,7 +116,10 @@ pub fn publish_distribution(
         let tok_free = token_bal
             .checked_sub(c.airdrop_token_committed)
             .ok_or(TokenomicsError::Underfunded)?;
-        require!(total_tokens <= tok_free, TokenomicsError::Underfunded);
+        require!(
+            total_tokens <= math::mul_div(tok_free, MAX_PAYOUT_BPS[k], BPS_DENOMINATOR).unwrap_or(0),
+            TokenomicsError::PayoutCapExceeded
+        );
         c.airdrop_token_committed += total_tokens;
     }
     c.last_epoch[k] = epoch;
