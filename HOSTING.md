@@ -51,7 +51,7 @@ The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. Th
 
 ## 2. Servers
 
-1. **Provider account** (e.g. DigitalOcean): turn on **2FA**. Under *Settings → Security → SSH keys*, add this computer's server-login key (`cat ~/.ssh/id_ed25519_ormythia_servers.pub`).
+1. **Provider account** (e.g. DigitalOcean): turn on **2FA**. Under *Settings → Security → SSH keys*, add this computer's server-login key: `~/.ssh/id_ed25519_ormythia_servers.pub` for the keeper server, and a separate `~/.ssh/id_ed25519_ormythia_publisher.pub` for the publisher server, so each can be revoked on its own.
 2. **Create two servers**, also called droplets:
    - Ubuntu **24.04 LTS**, Basic, **2 GB RAM**, region **New York or Virginia** (US-East)
    - authentication: **SSH key only**, picking that key
@@ -67,7 +67,7 @@ The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. Th
    Host ormythia-publisher
      HostName <publisher server IP>
      User root
-     IdentityFile ~/.ssh/id_ed25519_ormythia_servers
+     IdentityFile ~/.ssh/id_ed25519_ormythia_publisher
      IdentitiesOnly yes
    ```
    Test with `ssh ormythia-keeper` (answer `yes` to the first fingerprint question) and type `exit`.
