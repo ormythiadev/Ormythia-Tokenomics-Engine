@@ -78,4 +78,6 @@ pub enum TokenomicsError {
     AlreadySet,
     #[msg("Treasury must be a token_locks TimeLock account")]
     InvalidTreasury,
+    #[msg("LP rebalance exceeds the LP vault's SOL surplus")]
+    RebalanceTooLarge,
 }

@@ -95,6 +95,22 @@ pub fn matched_lp_tokens(
     Some(deficit.min(total as u128) as u64)
 }
 
+/// Max SOL the LP vault may swap so that, at swap price B/Qe (PumpSwap's effective
+/// reserves) and deposit ratio B/Q (real vaults), the rest of its SOL and all its
+/// tokens pair exactly:  T + x·B/Qe = (S − x)·B/Q  ⇒  x = (B·S − T·Q)·Qe / (B·(Q + Qe)).
+/// Zero if the vault isn't SOL-heavy. Ignores price impact and fees (slightly
+/// conservative on the token side; any residue carries to the next deposit).
+pub fn lp_rebalance_max_sol(lp_sol: u64, lp_tokens: u64, base: u64, quote: u64, eff_quote: u64) -> Option<u64> {
+    let bs = (base as u128).checked_mul(lp_sol as u128)?;
+    let tq = (lp_tokens as u128).checked_mul(quote as u128)?;
+    if bs <= tq || base == 0 {
+        return Some(0);
+    }
+    let num = (bs - tq).checked_mul(eff_quote as u128)?;
+    let den = (base as u128).checked_mul((quote as u128).checked_add(eff_quote as u128)?)?;
+    u64::try_from(num / den).ok()
+}
+
 /// `to_lp` to the LP vault, the remainder 50/50 → daily airdrop / weekly rewards.
 pub fn split_tokens_with_lp(total: u64, to_lp: u64) -> Option<TokenSplit> {
     let rest = total.checked_sub(to_lp)?;
@@ -310,6 +326,31 @@ mod tests {
             &TOKEN_LOCKS_PROGRAM_ID,
         );
         assert_eq!(pda, TREASURY_LOCK_ADDRESS);
+    }
+
+    #[test]
+    fn pumpswap_effective_quote_reserve() {
+        use crate::pumpswap::{effective_quote_reserve, POOL_VIRTUAL_QUOTE_OFFSET};
+        assert_eq!(POOL_VIRTUAL_QUOTE_OFFSET, 245);
+        let mut data = vec![0u8; 300];
+        data[245..261].copy_from_slice(&17_556_949_833i128.to_le_bytes());
+        assert_eq!(effective_quote_reserve(&data, 7_280_293_485), Some(24_837_243_318));
+        data[245..261].copy_from_slice(&(-8_000_000_000i128).to_le_bytes());
+        assert_eq!(effective_quote_reserve(&data, 7_280_293_485), None);
+        assert_eq!(effective_quote_reserve(&data[..250], 1), None);
+    }
+
+    #[test]
+    fn lp_rebalance_pairs_exactly() {
+        // Pool: 1e9 tokens, 10 SOL real, 34 SOL effective (virtual 24): swaps are pricier than deposits.
+        let (b, q, qe) = (1_000_000_000u64, 10_000_000_000u64, 34_000_000_000u64);
+        let (s, t) = (1_333_333_333u64, 10_000_000u64);
+        let x = lp_rebalance_max_sol(s, t, b, q, qe).unwrap();
+        let tokens_after = t as f64 + x as f64 * b as f64 / qe as f64;
+        let tokens_needed = (s - x) as f64 * b as f64 / q as f64;
+        assert!((tokens_after - tokens_needed).abs() / tokens_needed < 1e-6);
+        // Token-heavy vault → nothing to swap
+        assert_eq!(lp_rebalance_max_sol(1_000, 1_000_000_000, b, q, qe), Some(0));
     }
 
     #[test]

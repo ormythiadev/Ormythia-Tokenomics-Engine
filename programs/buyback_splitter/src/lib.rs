@@ -107,6 +107,15 @@ pub mod buyback_splitter {
         buyback::execute_buyback(ctx, amount_in, min_tokens_out, router_data)
     }
 
+    pub fn rebalance_lp<'info>(
+        ctx: Context<'info, RebalanceLp<'info>>,
+        amount_in: u64,
+        min_tokens_out: u64,
+        router_data: Vec<u8>,
+    ) -> Result<()> {
+        buyback::rebalance_lp(ctx, amount_in, min_tokens_out, router_data)
+    }
+
     pub fn route_bought_tokens(ctx: Context<RouteBoughtTokens>) -> Result<()> {
         buyback::route_bought_tokens(ctx)
     }

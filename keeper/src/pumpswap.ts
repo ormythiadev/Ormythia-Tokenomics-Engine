@@ -16,7 +16,11 @@ export function pumpAmm(provider: AnchorProvider): Program {
   return new Program(idl, provider);
 }
 
-/** `buy_exact_quote_in` for `user` (e.g. the buyback PDA): spend `quoteIn` lamports of wSOL, require ≥ `minOut` tokens. */
+/**
+ * PumpSwap `buy_exact_quote_in_v2` for `user` (e.g. the buyback PDA): spend `quoteIn` lamports of
+ * wSOL, require ≥ `minOut` tokens. v2 is the current fee model (creator fees accrue in the pool and
+ * are swept later) and is required once the coin's creator is a Pump fee-sharing config.
+ */
 export async function buildPumpSwapBuy(
   provider: AnchorProvider,
   mint: PublicKey,
@@ -27,10 +31,9 @@ export async function buildPumpSwapBuy(
 ): Promise<TransactionInstruction> {
   const amm: any = pumpAmm(provider);
   const pool = canonicalPool(mint, baseTokenProgram);
-  const gc: any = await amm.account.globalConfig.fetch(pool.globalConfig);
-  const feeRecipient: PublicKey = gc.protocolFeeRecipients.find((k: PublicKey) => !k.equals(PublicKey.default));
-  const ix: TransactionInstruction = await amm.methods
-    .buyExactQuoteIn(new BN(quoteIn.toString()), new BN(minOut.toString()), { 0: false })
+  const recipient = await buybackFeeRecipient(provider, pool.globalConfig);
+  return amm.methods
+    .buyExactQuoteInV2(new BN(quoteIn.toString()), new BN(minOut.toString()))
     .accountsPartial({
       pool: pool.pool,
       user,
@@ -41,20 +44,12 @@ export async function buildPumpSwapBuy(
       userQuoteTokenAccount: wsolAta(user),
       poolBaseTokenAccount: pool.baseVault,
       poolQuoteTokenAccount: pool.quoteVault,
-      protocolFeeRecipient: feeRecipient,
       baseTokenProgram,
       quoteTokenProgram: TOKEN_PROGRAM_ID,
+      // v2 takes the recipient's wSOL token account here (matches live mainnet v2 swaps)
+      buybackFeeRecipient: getAssociatedTokenAddressSync(NATIVE_MINT, recipient, true, TOKEN_PROGRAM_ID),
     })
     .instruction();
-  // Live PumpSwap (newer than its published IDL) requires three trailing accounts on buys:
-  //   pool_v2 (R), a buyback-fee recipient listed in global_config (R), and its wSOL ATA (W).
-  const recipient = await buybackFeeRecipient(provider, pool.globalConfig);
-  ix.keys.push(
-    { pubkey: poolV2(mint), isSigner: false, isWritable: false },
-    { pubkey: recipient, isSigner: false, isWritable: false },
-    { pubkey: getAssociatedTokenAddressSync(NATIVE_MINT, recipient, true, TOKEN_PROGRAM_ID), isSigner: false, isWritable: true },
-  );
-  return ix;
 }
 
 /**
@@ -78,12 +73,13 @@ export function poolV2(mint: PublicKey): PublicKey {
 }
 
 /**
- * Builds `execute_buyback` routed straight into PumpSwap with an ACCURATE min-out:
- * simulates the exact transaction with min_out=1, reads PumpSwap's BuyEvent, then
- * rebuilds with min_out = simulated × (1 − slippageBps). Live PumpSwap pricing is not
- * a plain constant-product on vault balances, so never derive min-out from reserves.
+ * Builds a program-guarded PumpSwap buy with an ACCURATE min-out:
+ *   kind "buyback" → execute_buyback (buyback vault spends SOL)
+ *   kind "lp"      → rebalance_lp   (LP vault swaps only its SOL surplus)
+ * Simulates the exact transaction with min_out=1, reads PumpSwap's BuyEvent, then
+ * rebuilds with min_out = simulated × (1 − slippageBps).
  */
-export async function buildBuybackViaPumpSwap(
+export async function buildGuardedPumpSwapBuy(
   provider: AnchorProvider,
   tokenomics: Program,
   keeper: PublicKey,
@@ -91,27 +87,37 @@ export async function buildBuybackViaPumpSwap(
   baseTokenProgram: PublicKey,
   amountIn: bigint,
   slippageBps: number,
+  kind: "buyback" | "lp" = "buyback",
 ): Promise<{ ix: TransactionInstruction; expectedOut: bigint; minOut: bigint }> {
   const { pdas, ata: ataOf } = await import("./chain.ts");
   const { ComputeBudgetProgram, Transaction } = await import("@solana/web3.js");
   const P = pdas(tokenomics.programId);
   const pool = canonicalPool(mint, baseTokenProgram);
+  const vault = kind === "lp" ? P.lp : P.buyback;
   const build = async (minOut: bigint) => {
-    const buy = await buildPumpSwapBuy(provider, mint, baseTokenProgram, P.buyback, amountIn, minOut);
-    return (tokenomics.methods as any)
-      .executeBuyback(new BN(amountIn.toString()), new BN(minOut.toString()), buy.data)
-      .accountsPartial({
-        keeper,
-        buybackWsol: wsolAta(P.buyback),
-        buybackToken: ataOf(P.buyback, mint, baseTokenProgram),
-        tokenMint: mint,
-        wsolMint: NATIVE_MINT,
-        poolBaseVault: pool.baseVault,
-        poolQuoteVault: pool.quoteVault,
-        routerProgram: PUMPSWAP_PROGRAM_ID,
-        tokenProgram: baseTokenProgram,
-        splTokenProgram: TOKEN_PROGRAM_ID,
-      })
+    const buy = await buildPumpSwapBuy(provider, mint, baseTokenProgram, vault, amountIn, minOut);
+    const common = {
+      keeper,
+      tokenMint: mint,
+      wsolMint: NATIVE_MINT,
+      pool: pool.pool,
+      poolBaseVault: pool.baseVault,
+      poolQuoteVault: pool.quoteVault,
+      routerProgram: PUMPSWAP_PROGRAM_ID,
+      tokenProgram: baseTokenProgram,
+      splTokenProgram: TOKEN_PROGRAM_ID,
+    };
+    const m = (tokenomics.methods as any)[kind === "lp" ? "rebalanceLp" : "executeBuyback"](
+      new BN(amountIn.toString()),
+      new BN(minOut.toString()),
+      buy.data,
+    );
+    const accounts =
+      kind === "lp"
+        ? { ...common, lpWsol: wsolAta(vault), lpToken: ataOf(vault, mint, baseTokenProgram) }
+        : { ...common, buybackWsol: wsolAta(vault), buybackToken: ataOf(vault, mint, baseTokenProgram) };
+    return m
+      .accountsPartial(accounts)
       .remainingAccounts(buy.keys.map((k) => ({ ...k, isSigner: false })))
       .instruction() as Promise<TransactionInstruction>;
   };
@@ -120,7 +126,7 @@ export async function buildBuybackViaPumpSwap(
   tx.feePayer = keeper;
   tx.recentBlockhash = (await provider.connection.getLatestBlockhash()).blockhash;
   const sim = await provider.connection.simulateTransaction(tx);
-  if (sim.value.err) throw new Error(`buyback simulation failed: ${JSON.stringify(sim.value.err)}\n${(sim.value.logs ?? []).slice(-6).join("\n")}`);
+  if (sim.value.err) throw new Error(`${kind} simulation failed: ${JSON.stringify(sim.value.err)}\n${(sim.value.logs ?? []).slice(-6).join("\n")}`);
   const amm: any = pumpAmm(provider);
   let expectedOut = 0n;
   for (const l of sim.value.logs ?? []) {
@@ -131,4 +137,61 @@ export async function buildBuybackViaPumpSwap(
   if (expectedOut === 0n) throw new Error("could not read PumpSwap BuyEvent from simulation");
   const minOut = (expectedOut * BigInt(10_000 - slippageBps)) / 10_000n;
   return { ix: await build(minOut), expectedOut, minOut };
+}
+
+/** Back-compat name used by scripts. */
+export const buildBuybackViaPumpSwap = (
+  provider: AnchorProvider,
+  tokenomics: Program,
+  keeper: PublicKey,
+  mint: PublicKey,
+  baseTokenProgram: PublicKey,
+  amountIn: bigint,
+  slippageBps: number,
+) => buildGuardedPumpSwapBuy(provider, tokenomics, keeper, mint, baseTokenProgram, amountIn, slippageBps, "buyback");
+
+/** Mirrors math::lp_rebalance_max_sol in the program. */
+export function lpRebalanceMaxSol(lpSol: bigint, lpTokens: bigint, base: bigint, quote: bigint, effQuote: bigint): bigint {
+  const bs = base * lpSol;
+  const tq = lpTokens * quote;
+  if (bs <= tq || base === 0n) return 0n;
+  return ((bs - tq) * effQuote) / (base * (quote + effQuote));
+}
+
+/**
+ * Exact rebalance size including price impact and fees: finds x so that after buying with x
+ * lamports (priced off vault + virtual reserves) the remaining SOL and all tokens pair at the
+ * NEW real-vault deposit ratio. Bisection on PumpSwap's constant-product model. Never exceeds
+ * the on-chain cap (`lpRebalanceMaxSol`), which the program enforces anyway.
+ */
+export function lpRebalanceExactSol(
+  lpSol: bigint,
+  lpTokens: bigint,
+  base: bigint,
+  quote: bigint,
+  virtualQuote: bigint,
+  // From PumpSwap's BuyEvent: priced input = in − all fees (LP 20 + protocol 5 + creator 95 +
+  // buyback ~0.25 bps ≈ 118.6 bps); the pool's real quote vault gains in − non-LP fees (≈ 98.8 bps).
+  pricedFeeBps = 118.6,
+  vaultFeeBps = 98.8,
+): bigint {
+  const cap = lpRebalanceMaxSol(lpSol, lpTokens, base, quote, quote + virtualQuote);
+  if (cap === 0n) return 0n;
+  const [S, T, B, Q, V] = [lpSol, lpTokens, base, quote, virtualQuote].map(Number);
+  const f = (x: number) => {
+    const net = x * (1 - pricedFeeBps / 10_000);
+    const out = (B * net) / (Q + V + net);
+    const B2 = B - out;
+    const Q2 = Q + x * (1 - vaultFeeBps / 10_000);
+    return (T + out) * Q2 - (S - x) * B2; // < 0: still SOL-heavy
+  };
+  let lo = 0;
+  let hi = Number(cap);
+  if (f(hi) <= 0) return cap;
+  for (let i = 0; i < 80; i++) {
+    const mid = (lo + hi) / 2;
+    if (f(mid) < 0) lo = mid;
+    else hi = mid;
+  }
+  return BigInt(Math.floor(lo));
 }

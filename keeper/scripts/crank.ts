@@ -7,8 +7,8 @@
 //   * close_distribution     for expired weekly/daily distributions (returns rent)
 //
 //   RPC_URL=... KEYPAIR=keeper.json TOKEN_MINT=... node scripts/crank.ts
-import { PublicKey, Transaction } from "@solana/web3.js";
-import { buildSweepAndDistribute, sharingConfigOf } from "../src/pumpfees.ts";
+import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
+import { buildPostGradCollect, buildSweepAndDistribute, sharingConfigOf } from "../src/pumpfees.ts";
 import { ata, canonicalPool, connect, env, pdas, spendableLamports, tokenAmount, tokenProgramOf, wsolAta } from "../src/chain.ts";
 
 const { connection, signer, provider, tokenomics } = connect();
@@ -28,9 +28,12 @@ async function attempt(label: string, fn: () => Promise<string>) {
 const config: any = await (tokenomics.account as any).config.fetch(P.config);
 
 // Pull Pump creator fees into the revenue PDA first (only if the sharing config exists).
-if (!config.graduated && (await connection.getAccountInfo(sharingConfigOf(mint)))) {
-  await attempt("pump creator fees → revenue PDA", async () =>
-    provider.sendAndConfirm(new Transaction().add(...(await buildSweepAndDistribute(provider, signer.publicKey, mint, [P.revenue])))),
+if (await connection.getAccountInfo(sharingConfigOf(mint))) {
+  const ixs = config.graduated
+    ? await buildPostGradCollect(provider, signer.publicKey, mint, config.pool, canonicalPool(mint, tokenProgram).globalConfig, config.poolQuoteVault, [P.revenue])
+    : await buildSweepAndDistribute(provider, signer.publicKey, mint, [P.revenue]);
+  await attempt(`pump creator fees → revenue PDA (${config.graduated ? "PumpSwap" : "bonding curve"})`, async () =>
+    provider.sendAndConfirm(new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), ...ixs)),
   );
 }
 

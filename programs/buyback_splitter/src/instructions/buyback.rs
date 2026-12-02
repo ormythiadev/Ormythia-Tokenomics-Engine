@@ -51,6 +51,10 @@ pub struct ExecuteBuyback<'info> {
     #[account(address = WSOL_MINT)]
     pub wsol_mint: Box<InterfaceAccount<'info, Mint>>,
 
+    /// Required after graduation for the price guard (PumpSwap pool: virtual quote reserves).
+    /// CHECK: address pinned in config; owner checked in handler.
+    #[account(address = config.pool @ TokenomicsError::InvalidPoolAccount)]
+    pub pool: Option<UncheckedAccount<'info>>,
     /// Required after graduation for the pool-reserve price guard.
     #[account(address = config.pool_base_vault @ TokenomicsError::InvalidPoolAccount)]
     pub pool_base_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
@@ -87,112 +91,37 @@ pub fn execute_buyback<'info>(
 
     let vault_ai = ctx.accounts.buyback_vault.to_account_info();
     let bump = c.bumps.buyback;
-    let signer: &[&[&[u8]]] = &[&[BUYBACK_SEED, &[bump]]];
 
     // ── Pre-swap pool snapshot for the price guard ──
     let reserves = if c.graduated {
-        let base = ctx
-            .accounts
-            .pool_base_vault
-            .as_ref()
-            .ok_or(TokenomicsError::InvalidPoolAccount)?;
-        let quote = ctx
-            .accounts
-            .pool_quote_vault
-            .as_ref()
-            .ok_or(TokenomicsError::InvalidPoolAccount)?;
-        Some((base.amount, quote.amount))
+        let a = &ctx.accounts;
+        let (b, _q, qe) = pool_reserves(
+            a.pool.as_ref().map(|p| p.to_account_info()),
+            a.pool_base_vault.as_deref(),
+            a.pool_quote_vault.as_deref(),
+        )?;
+        Some((b, qe))
     } else {
         None
     };
 
-    // ── Wrap SOL into the buyback wSOL ATA (tops it up to `amount_in`) ──
-    let wsol_have = ctx.accounts.buyback_wsol.amount;
-    let wrap = amount_in.saturating_sub(wsol_have);
-    if wrap > 0 {
-        require!(spendable(&vault_ai)? >= wrap, TokenomicsError::InsufficientFunds);
-        system_program::transfer(
-            CpiContext::new_with_signer(
-                system_program::ID,
-                system_program::Transfer {
-                    from: vault_ai.clone(),
-                    to: ctx.accounts.buyback_wsol.to_account_info(),
-                },
-                signer,
-            ),
-            wrap,
-        )?;
-        token::sync_native(CpiContext::new(
-            token::ID,
-            SyncNative {
-                account: ctx.accounts.buyback_wsol.to_account_info(),
-            },
-        ))?;
-        ctx.accounts.buyback_wsol.reload()?;
-    }
-
-    let pre_wsol = ctx.accounts.buyback_wsol.amount;
-    let pre_tokens = ctx.accounts.buyback_token.amount;
-    let pre_lamports = vault_ai.lamports();
-
-    // ── CPI into the router; only `buyback_vault` is signed for ──
-    let vault_key = vault_ai.key();
-    let metas: Vec<AccountMeta> = ctx
-        .remaining_accounts
-        .iter()
-        .map(|a| AccountMeta {
-            pubkey: a.key(),
-            is_signer: a.key() == vault_key || a.is_signer,
-            is_writable: a.is_writable,
-        })
-        .collect();
-    let mut infos: Vec<AccountInfo<'info>> = ctx.remaining_accounts.to_vec();
-    infos.push(ctx.accounts.router_program.to_account_info());
-    invoke_signed(
-        &Instruction {
-            program_id: ctx.accounts.router_program.key(),
-            accounts: metas,
-            data: router_data,
-        },
-        &infos,
-        signer,
+    let max_slippage_bps = c.params.max_slippage_bps;
+    let a = &mut *ctx.accounts;
+    let r = guarded_router_swap(
+        &vault_ai,
+        BUYBACK_SEED,
+        bump,
+        &mut a.buyback_wsol,
+        &mut a.buyback_token,
+        &a.router_program.to_account_info(),
+        ctx.remaining_accounts,
+        amount_in,
+        min_tokens_out,
+        router_data,
+        reserves,
+        max_slippage_bps,
     )?;
-
-    // ── Post-swap verification ──
-    ctx.accounts.buyback_wsol.reload()?;
-    ctx.accounts.buyback_token.reload()?;
-    let wsol = &ctx.accounts.buyback_wsol;
-    let tok = &ctx.accounts.buyback_token;
-
-    // Router must not have re-pointed authority/delegates on our accounts.
-    for ta in [wsol.as_ref(), tok.as_ref()] {
-        require_keys_eq!(ta.owner, vault_key, TokenomicsError::RouterMisbehaved);
-        require!(ta.delegate.is_none(), TokenomicsError::RouterMisbehaved);
-        require!(ta.close_authority.is_none(), TokenomicsError::RouterMisbehaved);
-    }
-    require!(
-        vault_ai.lamports() + MAX_ROUTER_LAMPORT_SPEND >= pre_lamports,
-        TokenomicsError::RouterMisbehaved
-    );
-
-    let sol_spent = pre_wsol
-        .checked_sub(wsol.amount)
-        .ok_or(TokenomicsError::RouterMisbehaved)?;
-    require!(sol_spent > 0 && sol_spent <= amount_in, TokenomicsError::RouterMisbehaved);
-    let tokens_out = tok
-        .amount
-        .checked_sub(pre_tokens)
-        .ok_or(TokenomicsError::RouterMisbehaved)?;
-    require!(tokens_out >= min_tokens_out, TokenomicsError::SlippageExceeded);
-
-    if let Some((base_reserve, quote_reserve)) = reserves {
-        let expected =
-            math::cp_quote(base_reserve, quote_reserve, sol_spent).ok_or(TokenomicsError::MathOverflow)?;
-        require!(
-            math::within_slippage(tokens_out, expected, c.params.max_slippage_bps),
-            TokenomicsError::PriceGuardTripped
-        );
-    }
+    let (sol_spent, tokens_out) = (r.sol_spent, r.tokens_out);
 
     let c = &mut ctx.accounts.config;
     c.total_sol_swapped = c.total_sol_swapped.saturating_add(sol_spent);
@@ -204,6 +133,239 @@ pub fn execute_buyback<'info>(
         graduated: c.graduated,
     });
     Ok(())
+}
+
+/// Base reserve, real quote reserve, and PumpSwap's effective quote reserve
+/// (vault + virtual_quote_reserves) from the pinned pool accounts.
+pub fn pool_reserves(
+    pool: Option<AccountInfo>,
+    base: Option<&InterfaceAccount<TokenAccount>>,
+    quote: Option<&InterfaceAccount<TokenAccount>>,
+) -> Result<(u64, u64, u64)> {
+    let pool = pool.ok_or(TokenomicsError::InvalidPoolAccount)?;
+    let base = base.ok_or(TokenomicsError::InvalidPoolAccount)?;
+    let quote = quote.ok_or(TokenomicsError::InvalidPoolAccount)?;
+    require_keys_eq!(*pool.owner, PUMPSWAP_PROGRAM_ID, TokenomicsError::InvalidPoolAccount);
+    let eff = crate::pumpswap::effective_quote_reserve(&pool.try_borrow_data()?, quote.amount)
+        .ok_or(TokenomicsError::InvalidPoolAccount)?;
+    Ok((base.amount, quote.amount, eff))
+}
+
+pub struct SwapResult {
+    pub sol_spent: u64,
+    pub tokens_out: u64,
+}
+
+/// Wraps SOL from a vault PDA into its wSOL ATA, CPIs the whitelisted router signed by
+/// that PDA, then verifies: min-out, no authority/delegate tampering, bounded lamport
+/// spend, and (if `reserves` given) the price guard against PumpSwap's effective reserves.
+#[allow(clippy::too_many_arguments)]
+pub fn guarded_router_swap<'info>(
+    vault_ai: &AccountInfo<'info>,
+    seed: &[u8],
+    bump: u8,
+    wsol_acc: &mut Box<InterfaceAccount<'info, TokenAccount>>,
+    tok_acc: &mut Box<InterfaceAccount<'info, TokenAccount>>,
+    router: &AccountInfo<'info>,
+    remaining: &'info [AccountInfo<'info>],
+    amount_in: u64,
+    min_tokens_out: u64,
+    router_data: Vec<u8>,
+    reserves: Option<(u64, u64)>,
+    max_slippage_bps: u16,
+) -> Result<SwapResult> {
+    let signer: &[&[&[u8]]] = &[&[seed, &[bump]]];
+    // ── Wrap SOL into the vault's wSOL ATA (tops it up to `amount_in`) ──
+    let wrap = amount_in.saturating_sub(wsol_acc.amount);
+    if wrap > 0 {
+        require!(spendable(vault_ai)? >= wrap, TokenomicsError::InsufficientFunds);
+        system_program::transfer(
+            CpiContext::new_with_signer(
+                system_program::ID,
+                system_program::Transfer {
+                    from: vault_ai.clone(),
+                    to: wsol_acc.to_account_info(),
+                },
+                signer,
+            ),
+            wrap,
+        )?;
+        token::sync_native(CpiContext::new(
+            token::ID,
+            SyncNative {
+                account: wsol_acc.to_account_info(),
+            },
+        ))?;
+        wsol_acc.reload()?;
+    }
+
+    let pre_wsol = wsol_acc.amount;
+    let pre_tokens = tok_acc.amount;
+    let pre_lamports = vault_ai.lamports();
+
+    // ── CPI into the router; only the vault PDA is signed for ──
+    let vault_key = vault_ai.key();
+    let metas: Vec<AccountMeta> = remaining
+        .iter()
+        .map(|a| AccountMeta {
+            pubkey: a.key(),
+            is_signer: a.key() == vault_key || a.is_signer,
+            is_writable: a.is_writable,
+        })
+        .collect();
+    let mut infos: Vec<AccountInfo<'info>> = remaining.to_vec();
+    infos.push(router.clone());
+    invoke_signed(
+        &Instruction {
+            program_id: router.key(),
+            accounts: metas,
+            data: router_data,
+        },
+        &infos,
+        signer,
+    )?;
+
+    // ── Post-swap verification ──
+    wsol_acc.reload()?;
+    tok_acc.reload()?;
+    for ta in [wsol_acc.as_ref(), tok_acc.as_ref()] {
+        require_keys_eq!(ta.owner, vault_key, TokenomicsError::RouterMisbehaved);
+        require!(ta.delegate.is_none(), TokenomicsError::RouterMisbehaved);
+        require!(ta.close_authority.is_none(), TokenomicsError::RouterMisbehaved);
+    }
+    require!(
+        vault_ai.lamports() + MAX_ROUTER_LAMPORT_SPEND >= pre_lamports,
+        TokenomicsError::RouterMisbehaved
+    );
+    let sol_spent = pre_wsol
+        .checked_sub(wsol_acc.amount)
+        .ok_or(TokenomicsError::RouterMisbehaved)?;
+    require!(sol_spent > 0 && sol_spent <= amount_in, TokenomicsError::RouterMisbehaved);
+    let tokens_out = tok_acc
+        .amount
+        .checked_sub(pre_tokens)
+        .ok_or(TokenomicsError::RouterMisbehaved)?;
+    require!(tokens_out >= min_tokens_out, TokenomicsError::SlippageExceeded);
+    if let Some((base_reserve, quote_reserve)) = reserves {
+        let expected =
+            math::cp_quote(base_reserve, quote_reserve, sol_spent).ok_or(TokenomicsError::MathOverflow)?;
+        require!(
+            math::within_slippage(tokens_out, expected, max_slippage_bps),
+            TokenomicsError::PriceGuardTripped
+        );
+    }
+    Ok(SwapResult { sol_spent, tokens_out })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// rebalance_lp — after graduation, swap ONLY the LP vault's surplus SOL into
+// tokens so its SOL and tokens pair exactly at the pool's deposit ratio.
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Accounts)]
+pub struct RebalanceLp<'info> {
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.bumps.config,
+        has_one = keeper @ TokenomicsError::Unauthorized,
+        has_one = token_mint,
+        has_one = pool @ TokenomicsError::InvalidPoolAccount,
+        constraint = config.graduated @ TokenomicsError::NotGraduated,
+    )]
+    pub config: Box<Account<'info, Config>>,
+    pub keeper: Signer<'info>,
+
+    #[account(mut, seeds = [LP_SEED], bump = config.bumps.lp)]
+    pub lp_vault: SystemAccount<'info>,
+    #[account(
+        mut,
+        associated_token::mint = wsol_mint,
+        associated_token::authority = lp_vault,
+        associated_token::token_program = spl_token_program,
+    )]
+    pub lp_wsol: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(
+        mut,
+        associated_token::mint = token_mint,
+        associated_token::authority = lp_vault,
+        associated_token::token_program = token_program,
+    )]
+    pub lp_token: Box<InterfaceAccount<'info, TokenAccount>>,
+
+    pub token_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(address = WSOL_MINT)]
+    pub wsol_mint: Box<InterfaceAccount<'info, Mint>>,
+
+    /// CHECK: pinned in config; owner checked in handler.
+    pub pool: UncheckedAccount<'info>,
+    #[account(address = config.pool_base_vault @ TokenomicsError::InvalidPoolAccount)]
+    pub pool_base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(address = config.pool_quote_vault @ TokenomicsError::InvalidPoolAccount)]
+    pub pool_quote_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+
+    /// CHECK: must equal the whitelisted router.
+    #[account(address = config.router_program @ TokenomicsError::Unauthorized)]
+    pub router_program: UncheckedAccount<'info>,
+    #[account(address = config.token_program)]
+    pub token_program: Interface<'info, TokenInterface>,
+    pub spl_token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+pub fn rebalance_lp<'info>(
+    ctx: Context<'info, RebalanceLp<'info>>,
+    amount_in: u64,
+    min_tokens_out: u64,
+    router_data: Vec<u8>,
+) -> Result<()> {
+    let c = &ctx.accounts.config;
+    require!(!c.paused, TokenomicsError::Paused);
+    require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
+    require!(amount_in <= c.params.max_swap_lamports, TokenomicsError::SwapTooLarge);
+
+    let a = &ctx.accounts;
+    let (base, quote, eff_quote) = pool_reserves(
+        Some(a.pool.to_account_info()),
+        Some(&a.pool_base_vault),
+        Some(&a.pool_quote_vault),
+    )?;
+    let vault_ai = a.lp_vault.to_account_info();
+    let lp_sol = spendable(&vault_ai)?.saturating_add(a.lp_wsol.amount);
+    let cap = math::lp_rebalance_max_sol(lp_sol, a.lp_token.amount, base, quote, eff_quote)
+        .ok_or(TokenomicsError::MathOverflow)?;
+    require!(amount_in <= cap, TokenomicsError::RebalanceTooLarge);
+
+    let bump = c.bumps.lp;
+    let max_slippage_bps = c.params.max_slippage_bps;
+    let a = &mut *ctx.accounts;
+    let r = guarded_router_swap(
+        &vault_ai,
+        LP_SEED,
+        bump,
+        &mut a.lp_wsol,
+        &mut a.lp_token,
+        &a.router_program.to_account_info(),
+        ctx.remaining_accounts,
+        amount_in,
+        min_tokens_out,
+        router_data,
+        Some((base, eff_quote)),
+        max_slippage_bps,
+    )?;
+    emit!(LpRebalanced {
+        sol_spent: r.sol_spent,
+        tokens_out: r.tokens_out,
+        cap,
+    });
+    Ok(())
+}
+
+#[event]
+pub struct LpRebalanced {
+    pub sol_spent: u64,
+    pub tokens_out: u64,
+    pub cap: u64,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

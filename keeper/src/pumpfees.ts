@@ -39,3 +39,44 @@ export async function buildSweepAndDistribute(
     .instruction();
   return [sweep, distribute];
 }
+
+export const PUMP_AMM_PROGRAM = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
+
+/**
+ * Post-graduation creator fees (verified on a mainnet fork: fork-graduated-fees.ts):
+ * PumpSwap sweep_creator_fee → transfer_creator_fees_to_pump_v2 → pump distribute_creator_fees_v2.
+ */
+export async function buildPostGradCollect(
+  provider: AnchorProvider,
+  payer: PublicKey,
+  mint: PublicKey,
+  pool: PublicKey,
+  globalConfig: PublicKey,
+  poolQuoteVault: PublicKey,
+  shareholders: PublicKey[],
+): Promise<TransactionInstruction[]> {
+  const amm: any = new Program(idl("pump_amm"), provider);
+  const pump: any = new Program(idl("pump"), provider);
+  const sharingConfig = sharingConfigOf(mint);
+  const vaultAuth = pda([Buffer.from("creator_vault"), sharingConfig.toBuffer()], PUMP_AMM_PROGRAM);
+  const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+  const sweep = await amm.methods
+    .sweepCreatorFee()
+    .accountsPartial({
+      payer, globalConfig, pool, quoteMint: NATIVE_MINT, quoteTokenProgram: TOKEN_PROGRAM_ID, poolQuoteTokenAccount: poolQuoteVault,
+      recipient: vaultAuth, recipientTokenAccount: getAssociatedTokenAddressSync(NATIVE_MINT, vaultAuth, true, TOKEN_PROGRAM_ID),
+    })
+    .instruction();
+  const transfer = await amm.methods
+    .transferCreatorFeesToPumpV2()
+    .accountsPartial({ payer, quoteMint: NATIVE_MINT, tokenProgram: TOKEN_PROGRAM_ID, coinCreator: sharingConfig })
+    .instruction();
+  const bondingCurve = pda([Buffer.from("bonding-curve"), mint.toBuffer()], PUMP_PROGRAM);
+  const creatorVault = pda([Buffer.from("creator-vault"), sharingConfig.toBuffer()], PUMP_PROGRAM);
+  const distribute = await pump.methods
+    .distributeCreatorFeesV2(false)
+    .accountsPartial({ payer, mint, bondingCurve, sharingConfig, creatorVault, quoteMint: NATIVE_MINT, quoteTokenProgram: TOKEN_PROGRAM_ID })
+    .remainingAccounts(shareholders.map((k) => ({ pubkey: k, isSigner: false, isWritable: true })))
+    .instruction();
+  return [sweep, transfer, distribute];
+}

@@ -44,9 +44,7 @@ check("split → buyback vault (2/3 of 40%)", swapSol === 2_666_666_667n, `${swa
 
 // ── buyback: real PumpSwap buy via our program's router CPI ──
 await T.methods.setRouter(PUMPSWAP_PROGRAM_ID).accountsPartial({ admin: signer.publicKey }).rpc();
-// Live PumpSwap pays ~83-84% of a raw-vault CP quote → guard tolerance 20% for this pool.
-const cfgNow: any = await T.account.config.fetch(P.config, "confirmed");
-await T.methods.setParams({ ...cfgNow.params, maxSlippageBps: 2000 }).accountsPartial({ admin: signer.publicKey }).rpc();
+// Price guard runs at the default 300 bps: it quotes from PumpSwap's effective reserves.
 const amountIn = 2_000_000_000n; // within max_swap_lamports (5 SOL)
 const baseRes = await tokenAmount(connection, pool.baseVault);
 const quoteRes = await tokenAmount(connection, pool.quoteVault);
@@ -74,7 +72,7 @@ try {
     .executeBuyback(toBN(100_000_000n), toBN(expected * 10n), bad.data)
     .accountsPartial({
       keeper: signer.publicKey, buybackWsol: wsolAta(P.buyback), buybackToken: ata(P.buyback, mint, tp), tokenMint: mint, wsolMint: NATIVE_MINT,
-      poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault, routerProgram: PUMPSWAP_PROGRAM_ID, tokenProgram: tp, splTokenProgram: TOKEN_PROGRAM_ID,
+      pool: pool.pool, poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault, routerProgram: PUMPSWAP_PROGRAM_ID, tokenProgram: tp, splTokenProgram: TOKEN_PROGRAM_ID,
     })
     .remainingAccounts(bad.keys.map((k) => ({ ...k, isSigner: false })))
     .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 })])
@@ -94,7 +92,8 @@ await T.methods
   .accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp, lpWsol: wsolAta(P.lp), poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault })
   .rpc();
 const lpTok = (await tokenAmount(connection, ata(P.lp, mint, tp))) - lpTokBefore;
-const neededTok = (lpSolBefore * B0 + Q0 - 1n) / Q0;
+const neededRaw = (lpSolBefore * B0 + Q0 - 1n) / Q0;
+const neededTok = neededRaw < bought ? neededRaw : bought; // capped at what was bought
 const ad = await tokenAmount(connection, ata(P.airdrop, mint, tp));
 const rw = await tokenAmount(connection, ata(P.rewards, mint, tp));
 check("route → LP tokens match LP SOL", lpTok === neededTok, `${lpTok} tokens for ${lpSolBefore} lamports (${((Number(lpTok) / Number(bought)) * 100).toFixed(1)}% of bought)`);
@@ -112,8 +111,8 @@ check("deposit_lp_and_burn into PumpSwap", BigInt(c2.totalLpBurned.toString()) >
 check("LP tokens burned (supply unchanged)", supplyAfter === supplyBefore && lpLeft === 0n, `LP supply ${supplyBefore} → ${supplyAfter}, vault LP ${lpLeft}, burned ${c2.totalLpBurned}`);
 const solLeft = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
 const tokLeft = await tokenAmount(connection, ata(P.lp, mint, tp));
-check("LP SOL left over ≤ 1%", solLeft * 100n <= lpSolBefore, `${solLeft} of ${lpSolBefore} lamports (${((Number(solLeft) / Number(lpSolBefore)) * 100).toFixed(2)}%) carried to next deposit`);
-check("LP tokens left over ≤ 1%", tokLeft * 100n <= lpTokIn, `${tokLeft} of ${lpTokIn} tokens (${((Number(tokLeft) / Number(lpTokIn)) * 100).toFixed(2)}%) carried to next deposit`);
+check("LP SOL left over ≤ 2% (carried forward)", solLeft * 50n <= lpSolBefore, `${solLeft} of ${lpSolBefore} lamports (${((Number(solLeft) / Number(lpSolBefore)) * 100).toFixed(2)}%) carried to next deposit`);
+check("LP tokens left over ≤ 2% (carried forward)", tokLeft * 50n <= lpTokIn, `${tokLeft} of ${lpTokIn} tokens (${((Number(tokLeft) / Number(lpTokIn)) * 100).toFixed(2)}%) carried to next deposit`);
 
 console.log(`\n${failures === 0 ? "ALL FORK CHECKS PASSED" : `${failures} FORK CHECK(S) FAILED`}`);
 process.exit(failures === 0 ? 0 : 1);

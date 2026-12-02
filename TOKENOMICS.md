@@ -104,9 +104,10 @@ export RPC_URL=<paid mainnet RPC> TOKEN_MINT=<mint>
 | Once | `node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]` (creates the canonical 1-year lock and pins it as the 5% SOL treasury) | `Evic8y…Zb9D` |
 | Once | `node scripts/setup.ts handover --multisig <squads>` then `accept_admin` from Squads | admin |
 | Hourly | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
-| ~10 min | `VESTING_ACCOUNTS=<pda> node scripts/crank.ts` (also releases dev SOL from the 1st) | keeper |
+| ~10 min | `node scripts/crank.ts` (collects Pump creator fees, splits, routes, releases dev SOL from the 1st) | keeper |
+| ~5 min | `node scripts/watchdog.ts` (alerts on any change to fee routing or Pump programs) | anyone |
 | As SOL accrues | `node scripts/buyback.ts` (send via Jito / protected RPC) | keeper |
-| After graduation | `node scripts/lp.ts` | keeper |
+| After graduation | `node scripts/lp.ts` (rebalances surplus SOL, then deposits + burns) | keeper |
 | Weekly | `weekly.ts` → upload JSON → `weekly.ts --publish --uri` → `push-claims.ts` | publisher |
 | Daily | `daily.ts --connects …` → upload → `--publish --uri` → `push-claims.ts` | publisher |
 | NFTs minted | `register_nfts` ×2 (25 mints each), then `finalize_nfts` | admin |
@@ -123,6 +124,8 @@ Inputs from your platforms:
 | Revenue PDA split 50/40/5/5 (+90/10 NFT, 2/3–1/3 buyback/LP) | **devnet**, live SOL | exact to the lamport |
 | Bought-token routing (pre-grad 50%; post-grad LP value-matched, rest 50/50) | devnet + mainnet fork | exact; LP leftovers ≤ 0.54% |
 | Creator fees → revenue PDA via locked Pump fee sharing (bonding curve) | mainnet fork, real Pump programs | pass |
+| Creator fees → revenue PDA after graduation (PumpSwap → transfer → distribute) | mainnet fork, staged graduated coin | pass |
+| Buyback + routing + LP burn on a fee-shared (launch-state) pool | mainnet fork | pass |
 | Weekly rewards: score → merkle → publish → push claims (SOL + tokens), double-claim refused | devnet | pass |
 | Daily airdrop: connects → merkle → claims, ≤ 3.33%/day | devnet | pass |
 | NFT reserve (10%) + drip (reserve/50 per NFT), re-claim refused | devnet | pass |
@@ -136,9 +139,8 @@ Re-run: `node keeper/scripts/dev/verify-devnet.ts` (devnet) and `keeper/scripts/
 
 **Live-PumpSwap findings the fork exposed (now handled):**
 - PumpSwap's published IDL is stale: buys need 3 extra trailing accounts — `pool_v2` = PDA(["pool-v2", mint]) and a buyback-fee recipient listed in `global_config` + its wSOL ATA. `keeper/src/pumpswap.ts` adds them.
-- PumpSwap pays ~81–84% of a fee-less constant-product quote on raw vault balances (confirmed on real mainnet buys). So min-out comes from **simulating the exact buyback tx** (`buildBuybackViaPumpSwap`, then −1%), and the on-chain guard tolerance must be ~2000 bps after graduation (cap raised to 3000).
 - LP deposits must use the pool's internal `lp_supply` (Pump burns migration LP, so the mint supply is ~0).
-- At PumpSwap prices a fixed 50% of bought tokens is worth less than the LP SOL, which stranded ~38% of LP SOL. **Fixed:** LP tokens are now value-matched at the pool ratio; on the fork only 0.54% SOL / 0.50% tokens were left over (the deposit slippage buffer, carried to the next deposit).
+- PumpSwap swaps price off **vault + `virtual_quote_reserves`** (matches real output to 99.97%), but LP deposits pair at the **real-vault** ratio. The price guard now reads the pool's virtual reserves (default 300 bps works again). When virtual reserves are large, bought tokens can't cover the LP's SOL; `rebalance_lp` swaps exactly the SOL surplus (sized by the keeper with impact + fees, capped on-chain). Fork result in a pool with virtual ≈ 2.4× real: 0.45% SOL / 1.24% tokens carried to the next deposit (was 76% SOL stranded).
 
 ## Launch: creator wallet & routing ALL creator fees to the revenue PDA
 
@@ -152,7 +154,28 @@ Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionles
 
 **Verified on a mainnet fork** (`keeper/scripts/dev/fork-fee-sharing.ts`, real Pump programs): a fresh `create_v2` coin, fee sharing set to the **revenue PDA as sole 100% shareholder** and locked (`admin_revoked = true`), 6 SOL of bonding-curve trading, then sweep + `distribute_creator_fees_v2` cranked by an unrelated wallet → **+0.0178 SOL (0.30% of volume) landed in the revenue PDA** and `split_revenue` routed it onward. The creator was refused (`SharingConfigAdminRevoked`) and so was an outsider (`NotAuthorized`). `crank.ts` now runs sweep + distribute automatically.
 
-**Not yet tested:** the post-graduation path (PumpSwap creator fees → `transfer_creator_fees_to_pump_v2` → distribute). **Remaining platform trust:** Pump's fee program has `admin_cto_sharing_config` (community-takeover admin) and a global `admin_set_creator_authority`; nobody on your team can redirect fees, but Pump's own admins are not shown to be blocked.
+**Post-graduation path also verified** (`keeper/scripts/dev/fork-graduated-fees.ts`): a real graduated coin's bonding curve and PumpSwap pool are copied from mainnet with the creator rewritten to a test key; then `create_fee_sharing_config` (with pool) → shares 100% revenue PDA, locked → PumpSwap trading accrued 0.30% creator fees in the pool → AMM `sweep_creator_fee` → `transfer_creator_fees_to_pump_v2` → `distribute_creator_fees_v2`, cranked by an unrelated wallet → revenue PDA received them (the first payout leaves 0.00089 SOL rent in Pump's new vault). Our buyback, routing and LP burn also ran against that fee-shared pool. `crank.ts` runs the right path automatically before/after graduation.
+
+Undocumented details the forks exposed (all handled in code):
+- For graduated coins, `update_fee_shares_v2` needs remaining accounts **[current shareholders…, pool]**.
+- Once the pool's creator is a sharing config, only PumpSwap's **v2** swaps work; in `buy_exact_quote_in_v2` the buyback-fee-recipient slot takes the recipient's **wSOL token account**.
+
+## Trust model — what is and isn't trustless
+
+**Trustless (enforced by code nobody can change once frozen):**
+- The 50/40/5/5 split, NFT 10% / 0.2% each, 1/3 LP, value-matched LP tokens, 50/50 airdrop/rewards — compile-time constants.
+- Treasury address pinned to the 1-year lock, which can only be extended; dev wallet pinned (only the dev can rotate it).
+- Every crank (fee collection, split, routing, distributions' claims, LP rebalance cap) is permissionless or bounded on-chain — the keeper can't take funds, only trigger moves to fixed destinations. Swaps are bounded by size cap, min-out, router-tampering checks and a price guard computed from PumpSwap's own effective reserves; `rebalance_lp` can only swap the LP vault's computed SOL surplus.
+- Pump fee sharing locked at 100% → revenue PDA: **no one on your team** (creator/Squads included) can redirect creator fees — verified on forks (`SharingConfigAdminRevoked`).
+- To get here you must: make `token_locks` immutable, move `buyback_splitter` upgrade authority + admin to Squads (and ideally freeze it after an audit and a bake-in period).
+
+**Not removable — trust in Pump itself:**
+- Pump, PumpSwap and Pump Fees are upgradeable by a single Pump-controlled key (`7gZufwwAo17y5kg8FMyJy2phgpvv9RSdzWtdXiWHjFr8` on mainnet) and were redeployed recently. Pump can change any of their logic, including fee routing.
+- Pump keeps admin overrides: `admin_cto` / `set_creator` (reassign a coin's creator), `admin_cto_sharing_config` (new admin on a locked sharing config), `admin_cto_pool` (reassign PumpSwap coin creator).
+- Your liquidity lives in PumpSwap, so burned LP is only as safe as PumpSwap's code.
+No contract you deploy can constrain another program's upgrade authority. Using Pump's creator fees means trusting Pump.
+
+**What we do instead: verify continuously.** `keeper/scripts/watchdog.ts` (read-only, anyone can run it) alerts within minutes if Pump upgrades any of its programs or changes their authority, if shareholders/lock/creator fields change, or if our own authorities drift. Publish it so holders can run it too. If Pump ever interferes, the damage is limited to future creator fees — every lamport already in your vaults is governed only by your frozen programs.
 
 ## Launch checklist — must do before mainnet
 
@@ -172,7 +195,7 @@ Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionles
 
 ```bash
 anchor build                                   # both programs
-cargo test -p buyback_splitter -p token_locks  # 11 unit + 10 LiteSVM integration tests
+cargo test -p buyback_splitter -p token_locks  # 13 unit + 10 LiteSVM integration tests
 cd keeper && npm test && npx tsc --noEmit      # 9 keeper tests + typecheck
 ```
 

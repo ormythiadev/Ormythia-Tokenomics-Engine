@@ -62,3 +62,21 @@ pub fn global_config() -> Pubkey {
 pub fn event_authority() -> Pubkey {
     Pubkey::find_program_address(&[EVENT_AUTHORITY_SEED], &PUMPSWAP_PROGRAM_ID).0
 }
+
+/// PumpSwap `Pool` account layout (current IDL, idls/pump_amm.json):
+/// disc 8 | pool_bump 1 | index 2 | creator 32 | base_mint 32 | quote_mint 32 | lp_mint 32 |
+/// pool_base_token_account 32 | pool_quote_token_account 32 | lp_supply 8 | coin_creator 32 |
+/// is_mayhem_mode 1 | is_cashback_coin 1 | virtual_quote_reserves i128 | ...
+pub const POOL_VIRTUAL_QUOTE_OFFSET: usize = 8 + 1 + 2 + 6 * 32 + 8 + 32 + 1 + 1;
+
+/// PumpSwap prices swaps from `quote vault + virtual_quote_reserves` (verified on a mainnet
+/// fork: matches real output to 99.97%). Returns that effective quote reserve.
+pub fn effective_quote_reserve(pool_data: &[u8], quote_vault_amount: u64) -> Option<u64> {
+    let raw = pool_data.get(POOL_VIRTUAL_QUOTE_OFFSET..POOL_VIRTUAL_QUOTE_OFFSET + 16)?;
+    let virt = i128::from_le_bytes(raw.try_into().ok()?);
+    let eff = (quote_vault_amount as i128).checked_add(virt)?;
+    if eff <= 0 {
+        return None;
+    }
+    u64::try_from(eff).ok()
+}

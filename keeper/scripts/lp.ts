@@ -6,9 +6,9 @@
 // Whichever side (SOL or tokens) is short at the current pool price limits the
 // deposit; the excess of the other side stays in the LP vault for next time.
 import { parseArgs } from "node:util";
-import { ComputeBudgetProgram, PublicKey } from "@solana/web3.js";
+import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { pumpAmm } from "../src/pumpswap.ts";
+import { buildGuardedPumpSwapBuy, lpRebalanceExactSol, pumpAmm } from "../src/pumpswap.ts";
 import {
   ata, canonicalPool, connect, env, pdas, spendableLamports, tokenAmount, tokenProgramOf, toBN, wsolAta,
 } from "../src/chain.ts";
@@ -30,10 +30,29 @@ const quoteReserve = await tokenAmount(connection, config.poolQuoteVault);
 const poolState: any = await (pumpAmm(provider).account as any).pool.fetch(config.pool);
 const lpSupply = BigInt(poolState.lpSupply.toString());
 
+// 1. If the LP vault is SOL-heavy (PumpSwap swaps price off vault + virtual reserves but
+//    deposits pair at the real-vault ratio), swap just the surplus SOL into tokens first.
+{
+  const lpSol = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
+  const lpTok = await tokenAmount(connection, ata(P.lp, mint, tokenProgram));
+  const swapAmt = lpRebalanceExactSol(lpSol, lpTok, baseReserve, quoteReserve, BigInt(poolState.virtualQuoteReserves.toString()));
+  if (swapAmt * 200n > lpSol) {
+    // > 0.5% surplus
+    const r = await buildGuardedPumpSwapBuy(provider, tokenomics, signer.publicKey, mint, tokenProgram, swapAmt, 100, "lp");
+    const sig = await provider.sendAndConfirm(new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), r.ix));
+    console.log(`rebalanced: swapped ${swapAmt} surplus lamports → ≥${r.minOut} tokens (${sig})`);
+  }
+}
+
+// 2. Deposit everything that pairs.
+const baseReserveNow = await tokenAmount(connection, config.poolBaseVault);
+const quoteReserveNow = await tokenAmount(connection, config.poolQuoteVault);
+const poolNow: any = await (pumpAmm(provider).account as any).pool.fetch(config.pool);
+const lpSupplyNow = BigInt(poolNow.lpSupply.toString());
 const baseAvail = await tokenAmount(connection, ata(P.lp, mint, tokenProgram));
 const quoteAvail = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
-const lpFromBase = (baseAvail * lpSupply) / baseReserve;
-const lpFromQuote = (quoteAvail * lpSupply) / quoteReserve;
+const lpFromBase = (baseAvail * lpSupplyNow) / baseReserveNow;
+const lpFromQuote = (quoteAvail * lpSupplyNow) / quoteReserveNow;
 let lpOut = lpFromBase < lpFromQuote ? lpFromBase : lpFromQuote;
 lpOut = (lpOut * (10_000n - BigInt(values["slippage-bps"]!))) / 10_000n;
 if (lpOut === 0n) throw new Error("nothing to deposit");
