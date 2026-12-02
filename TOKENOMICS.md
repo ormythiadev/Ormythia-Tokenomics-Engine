@@ -40,7 +40,7 @@ Sinks (hard-coded in `constants.rs`, so anyone can verify them):
 
 | Share | Address |
 |---|---|
-| 5% governance treasury | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` — the `token_locks` TimeLock PDA `["timelock", Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D, 1]` |
+| 5% governance treasury (unlocks 2028-01-01, pinned to your Realm) | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` — the `token_locks` TimeLock PDA `["timelock", Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D, 1]` |
 | 5% dev SOL | `DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy` |
 
 `set_treasury` accepts only that exact address, only if it is a real TimeLock locked for ≥ 1 year, and only once. The dev wallet is set automatically at `initialize`; afterwards only the dev can change it (`rotate_dev_beneficiary`). `split_revenue` refuses to run until the treasury is registered. Because the treasury address is derived from the creator wallet, **mainnet setup must be run from `Evic8y…Zb9D`**.
@@ -53,7 +53,7 @@ Sinks (hard-coded in `constants.rs`, so anyone can verify them):
 | `token_locks` | `3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE` |
 | Test token (stand-in for the real mint) | `8LWiyyxA83eBBfcUaazSKDa4Qee9L8jefrn3ZAbZfW8M` |
 | Revenue vault (send SOL here) | `7MNSsXvw7ptJJUVcfHKupjhoKxkFuE6sGvoJfyCkN1cs` |
-| Treasury lock (unlocks 2027-12-02 01:06 UTC) | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` |
+| Treasury lock — devnet only: legacy layout (unlocks 2027-12-02, no pinned Realm); mainnet lock is created fresh with the 2028 date + Realm | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` |
 
 Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0.2 SOL test split sent 0.01 SOL to each of the treasury and dev shares.
 
@@ -168,13 +168,18 @@ Both programs are frozen with `--final`, so their code can never change. Inside 
 | Who | Can | Cannot |
 |---|---|---|
 | **Squads multisig** (`buyback_splitter` admin) | rotate the keeper / publisher bot keys; veto a bad reward root during its challenge window; register the 50 alpha NFTs once (`finalize_nfts` then locks them); hand these same powers to a new multisig/DAO | change any ratio, schedule, parameter, router, pool, destination or address; pause anything; move any vault funds |
-| **Squads multisig** (treasury-lock authority) | nominate a **Realms (SPL Governance)** governance account; the DAO must accept by executing a proposal | withdraw (ever — even after the year); change the unlock time; hand control to any non-governance wallet |
-| **Realms DAO** (after accepting) | after the 1-year unlock, withdraw treasury SOL/tokens via executed proposals; nominate another Realms governance | withdraw before the unlock; shorten the lock |
+| **Squads multisig** (treasury-lock authority) | nominate a governance account **of the one pinned Realm** (or cancel the nomination); it can be accepted only after 7 days, by that DAO executing a proposal | withdraw (ever); change the unlock date; hand control to any other DAO (even one on the same token), a wallet, or itself |
+| **Your Realms DAO** (after accepting) | from 2028-01-01 00:00 UTC, withdraw treasury SOL/tokens via executed proposals; move control to another governance of the same Realm | withdraw before 2028-01-01; change the date; move control outside its Realm |
 | **Dev wallet** `DkUoDn…RXAFy` | receive the 5% SOL monthly (paid by anyone's crank on/after the 1st); rotate its own payout wallet | change the 5%, the monthly schedule, or take more than has accrued |
 | **Keeper / publisher bots** | trigger swaps (bounded: whitelisted routers only, 5 SOL cap, min-out, 3% price guard, LP surplus cap), publish reward roots (fully-funded, cadence-limited, vetoable) | send funds anywhere but the fixed vaults/holders |
 | **Anyone** | crank fee collection, splits, routing, claims, dev release, graduation detection | — |
 
-Notes: SPL Governance (`GovER5…PCVZw`) is itself an upgradeable program maintained by its developers — the DAO path inherits that trust, which is the standard for Solana DAOs. The treasury lock accepts only that program's governance accounts, so choosing a different governance framework later is not possible once frozen.
+**Treasury lock rules (frozen):**
+- Unlocks at exactly **2028-01-01 00:00:00 UTC** — a fixed date, not "1 year from launch", so it never needs updating. `set_treasury` refuses any lock with a different date.
+- **Pinned DAO:** the lock stores one specific Realm at creation. `set_treasury` checks on-chain that this Realm's voting (community) token is the project token. Only a Governance account (type 18) belonging to that exact Realm can take control — a rogue DAO, even one built on your token, is refused.
+- **7-day nomination delay** + the watchdog alert give holders a week to see who was nominated before it can be accepted.
+
+**Setting up the Realm safely** (launch day, before `setup.ts treasury --realm`): create it at app.realms.today as a community-token DAO with **your mint as the community token**; use no council (or a council limited to veto); then **remove the realm authority** (or give it to the DAO's own governance) so nobody can later change the Realm's voting rules. SPL Governance (`GovER5…PCVZw`) is itself maintained by its developers and upgradeable — standard trust for Solana DAOs; once frozen, the treasury can only ever move to that framework.
 
 ## Trust model — what is and isn't trustless
 

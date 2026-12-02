@@ -204,7 +204,8 @@ check("NFT re-claim with nothing new rejected", dripTwice, "");
 
 // ── 6. Treasury lock ─────────────────────────────────────────────────────────
 console.log("\n── 6. Governance treasury (1-year lock)");
-const lock = await (locks.account as any).timeLock.fetch(c0.treasury, "confirmed");
+const lockData = (await connection.getAccountInfo(c0.treasury, "confirmed"))!.data; // raw: tolerant of layout versions
+const lock = { unlockTs: Number(lockData.readBigInt64LE(120)) };
 check("treasury received 5%", d.treasury === treasury, `${d.treasury} lamports → ${c0.treasury.toBase58()}`);
 check("treasury still locked", Number(lock.unlockTs) > Date.now() / 1000, `unlocks ${new Date(Number(lock.unlockTs) * 1000).toISOString()}`);
 let lockedWithdraw = false;

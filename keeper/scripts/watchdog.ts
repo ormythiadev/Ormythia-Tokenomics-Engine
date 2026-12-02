@@ -20,7 +20,7 @@ import { canonicalPool, connect, env, pdas, tokenProgramOf } from "../src/chain.
 import { PUMP_AMM_PROGRAM, PUMP_FEES_PROGRAM, PUMP_PROGRAM, sharingConfigOf } from "../src/pumpfees.ts";
 
 const { values } = parseArgs({ options: { state: { type: "string", default: "data/watchdog.json" } } });
-const { connection, provider, tokenomics, locks: locksProgram } = connect();
+const { connection, provider, tokenomics } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const P = pdas(tokenomics.programId);
 const idl = (n: string) => JSON.parse(rf(fileURLToPath(new URL(`../../idls/${n}.json`, import.meta.url)), "utf8"));
@@ -76,23 +76,35 @@ if (ps) expect(ps.coinCreator.equals(sharing), "PumpSwap pool coin_creator = sha
 
 // ── 3. Our side ──
 const c: any = await (tokenomics.account as any).config.fetch(P.config);
-expect(c.treasury.toBase58() === TREASURY_LOCK, "treasury = 1-year lock", `treasury changed → ${c.treasury.toBase58()}`);
+expect(c.treasury.toBase58() === TREASURY_LOCK, "treasury = canonical lock Ed77…", `treasury changed → ${c.treasury.toBase58()}`);
 expect(c.devBeneficiary.toBase58() === DEV_WALLET, "dev wallet unchanged", `dev wallet now ${c.devBeneficiary.toBase58()} (only the dev can rotate it)`);
 const ours = await programInfo(tokenomics.programId);
 const locks = await programInfo(new PublicKey("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"));
 expect(ours.authority === "none (immutable)", "buyback_splitter: immutable", `buyback_splitter still upgradeable by ${ours.authority} — finalize it`);
 expect(locks.authority === "none (immutable)", "token_locks: immutable", `token_locks still upgradeable by ${locks.authority} — make it immutable`);
-// Treasury lock: fixed ≥1-year schedule; authority is the multisig or a Realms governance account.
-const lock: any = await (locksProgram.account as any).timeLock.fetchNullable(new PublicKey(TREASURY_LOCK));
-if (!lock) alerts.push("treasury lock account missing");
+// Treasury lock: unlocks exactly 2028-01-01; pinned to our token holders' Realm; authority is
+// the multisig or that Realm's governance. Read raw so older layouts don't break the check.
+const lockInfo = await connection.getAccountInfo(new PublicKey(TREASURY_LOCK));
+if (!lockInfo) alerts.push("treasury lock account missing");
 else {
-  const len = Number(lock.unlockTs) - Number(lock.createdTs);
-  expect(len >= 365 * 86_400, `treasury lock: ${Math.floor(len / 86_400)} days, unlocks ${new Date(Number(lock.unlockTs) * 1000).toISOString()}`, `treasury lock shorter than a year (${len}s)`);
-  const authInfo = await connection.getAccountInfo(lock.authority);
+  const d = lockInfo.data;
+  const unlock = Number(d.readBigInt64LE(120));
+  expect(unlock === 1_830_297_600, "treasury lock: unlocks 2028-01-01 00:00 UTC", `treasury lock unlocks ${new Date(unlock * 1000).toISOString()} (expected 2028-01-01)`);
+  const authority = new PublicKey(d.subarray(40, 72));
+  const pending = new PublicKey(d.subarray(72, 104));
+  if (d.length >= 169) {
+    const realm = new PublicKey(d.subarray(129, 161));
+    const realmData = (await connection.getAccountInfo(realm))?.data;
+    const ourRealm = !!realmData && realmData[0] === 16 && new PublicKey(realmData.subarray(1, 33)).equals(mint);
+    expect(ourRealm, `treasury DAO pinned: Realm ${realm.toBase58()} (votes with our token)`, `treasury lock realm ${realm.toBase58()} is not a Realm of our token`);
+    const since = Number(d.readBigInt64LE(161));
+    if (!pending.equals(PublicKey.default))
+      alerts.push(`treasury lock: governance handoff NOMINATED → ${pending.toBase58()} (acceptable from ${new Date((since + 7 * 86_400) * 1000).toISOString()}) — verify this is our DAO's governance`);
+  } else alerts.push("treasury lock uses the old layout (no pinned DAO) — recreate on mainnet with setup.ts treasury --realm");
+  const authInfo = await connection.getAccountInfo(authority);
   const isGov = authInfo?.owner.toBase58() === "GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw";
   const multisig = process.env.EXPECTED_MULTISIG;
-  expect(isGov || !multisig || lock.authority.toBase58() === multisig, `treasury lock authority: ${lock.authority.toBase58()}${isGov ? " (Realms governance)" : ""}`, `treasury lock authority is ${lock.authority.toBase58()}, expected multisig ${multisig} or a Realms governance`);
-  if (!lock.pendingAuthority.equals(PublicKey.default)) ok.push(`treasury lock: governance handoff pending → ${lock.pendingAuthority.toBase58()}`);
+  expect(isGov || !multisig || authority.toBase58() === multisig, `treasury lock authority: ${authority.toBase58()}${isGov ? " (DAO governance)" : ""}`, `treasury lock authority is ${authority.toBase58()}, expected multisig ${multisig} or our DAO governance`);
 }
 
 // ── report ──

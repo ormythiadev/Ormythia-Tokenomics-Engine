@@ -186,20 +186,43 @@ impl Env {
     /// TimeLock account at the canonical address.
     fn initialize(&mut self) {
         self.initialize_bare();
-        self.put_treasury_lock(365 * DAY);
-        self.set_treasury(TREASURY_LOCK_ADDRESS).unwrap();
+        let realm = self.put_realm(self.mint);
+        self.put_treasury_lock(TREASURY_UNLOCK_TS, realm);
+        self.set_treasury(TREASURY_LOCK_ADDRESS, realm).unwrap();
         self.treasury = TREASURY_LOCK_ADDRESS;
     }
 
-    fn put_treasury_lock(&mut self, lock_secs: i64) {
+    /// A Realms (SPL Governance) RealmV2 account whose community token is `mint`.
+    fn put_realm(&mut self, mint: Pubkey) -> Pubkey {
+        let realm = Keypair::new().pubkey();
+        let mut data = vec![0u8; 282];
+        data[0] = GOV_ACCOUNT_REALM_V2;
+        data[1..33].copy_from_slice(mint.as_ref());
+        self.put_gov_account(realm, data);
+        realm
+    }
+
+    fn put_gov_account(&mut self, key: Pubkey, data: Vec<u8>) {
+        let lamports = self.svm.minimum_balance_for_rent_exemption(data.len());
+        self.svm
+            .set_account(
+                key,
+                solana_account::Account { lamports, data, owner: SPL_GOVERNANCE_PROGRAM_ID, executable: false, rent_epoch: 0 },
+            )
+            .unwrap();
+    }
+
+    fn put_treasury_lock(&mut self, unlock_ts: i64, realm: Pubkey) {
         let lock = token_locks::TimeLock {
             creator: TREASURY_CREATOR,
             authority: TREASURY_CREATOR,
             pending_authority: Pubkey::default(),
             seed: TREASURY_LOCK_SEED,
             created_ts: T0,
-            unlock_ts: T0 + lock_secs,
+            unlock_ts,
             bump: 255,
+            realm,
+            pending_since: 0,
         };
         let mut data = Vec::new();
         lock.try_serialize(&mut data).unwrap();
@@ -230,11 +253,11 @@ impl Env {
         self.send(&[ix], &[&admin]).unwrap();
     }
 
-    fn set_treasury(&mut self, treasury: Pubkey) -> std::result::Result<(), String> {
+    fn set_treasury(&mut self, treasury: Pubkey, realm: Pubkey) -> std::result::Result<(), String> {
         let admin = self.admin.insecure_clone();
         let ix = Instruction {
             program_id: buyback_splitter::ID,
-            accounts: buyback_splitter::accounts::SetTreasury { config: pda(&[CONFIG_SEED]), admin: admin.pubkey(), treasury }
+            accounts: buyback_splitter::accounts::SetTreasury { config: pda(&[CONFIG_SEED]), admin: admin.pubkey(), treasury, realm }
                 .to_account_metas(None),
             data: buyback_splitter::instruction::SetTreasury {}.data(),
         };
@@ -517,17 +540,25 @@ fn treasury_and_dev_addresses_are_pinned() {
     env.fund_revenue(SOL);
     // Can't split before the treasury lock exists and is registered
     assert!(env.split().is_err());
+    let our_realm = env.put_realm(env.mint);
     // Only the canonical lock address is accepted
     let admin = env.admin.insecure_clone();
-    assert!(env.set_treasury(admin.pubkey()).is_err());
-    // …and it must actually be locked for ≥ 1 year
-    env.put_treasury_lock(364 * DAY);
-    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS).is_err());
-    env.put_treasury_lock(365 * DAY);
-    env.set_treasury(TREASURY_LOCK_ADDRESS).unwrap();
+    assert!(env.set_treasury(admin.pubkey(), our_realm).is_err());
+    // Unlock must be exactly 2028-01-01 00:00 UTC
+    env.put_treasury_lock(TREASURY_UNLOCK_TS - 1, our_realm);
+    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS, our_realm).is_err(), "wrong date");
+    // The pinned DAO must be a Realm whose voting token is OUR token
+    let other_token_realm = env.put_realm(Keypair::new().pubkey());
+    env.put_treasury_lock(TREASURY_UNLOCK_TS, other_token_realm);
+    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS, other_token_realm).is_err(), "realm on another token");
+    // …and the realm passed must be the one pinned in the lock
+    env.put_treasury_lock(TREASURY_UNLOCK_TS, our_realm);
+    let decoy = env.put_realm(env.mint);
+    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS, decoy).is_err(), "realm not pinned in lock");
+    env.set_treasury(TREASURY_LOCK_ADDRESS, our_realm).unwrap();
     assert_eq!(token_locks::TimeLock::DISCRIMINATOR, TIMELOCK_DISCRIMINATOR);
     // One-time: can't be set again
-    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS).is_err());
+    assert!(env.set_treasury(TREASURY_LOCK_ADDRESS, our_realm).is_err());
     env.treasury = TREASURY_LOCK_ADDRESS;
     let before = env.lamports(&TREASURY_LOCK_ADDRESS);
     env.split().unwrap();
@@ -833,26 +864,28 @@ fn nft_drip_pays_point_two_percent_per_nft() {
 // ─────────────────────────────── token_locks ───────────────────────────────
 
 #[test]
-fn treasury_timelock_one_year() {
+fn treasury_timelock_governance_handoff() {
     // admin = the Squads multisig in production
     let mut env = Env::new();
     let admin = env.admin.insecure_clone();
+    let our_realm = env.put_realm(env.mint);
     let seed = 1u64;
     let lock = locks_pda(&[token_locks::TIMELOCK_SEED, admin.pubkey().as_ref(), &seed.to_le_bytes()]);
-    let create = |unlock_ts: i64| Instruction {
+    let create = |unlock_ts: i64, realm: Pubkey| Instruction {
         program_id: token_locks::ID,
         accounts: token_locks::accounts::CreateTimeLock {
             creator: admin.pubkey(),
             timelock: lock,
+            realm,
             system_program: anchor_lang::system_program::ID,
         }
         .to_account_metas(None),
         data: token_locks::instruction::CreateTimelock { seed, unlock_ts, authority: admin.pubkey() }.data(),
     };
-    // A lock shorter than one year is refused
-    assert!(env.send(&[create(T0 + 364 * DAY)], &[&admin]).is_err());
-    let unlock = T0 + 365 * DAY;
-    env.send(&[create(unlock)], &[&admin]).unwrap();
+    let unlock = TREASURY_UNLOCK_TS;
+    assert!(env.send(&[create(T0 - 1, our_realm)], &[&admin]).is_err(), "past unlock refused");
+    assert!(env.send(&[create(unlock, admin.pubkey())], &[&admin]).is_err(), "realm must be a real Realm");
+    env.send(&[create(unlock, our_realm)], &[&admin]).unwrap();
     let vault = env.give_tokens(&lock, 50_000_000);
     env.svm.airdrop(&lock, 3 * SOL).unwrap(); // 5% SOL share lands here
     let mint = env.mint;
@@ -886,49 +919,59 @@ fn treasury_timelock_one_year() {
         accounts: token_locks::accounts::AcceptTimeLockAuthority { timelock: lock, new_authority }.to_account_metas(None),
         data: token_locks::instruction::AcceptTimelockAuthority {}.data(),
     };
+    // Governance-program-owned signer accounts (signing = an executed DAO proposal)
+    let mut gov_signer = |env: &mut Env, account_type: u8, realm: Pubkey| {
+        let kp = Keypair::new();
+        let mut data = vec![0u8; 120];
+        data[0] = account_type;
+        data[1..33].copy_from_slice(realm.as_ref());
+        env.put_gov_account(kp.pubkey(), data);
+        kp
+    };
 
-    // 1. The multisig can never withdraw — not before, not after the year.
-    assert!(env.send(&[withdraw_tokens(admin.pubkey())], &[&admin]).is_err());
+    // 1. The multisig can never withdraw — not before, not after unlock.
     set_clock(&mut env.svm, unlock + DAY);
     assert!(env.send(&[withdraw_tokens(admin.pubkey())], &[&admin]).is_err(), "multisig can't withdraw after unlock");
     assert!(env.send(&[withdraw_sol(admin.pubkey(), admin.pubkey())], &[&admin]).is_err());
     set_clock(&mut env.svm, T0);
 
-    // 2. The multisig can't hand control to a plain wallet (or itself).
+    // 2. Not just any DAO: a governance of ANOTHER realm (even on the same token) is refused…
+    let rogue_realm = env.put_realm(mint);
+    let rogue_gov = gov_signer(&mut env, 18, rogue_realm);
+    env.send(&[propose(admin.pubkey(), rogue_gov.pubkey())], &[&admin]).unwrap();
+    set_clock(&mut env.svm, T0 + 8 * DAY);
+    assert!(env.send(&[accept(rogue_gov.pubkey())], &[&admin, &rogue_gov]).is_err(), "other realm refused");
+    // …so is a non-governance account of OUR realm (e.g. a token-owner record, type 17)…
+    let record = gov_signer(&mut env, 17, our_realm);
+    env.send(&[propose(admin.pubkey(), record.pubkey())], &[&admin]).unwrap();
+    set_clock(&mut env.svm, T0 + 16 * DAY);
+    assert!(env.send(&[accept(record.pubkey())], &[&admin, &record]).is_err(), "not a governance account");
+    // …and a plain wallet.
     let wallet = Keypair::new();
     env.svm.airdrop(&wallet.pubkey(), SOL).unwrap();
     env.send(&[propose(admin.pubkey(), wallet.pubkey())], &[&admin]).unwrap();
-    let w = wallet.insecure_clone();
-    assert!(env.send(&[accept(w.pubkey())], &[&admin, &w]).is_err(), "non-governance can't accept");
+    set_clock(&mut env.svm, T0 + 24 * DAY);
+    assert!(env.send(&[accept(wallet.pubkey())], &[&admin, &wallet]).is_err(), "wallet refused");
 
-    // 3. It CAN hand control to an SPL Governance account (signs via a DAO proposal).
-    let gov = Keypair::new();
-    env.svm
-        .set_account(
-            gov.pubkey(),
-            solana_account::Account {
-                lamports: SOL,
-                data: vec![0u8; 64],
-                owner: token_locks::SPL_GOVERNANCE_PROGRAM_ID,
-                executable: false,
-                rent_epoch: 0,
-            },
-        )
-        .unwrap();
-    env.send(&[propose(admin.pubkey(), gov.pubkey())], &[&admin]).unwrap();
-    env.send(&[accept(gov.pubkey())], &[&admin, &gov]).unwrap();
+    // 3. OUR realm's governance: must wait 7 days after nomination, then can accept.
+    let our_gov = gov_signer(&mut env, 18, our_realm);
+    env.send(&[propose(admin.pubkey(), our_gov.pubkey())], &[&admin]).unwrap();
+    set_clock(&mut env.svm, T0 + 24 * DAY + 7 * DAY - 1);
+    assert!(env.send(&[accept(our_gov.pubkey())], &[&admin, &our_gov]).is_err(), "7-day delay");
+    set_clock(&mut env.svm, T0 + 24 * DAY + 7 * DAY);
+    env.send(&[accept(our_gov.pubkey())], &[&admin, &our_gov]).unwrap();
     // the multisig has no power left at all
     assert!(env.send(&[propose(admin.pubkey(), admin.pubkey())], &[&admin]).is_err());
 
-    // 4. Governance still can't withdraw before the year is up…
-    assert!(env.send(&[withdraw_tokens(gov.pubkey())], &[&admin, &gov]).is_err(), "locked for a year");
+    // 4. Governance still can't withdraw before 2028-01-01…
+    assert!(env.send(&[withdraw_tokens(our_gov.pubkey())], &[&admin, &our_gov]).is_err(), "locked");
     set_clock(&mut env.svm, unlock - 1);
-    assert!(env.send(&[withdraw_sol(gov.pubkey(), admin.pubkey())], &[&admin, &gov]).is_err());
+    assert!(env.send(&[withdraw_sol(our_gov.pubkey(), admin.pubkey())], &[&admin, &our_gov]).is_err());
     // …and can afterwards.
     set_clock(&mut env.svm, unlock);
-    env.send(&[withdraw_tokens(gov.pubkey())], &[&admin, &gov]).unwrap();
+    env.send(&[withdraw_tokens(our_gov.pubkey())], &[&admin, &our_gov]).unwrap();
     assert_eq!(env.token_balance(&vault), 50_000_000 - 1);
     let before = env.lamports(&admin.pubkey());
-    env.send(&[withdraw_sol(gov.pubkey(), admin.pubkey())], &[&admin, &gov]).unwrap();
+    env.send(&[withdraw_sol(our_gov.pubkey(), admin.pubkey())], &[&admin, &our_gov]).unwrap();
     assert_eq!(env.lamports(&admin.pubkey()) + 10_000 - before, SOL);
 }
