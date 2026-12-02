@@ -16,6 +16,9 @@
 //        runs a command with RPC_URL etc. from the vault in its environment (memory only);
 //        --keypair writes that keypair to a private tmpfs file for the command and deletes it after
 //   node scripts/vault.ts server-env <keeper|publisher|watchdog>   print /etc/tokenomics/<role>.env
+//   node scripts/vault.ts railway-set <role> [--service <name>]   set a Railway service's variables
+//        through the Railway CLI (secrets go over stdin — never on screen or in shell history)
+//   node scripts/vault.ts railway-env <role> --show   print them for Railway's Raw Editor instead
 //   node scripts/vault.ts passwd                  change the passphrase
 //
 // File: $VAULT_FILE or ~/.config/ormythia/vault.enc (0600). Back up the file AND remember the
@@ -130,6 +133,26 @@ function roleEnv(s: Secrets, role: string): Record<string, string> {
   if (s.ALERT_WEBHOOK_URL) e.ALERT_WEBHOOK_URL = s.ALERT_WEBHOOK_URL;
   for (const [k, v] of Object.entries(s)) if (k.startsWith("ENV_")) e[k.slice(4)] = v; // ENV_FOO → FOO
   return e;
+}
+
+/** All variables one Railway service needs: the role's non-secret defaults from the server env
+ * template, plus RPC_URL / KEYPAIR_JSON / ALERT_WEBHOOK_URL from the vault. */
+function railwayVars(s: Secrets, role: string): Record<string, string> {
+  const tpl = readFileSync(new URL(`../ops/server/${role}.env.example`, import.meta.url), "utf8");
+  const v: Record<string, string> = { ROLE: role, STATE_DIR: "/data" };
+  for (const line of tpl.split("\n")) {
+    const m = line.match(/^([A-Z_]+)=(.*)$/);
+    if (m && m[1] !== "KEYPAIR") v[m[1]] = m[2].replace(/\s+#.*$/, "");
+  }
+  Object.assign(v, roleEnv(s, role));
+  if (role === "watchdog") v.KEYPAIR = "ephemeral";
+  else {
+    const kp = s[`KEYPAIR_${role.toUpperCase()}`];
+    if (!kp) throw new Error(`KEYPAIR_${role.toUpperCase()} not in vault (run: vault.ts bootstrap)`);
+    v.KEYPAIR_JSON = kp;
+  }
+  if (!s.ALERT_WEBHOOK_URL) delete v.ALERT_WEBHOOK_URL;
+  return v;
 }
 
 async function rpc(url: string, method: string, params: unknown[] = []): Promise<{ ok: boolean; ms: number; result?: any; error?: string; status: number }> {
@@ -329,6 +352,38 @@ try {
       process.stdout.write(out);
       const left = out.match(/<[^>]+>/g);
       if (left) console.error(`# still to fill in: ${[...new Set(left)].join(", ")}`);
+      break;
+    }
+    case "railway-set":
+    case "railway-env": {
+      const role = rest[0];
+      if (!["keeper", "publisher", "watchdog"].includes(role)) throw new Error(`usage: vault.ts ${cmd} keeper|publisher|watchdog`);
+      const { secrets } = await unlock();
+      const vars = railwayVars(secrets, role);
+      const secretNames = new Set(["RPC_URL", "KEYPAIR_JSON", "ALERT_WEBHOOK_URL"]);
+      if (cmd === "railway-env") {
+        if (!rest.includes("--show")) throw new Error("this prints secrets (incl. the bot's private key) — add --show, paste into the Railway Raw Editor, then clear the terminal");
+        for (const [k, v] of Object.entries(vars)) process.stdout.write(`${k}=${v}\n`);
+        console.error(`\n# After saving in Railway: seal ${[...secretNames].filter((k) => k in vars).join(", ")} (⋮ → Seal), then clear this terminal.`);
+        break;
+      }
+      const si = rest.indexOf("--service");
+      const svc = si >= 0 ? ["--service", rest[si + 1]] : [];
+      const setVar = (k: string, v: string, secret: boolean) =>
+        new Promise<void>((res, rej) => {
+          // secrets via --stdin so they never appear in the process list or terminal
+          const args = ["variable", "set", ...(secret ? [k, "--stdin"] : [`${k}=${v}`]), "--skip-deploys", ...svc];
+          const c = spawn("railway", args, { stdio: [secret ? "pipe" : "ignore", "ignore", "inherit"] });
+          if (secret) c.stdin!.end(v);
+          c.on("error", (e) => rej(new Error(`railway CLI not found (${e.message}) — install it, then: railway login && railway link`)));
+          c.on("exit", (code) => (code === 0 ? res() : rej(new Error(`railway variable set ${k} failed (exit ${code})`))));
+        });
+      for (const [k, v] of Object.entries(vars)) {
+        if (v.includes("<")) { console.log(`skip  ${k} (still a placeholder: set it in Railway later)`); continue; }
+        await setVar(k, v, secretNames.has(k));
+        console.log(`set   ${k}${secretNames.has(k) ? " (secret, via stdin)" : `=${v}`}`);
+      }
+      console.log(`\nNow in the Railway dashboard: seal ${[...secretNames].filter((k) => k in vars).join(", ")} (variable ⋮ → Seal), then Deploy.`);
       break;
     }
     case "passwd": {

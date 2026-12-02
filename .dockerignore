@@ -1,0 +1,11 @@
+.git
+target
+.anchor
+**/node_modules
+keeper/data
+keeper/out
+keeper/launch-state.*.json
+keeper/ops/*.env
+**/*.enc
+**/*keypair*.json
+test-ledger
