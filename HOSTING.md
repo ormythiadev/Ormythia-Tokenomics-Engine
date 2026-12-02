@@ -59,7 +59,14 @@ The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. Th
    sudo bash install.sh publisher watchdog      # on server B
    ```
    It turns on security updates, sets a firewall that allows SSH only (the bots only connect outward), and installs Node 26 and the code at `/opt/tokenomics`. It creates the locked-down users `tk-keeper` / `tk-publisher` / `tk-watchdog`, and installs systemd timers with sandboxing (read-only system, no home access, private /tmp, 1 GB memory cap). It also **generates the bot key on that server** and prints its address.
-3. Write down the printed **keeper** and **publisher** addresses. Then back up `/etc/tokenomics/keys/<role>.json` offline: copy it to an encrypted USB or your password manager, never to the cloud or git.
+   **If your bot keys are in the vault** (`vault.ts bootstrap`), copy each one to its server **before the installer's first run**, so the installer uses it instead of generating a new one. Run this from this computer; the key goes straight through SSH and is never written here or shown on screen:
+   ```bash
+   cd keeper
+   node scripts/vault.ts export-keypair KEEPER | ssh <user>@<server-A> 'sudo install -d -m 0755 /etc/tokenomics/keys && sudo tee /etc/tokenomics/keys/keeper.json >/dev/null && sudo chmod 0400 /etc/tokenomics/keys/keeper.json'
+   node scripts/vault.ts export-keypair PUBLISHER | ssh <user>@<server-B> 'sudo install -d -m 0755 /etc/tokenomics/keys && sudo tee /etc/tokenomics/keys/publisher.json >/dev/null && sudo chmod 0400 /etc/tokenomics/keys/publisher.json'
+   ```
+   The installer then gives the key to its bot user. If the installer already generated a key there, this replaces it; re-run the installer afterwards.
+3. Write down the printed **keeper** and **publisher** addresses (vault users: `node scripts/vault.ts list`). Then back up `/etc/tokenomics/keys/<role>.json` offline: copy it to an encrypted USB or your password manager, never to the cloud or git.
 4. Recommended: create a sudo user with your SSH key, then set `PasswordAuthentication no` and `PermitRootLogin no` in `/etc/ssh/sshd_config`.
 
 ## 3. Fund and configure
