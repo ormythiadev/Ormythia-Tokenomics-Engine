@@ -116,6 +116,42 @@ Inputs from your platforms:
 - `activity.json` (weekly) — `[{wallet, gamePoints, communityPoints}]`, exported from the game site and community hub.
 - `connects-<day>.json` (daily) — `[{wallet, streakDays}]`; include only wallets that proved ownership with Sign-In-With-Solana.
 
+
+## Verification status (2026-12-01)
+
+| Mechanism | Where verified | Result |
+|---|---|---|
+| Revenue PDA split 50/40/5/5 (+90/10 NFT, 2/3–1/3 buyback/LP) | **devnet**, live SOL | exact to the lamport |
+| Bought-token routing 50/25/25 | devnet + mainnet fork | exact |
+| Weekly rewards: score → merkle → publish → push claims (SOL + tokens), double-claim refused | devnet | pass |
+| Daily airdrop: connects → merkle → claims, ≤ 3.33%/day | devnet | pass |
+| NFT reserve (10%) + drip (reserve/50 per NFT), re-claim refused | devnet | pass |
+| 5% treasury into the 1-year lock; withdraw before unlock refused | devnet | pass |
+| 5% dev SOL accrues, release refused before the 1st | devnet (+ LiteSVM clock test for the actual Jan 1 release) | pass |
+| Permissionless graduation detection (canonical PumpSwap pool) | mainnet fork, real graduated coin | pass |
+| Buyback swap CPI into real PumpSwap, price guard | mainnet fork | pass |
+| LP deposit into real PumpSwap + 100% LP burn | mainnet fork | pass |
+
+Re-run: `node keeper/scripts/dev/verify-devnet.ts` (devnet) and `keeper/scripts/dev/fork-test.ts` (fork).
+
+**Live-PumpSwap findings the fork exposed (now handled):**
+- PumpSwap's published IDL is stale: buys need 3 extra trailing accounts — `pool_v2` = PDA(["pool-v2", mint]) and a buyback-fee recipient listed in `global_config` + its wSOL ATA. `keeper/src/pumpswap.ts` adds them.
+- PumpSwap pays ~81–84% of a fee-less constant-product quote on raw vault balances (confirmed on real mainnet buys). So min-out comes from **simulating the exact buyback tx** (`buildBuybackViaPumpSwap`, then −1%), and the on-chain guard tolerance must be ~2000 bps after graduation (cap raised to 3000).
+- LP deposits must use the pool's internal `lp_supply` (Pump burns migration LP, so the mint supply is ~0).
+- Because the bought-token half is worth less than the LP SOL half at PumpSwap's prices, **a SOL surplus accumulates in the LP vault** (~0.5 SOL per 1.33 SOL deposited in the fork). Needs a follow-up instruction to recycle it (see below).
+
+## Launch: creator wallet & routing ALL creator fees to the revenue PDA
+
+Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionless, lockable route:
+
+1. **Create a Squads multisig** (v4) — this becomes `admin`/upgrade authority of `buyback_splitter`, authority of the treasury lock, and the coin's creator.
+2. **Create the coin** with `create_v2`, signed by a funded launch hot wallet (pays rent + dev buy), with the `creator` argument = the **Squads vault**. Do the dev buy in the same transaction to get the treasury/dev-vesting allocations.
+3. **From Squads, in one proposal:** `create_fee_sharing_config` (makes PDA ["sharing-config", mint] the coin's creator for both the bonding curve and, after graduation, `pool.coin_creator`) then `update_fee_shares_v2([{ address: 7MNSsXvw7ptJJUVcfHKupjhoKxkFuE6sGvoJfyCkN1cs, share_bps: 10000 }])`. That call **sets `admin_revoked = true`** — it can only be used once, so 100% of creator fees are pinned to the revenue PDA and nobody on the team can change it.
+4. **Automate the payout** (all permissionless — add to `crank.ts`): `sweep_creator_fee` → (after graduation) `transfer_creator_fees_to_pump_v2` → `distribute_creator_fees_v2`, which pays SOL straight into the revenue PDA, then `split_revenue`.
+5. **Hand off control:** `setup.ts handover --multisig <squads>` → accept from Squads; set the program upgrade authority to Squads; make `token_locks` immutable.
+
+**Still to prove before mainnet (do on a mainnet fork):** that a program PDA is accepted as the sole shareholder and receives `distribute_creator_fees_v2` payouts. Remaining platform trust: Pump's own `admin_set_creator_authority` and Community-Takeover admin powers are not documented as blocked after `admin_revoked`.
+
 ## Launch checklist — must do before mainnet
 
 1. **Verify PumpSwap assumptions** (I could not test against a live pool):

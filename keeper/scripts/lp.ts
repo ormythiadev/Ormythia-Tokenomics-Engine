@@ -7,13 +7,14 @@
 // deposit; the excess of the other side stays in the LP vault for next time.
 import { parseArgs } from "node:util";
 import { ComputeBudgetProgram, PublicKey } from "@solana/web3.js";
-import { getMint, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { pumpAmm } from "../src/pumpswap.ts";
 import {
   ata, canonicalPool, connect, env, pdas, spendableLamports, tokenAmount, tokenProgramOf, toBN, wsolAta,
 } from "../src/chain.ts";
 
 const { values } = parseArgs({ options: { "slippage-bps": { type: "string", default: "100" } } });
-const { connection, signer, tokenomics } = connect();
+const { connection, signer, provider, tokenomics } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
 const P = pdas(tokenomics.programId);
@@ -24,7 +25,10 @@ const pool = canonicalPool(mint, tokenProgram);
 const lpTokenProgram = await tokenProgramOf(connection, config.lpMint);
 const baseReserve = await tokenAmount(connection, config.poolBaseVault);
 const quoteReserve = await tokenAmount(connection, config.poolQuoteVault);
-const lpSupply = (await getMint(connection, config.lpMint, undefined, lpTokenProgram)).supply;
+// PumpSwap prices deposits off the pool's internal lp_supply (Pump burns the migration LP,
+// so the mint's circulating supply is near zero and must not be used).
+const poolState: any = await (pumpAmm(provider).account as any).pool.fetch(config.pool);
+const lpSupply = BigInt(poolState.lpSupply.toString());
 
 const baseAvail = await tokenAmount(connection, ata(P.lp, mint, tokenProgram));
 const quoteAvail = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));

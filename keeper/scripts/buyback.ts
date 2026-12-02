@@ -2,23 +2,28 @@
 // by the program via CPI (the buyback PDA signs). On-chain checks bound any loss:
 // per-call size cap, min-out, and post-graduation a pool-reserve price guard.
 //
-//   RPC_URL=... KEYPAIR=keeper.json TOKEN_MINT=... node scripts/buyback.ts [--lamports N] [--slippage-bps 100]
+//   RPC_URL=... KEYPAIR=keeper.json TOKEN_MINT=... node scripts/buyback.ts [--lamports N] [--slippage-bps 100] [--via jupiter|pumpswap]
+//
+//   --via pumpswap (post-graduation): routes straight into the canonical PumpSwap pool.
+//     Requires the admin to have run set_router(PumpSwap) and max_slippage_bps ≈ 2000.
+//     min-out comes from simulating the exact tx (PumpSwap pricing isn't raw-reserve CP).
 //
 // ⚠ Send through a private / MEV-protected path (Jito bundle or a protected RPC)
 //   so the swap can't be sandwiched. JUP_API endpoints change — check Jupiter docs.
 import { parseArgs } from "node:util";
 import {
-  AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, TransactionMessage, VersionedTransaction,
+  AddressLookupTableAccount, ComputeBudgetProgram, PublicKey, Transaction, TransactionMessage, VersionedTransaction,
 } from "@solana/web3.js";
+import { buildBuybackViaPumpSwap } from "../src/pumpswap.ts";
 import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ata, canonicalPool, connect, env, pdas, spendableLamports, tokenProgramOf, toBN, wsolAta } from "../src/chain.ts";
 
 const JUP = env("JUP_API", "https://lite-api.jup.ag/swap/v1");
 const { values } = parseArgs({
-  options: { lamports: { type: "string" }, "slippage-bps": { type: "string", default: "100" } },
+  options: { lamports: { type: "string" }, "slippage-bps": { type: "string", default: "100" }, via: { type: "string", default: "jupiter" } },
 });
 
-const { connection, signer, tokenomics } = connect();
+const { connection, signer, provider, tokenomics } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
 const P = pdas(tokenomics.programId);
@@ -31,6 +36,19 @@ if (amount > cap) amount = cap;
 if (amount > available) amount = available;
 if (amount < 10_000_000n) {
   console.log(`only ${amount} lamports available — skipping`);
+  process.exit(0);
+}
+
+if (values.via === "pumpswap") {
+  const b = await buildBuybackViaPumpSwap(provider, tokenomics, signer.publicKey, mint, tokenProgram, amount, Number(values["slippage-bps"]));
+  const sig = await provider.sendAndConfirm(
+    new Transaction().add(
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
+      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Number(env("PRIORITY_MICROLAMPORTS", "50000")) }),
+      b.ix,
+    ),
+  );
+  console.log(`bought ≥${b.minOut} (simulated ${b.expectedOut}) tokens for ${amount} lamports via PumpSwap: ${sig}`);
   process.exit(0);
 }
 

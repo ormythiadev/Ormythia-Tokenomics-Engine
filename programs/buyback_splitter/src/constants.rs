@@ -72,7 +72,11 @@ pub const DATA_URI_LEN: usize = 96;
 // Safety bounds for admin-settable parameters
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub const MAX_SLIPPAGE_BPS_CAP: u16 = 2_000;
+/// Upper bound for the post-graduation price guard. Live PumpSwap pays ~16% less than a
+/// fee-less constant-product quote on raw vault balances (verified on mainnet), so the
+/// guard tolerance must be set per pool (≈2000 bps). Tight protection comes from the
+/// keeper's fresh-quote `min_tokens_out`, `max_swap_lamports`, and private submission.
+pub const MAX_SLIPPAGE_BPS_CAP: u16 = 3_000;
 pub const MIN_SLIPPAGE_BPS: u16 = 10;
 pub const MIN_WEEKLY_INTERVAL: i64 = 24 * 60 * 60;
 pub const MIN_DAILY_INTERVAL: i64 = 60 * 60;
