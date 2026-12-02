@@ -18,3 +18,11 @@ keeper/ops/*.env
 
 # encrypted secrets vaults (the real one lives in ~/.config/ormythia/, outside the repo)
 *.enc
+
+# never commit keys or secrets (belt and braces; the real ones live in the encrypted vault)
+id.json
+**/*-keypair.json
+**/*.keypair.json
+.env
+.env.*
+!*.env.example

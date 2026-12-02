@@ -31,6 +31,7 @@ node scripts/vault.ts list        # names + masked values
 node scripts/vault.ts server-env keeper    # prints /etc/tokenomics/keeper.env, filled in, to paste on the server
 node scripts/vault.ts run --role launch --keypair DEPLOY -- node scripts/launch.ts preflight --config launch.config.json
 ```
+- **Commit guard:** after cloning, run `git config core.hooksPath .githooks` once. A pre-commit check then refuses any commit containing a private key, an RPC API key or a webhook token.
 - **Encryption:** AES-256-GCM with a key derived from your passphrase by scrypt. The file is `~/.config/ormythia/vault.enc`, readable only by you. A wrong passphrase or any tampering is detected.
 - **Recovery:** if the passphrase is lost, the vault can't be recovered. Back up the file, and separately keep offline backups of keypairs.
 - **Keypairs:** `import-keypair DEPLOY ~/.config/solana/id.json` stores the deploy key encrypted. `run --keypair DEPLOY` writes it only to a RAM-backed temp file for that one command and deletes it afterwards. Once the vault holds the deploy key and you have an offline backup, you can remove the plaintext `id.json`.
