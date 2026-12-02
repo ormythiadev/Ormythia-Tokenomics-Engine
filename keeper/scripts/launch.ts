@@ -17,6 +17,12 @@
 //   timelock-propose / timelock-execute   after launch: every multisig action must wait
 //                   `squads.postLaunchTimeLockSeconds` (default 48h) before it can execute
 //   finalize        PERMANENTLY freeze both programs (needs --i-understand-this-is-permanent)
+// Hand the treasury and the DAO to token holders (any time after launch; each *-propose → approve
+// in Squads → *-execute, and each waits the multisig's 48h time lock):
+//   dao-governance-propose / -execute     create the DAO's governance (voting rules from config.dao.vote)
+//   dao-nominate-propose / -execute       nominate that governance as treasury-lock authority (7-day notice)
+//   dao-accept-ix                         print the accept instruction for a DAO proposal (after 7 days)
+//   dao-realm-authority-propose / -execute   the DAO governs its own Realm (last step)
 //   preflight       mainnet readiness checks (run before every launch step; refuses on problems)
 //   status          print everything
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,8 +32,8 @@ import { parseArgs } from "node:util";
 import { BN, Program } from "@anchor-lang/core";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, type TransactionInstruction } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { getRealm } from "@solana/spl-governance";
-import { createRealmIxs } from "../src/realm.ts";
+import { getRealm, serializeInstructionToBase64 } from "@solana/spl-governance";
+import { createGovernanceIxs, createRealmIxs, setRealmAuthorityIx } from "../src/realm.ts";
 import { connect, loadKeypair, pdas } from "../src/chain.ts";
 import { sharingConfigOf, PUMP_FEES_PROGRAM, PUMP_PROGRAM } from "../src/pumpfees.ts";
 import * as sq from "../src/squads.ts";
@@ -43,7 +49,8 @@ const { positionals, values } = parseArgs({
 });
 const step = positionals[0];
 const cfg = JSON.parse(readFileSync(values.config!, "utf8"));
-const { connection, signer: launcher, provider, tokenomics } = connect();
+const { connection, signer: launcher, provider, tokenomics, locks } = connect();
+const TREASURY_LOCK = new PublicKey("Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa");
 const statePath = values.state ?? `launch-state.${cfg.cluster}.json`;
 const state: Record<string, any> = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : {};
 const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2));
@@ -126,7 +133,12 @@ switch (step) {
 
   case "approve": {
     const multisigPda = new PublicKey(need("multisig"));
-    const index = BigInt(positionals[1] ?? need("coinTx"));
+    // default: the NEWEST launch proposal (coin → handover → time lock), never a stale one
+    const latest = ["realmAuthTx", "nominateTx", "governanceTx", "timelockTx", "handoverTx", "coinTx"]
+      .map((k) => state[k]).filter(Boolean).map(BigInt).sort((a, b) => (a > b ? -1 : 1))[0];
+    if (!positionals[1] && !latest) throw new Error("no proposal yet - run a *-propose step first");
+    const index = BigInt(positionals[1] ?? latest);
+    log(`approving proposal #${index}`);
     for (const f of (values["voter-keys"] ?? "").split(",").filter(Boolean)) {
       const kp = loadKeypair(f);
       await sq.approve(connection, kp, multisigPda, index);
@@ -215,6 +227,64 @@ switch (step) {
     log(`time lock set: ${await sq.executeConfig(connection, launcher, multisigPda, index)}`);
     const i = await sq.inspect(connection, multisigPda);
     log(`multisig: threshold ${i.threshold}, time lock ${i.timeLock}s`);
+    break;
+  }
+
+  case "dao-governance-propose": {
+    const realm = new PublicKey(need("realm"));
+    const vault = new PublicKey(need("vault"));
+    const v = cfg.dao.vote ?? {};
+    const { governance, ixs } = await createGovernanceIxs(realm, new PublicKey(need("mint")), vault, TREASURY_LOCK, {
+      ...v,
+      minTokensToCreateProposal: v.minTokensToCreateProposal ?? cfg.dao.minCommunityTokensToCreateGovernance,
+    });
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), ixs, { memo: "Create the DAO governance" });
+    Object.assign(state, { governance: governance.toBase58(), governanceTx: index.toString() });
+    save();
+    log(`proposal #${index}: create DAO governance ${governance.toBase58()} (yes ≥ ${v.yesVotePercent ?? 10}% of supply, ${v.votingDays ?? 3}-day votes, ${v.holdUpHours ?? 24}h hold-up)`);
+    break;
+  }
+  case "dao-nominate-propose": {
+    const governance = new PublicKey(need("governance"));
+    const gi = await connection.getAccountInfo(governance);
+    if (!gi) throw new Error("governance not created yet - run dao-governance-execute first");
+    const ix = await (locks.methods as any).proposeTimelockAuthority(governance)
+      .accountsPartial({ timelock: TREASURY_LOCK, authority: new PublicKey(need("vault")) }).instruction();
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "Nominate the DAO as treasury authority" });
+    state.nominateTx = index.toString();
+    save();
+    log(`proposal #${index}: nominate ${governance.toBase58()} as treasury-lock authority (DAO can accept 7 days after execution)`);
+    break;
+  }
+  case "dao-accept-ix": {
+    const governance = new PublicKey(need("governance"));
+    const ix: TransactionInstruction = await (locks.methods as any).acceptTimelockAuthority()
+      .accountsPartial({ timelock: TREASURY_LOCK, newAuthority: governance }).instruction();
+    const lock: any = await (locks.account as any).timeLock.fetch(TREASURY_LOCK);
+    const from = Number(lock.pendingSince) + 7 * 86_400;
+    log(`pending authority: ${lock.pendingAuthority.toBase58()}  acceptable from ${Number(lock.pendingSince) ? new Date(from * 1000).toISOString() : "(not nominated yet)"}`);
+    log("In app.realms.today → your DAO → New proposal → Add instruction → 'Execute custom instruction' → paste:");
+    log(`program ${ix.programId.toBase58()}  accounts ${ix.keys.map((k) => `${k.pubkey.toBase58()}${k.isSigner ? "(signer)" : ""}${k.isWritable ? "(w)" : ""}`).join(", ")}  data(base64) ${ix.data.toString("base64")}`);
+    log(`instruction (base64, Realms format): ${serializeInstructionToBase64(ix)}`);
+    break;
+  }
+  case "dao-realm-authority-propose": {
+    const ix = setRealmAuthorityIx(new PublicKey(need("realm")), new PublicKey(need("vault")), new PublicKey(need("governance")));
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "Realm authority -> DAO governance" });
+    state.realmAuthTx = index.toString();
+    save();
+    log(`proposal #${index}: hand the Realm's authority to the DAO governance`);
+    break;
+  }
+  case "dao-governance-execute":
+  case "dao-nominate-execute":
+  case "dao-realm-authority-execute": {
+    const key = { "dao-governance-execute": "governanceTx", "dao-nominate-execute": "nominateTx", "dao-realm-authority-execute": "realmAuthTx" }[step]!;
+    const multisigPda = new PublicKey(need("multisig"));
+    const index = BigInt(need(key));
+    const status = await sq.proposalStatus(connection, multisigPda, index);
+    if (status !== "Approved") throw new Error(`proposal #${index} is ${status}`);
+    log(`${step}: ${await sq.execute(connection, launcher, multisigPda, index)}`);
     break;
   }
 

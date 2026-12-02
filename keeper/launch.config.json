@@ -1,7 +1,9 @@
 {
   "cluster": "mainnet-beta",
   "squads": {
-    "voters": ["DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy"],
+    "voters": [
+      "DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy"
+    ],
     "threshold": 1,
     "timeLockSeconds": 0,
     "postLaunchTimeLockSeconds": 172800,
@@ -10,11 +12,18 @@
   "coin": {
     "name": "<Coin Name>",
     "symbol": "<TICKER>",
-    "metadataUri": "<https://… metadata JSON (name, symbol, description, image)>"
+    "metadataUri": "<https://\u2026 metadata JSON (name, symbol, description, image)>"
   },
   "dao": {
     "name": "<Coin Name> DAO",
-    "minCommunityTokensToCreateGovernance": "10000000000000"
+    "minCommunityTokensToCreateGovernance": "10000000000000",
+    "vote": {
+      "yesVotePercent": 10,
+      "votingDays": 3,
+      "holdUpHours": 24,
+      "coolOffHours": 12,
+      "minTokensToCreateProposal": "10000000000000"
+    }
   },
   "bots": {
     "keeper": "<keeper hot wallet>",

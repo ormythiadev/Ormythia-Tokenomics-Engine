@@ -21,13 +21,13 @@ all-green. Commands run from `keeper/`.
 
 | Item | SOL |
 |---|---|
-| Program rent: `buyback_splitter` 2.97 + `token_locks` 0.98 (permanent once frozen) | 3.95 |
-| Deploy buffers (temporary, refunded when each deploy completes) | ~4.0 |
+| Program rent: `buyback_splitter` 3.41 + `token_locks` 0.98 (permanent once frozen) | 4.40 |
+| Deploy buffers (temporary, refunded when each deploy completes) | ~4.4 |
 | Squads vault funding (coin + fee-config rent) | 0.1 |
 | Config / vault ATAs / Realm / lock / lookup table / multisig rent + fees | ~0.15 |
 | Publisher wallet | 0.5 |
 | Keeper wallet — the every-minute pipeline costs ~0.04 SOL/day in base fees, ~0.2–0.3 SOL/day with priority fees after graduation; top up monthly | 2 to start (~7–9 per month after graduation) |
-| **Have in the deploy wallet** | **~11 SOL** (it holds 0 SOL on mainnet today) |
+| **Have in the deploy wallet** | **~12 SOL** (it holds 0 SOL on mainnet today) |
 
 Squads charges no multisig creation fee (checked on mainnet).
 
@@ -112,13 +112,29 @@ node scripts/launch.ts finalize --config launch.config.json --i-understand-this-
 ```
 Both programs get upgrade authority **none**. From then on nobody — you, the multisig, anyone — can change any code, ratio, schedule, parameter or address. The watchdog should then be all `OK`.
 
-## Later — hand the treasury to the DAO
+## Later — hand the treasury and the Realm to the DAO
 
-1. In app.realms.today, the DAO creates a **governance** (voting rules) in the pinned Realm.
-2. Squads proposal: `propose_timelock_authority(<that governance address>)`. Holders get 7 days' notice, and the watchdog alerts.
-3. After 7 days, a DAO proposal executes `accept_timelock_authority`. The multisig then has no treasury power at all.
-4. Squads proposal: set the Realm authority to that governance, so the DAO governs itself.
-5. From 2028-01-01, only DAO proposals can withdraw treasury funds.
+All scripted in `launch.ts`. Each `*-propose` creates a Squads proposal → **approve it in app.squads.so as `DkUoDn…`** → wait out the 48h time lock → run `*-execute`. The watchdog alerts on every pending proposal and on the treasury nomination.
+
+1. **Create the DAO's voting rules (governance).** Voting rules come from `dao.vote` in `launch.config.json`: `yesVotePercent` (share of the **full supply** voting yes; default 10), `votingDays` (3), `holdUpHours` (24 between passing and executing), `coolOffHours` (12), `minTokensToCreateProposal` (defaults to `dao.minCommunityTokensToCreateGovernance`). Community-only: no council and no veto, so no key can override holders.
+   ```bash
+   node scripts/launch.ts dao-governance-propose --config launch.config.json
+   node scripts/launch.ts dao-governance-execute --config launch.config.json
+   ```
+2. **Nominate that governance as the treasury-lock authority.** This starts the 7-day public notice; the watchdog shows the acceptance date.
+   ```bash
+   node scripts/launch.ts dao-nominate-propose --config launch.config.json
+   node scripts/launch.ts dao-nominate-execute --config launch.config.json
+   ```
+3. **After 7 days, the DAO accepts.** `node scripts/launch.ts dao-accept-ix --config launch.config.json` prints the instruction (base64, Realms format). In app.realms.today → the DAO → *New proposal* → *Execute custom instruction*, paste it; holders vote; once it passes and the hold-up ends, anyone executes it. From then the multisig has **no** treasury power.
+4. **The DAO governs its own Realm** (last; until now the vault could still change Realm settings):
+   ```bash
+   node scripts/launch.ts dao-realm-authority-propose --config launch.config.json
+   node scripts/launch.ts dao-realm-authority-execute --config launch.config.json
+   ```
+5. From **2028-01-01**, only passed DAO proposals can withdraw treasury SOL.
+
+Rehearsed end to end on a mainnet fork (real Squads, Realms, Pump): steps 1, 2 and 4 executed, step 3's instruction was generated, and the watchdog flagged the nomination. The 7-day wait and the DAO signing the accept are covered by the LiteSVM tests, not by the fork run.
 
 ## Mainnet ops hardening
 
