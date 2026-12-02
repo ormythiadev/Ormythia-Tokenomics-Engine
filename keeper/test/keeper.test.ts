@@ -195,3 +195,19 @@ test("Helius backrun rebate address is added only when enabled, only on Helius",
   assert.equal(withRebateAddress("https://api.mainnet-beta.solana.com", me, { HELIUS_REBATES: "on" } as any), "https://api.mainnet-beta.solana.com");
   assert.equal(withRebateAddress(`${h}&rebate-address=Y`, me, { HELIUS_REBATES: "on" } as any), `${h}&rebate-address=Y`); // explicit wins
 });
+
+test("vault: round-trips, rejects wrong passphrase and tampering, never stores plaintext", async () => {
+  const { seal, open, mask, redact } = await import("../src/vault.ts");
+  const kdf = { N: 2 ** 14, r: 8, p: 1 }; // fast params for the test
+  const s = { HELIUS_KEEPER_API_KEY: "11111111-2222-3333-4444-555555555555", X: "y" };
+  const f = seal(s, "a long passphrase", kdf);
+  assert.ok(!JSON.stringify(f).includes("11111111"));
+  assert.deepEqual(open(f, "a long passphrase"), s);
+  assert.throws(() => open(f, "wrong passphrase!!"), /wrong passphrase/);
+  const ct = Buffer.from(f.ct, "base64");
+  ct[0] ^= 1;
+  assert.throws(() => open({ ...f, ct: ct.toString("base64") }, "a long passphrase"), /wrong passphrase|modified/);
+  assert.notEqual(seal(s, "a long passphrase", kdf).iv, f.iv); // fresh IV every save
+  assert.equal(mask("11111111-2222-3333-4444-555555555555"), "••••••••••••5555");
+  assert.equal(redact("https://x/?api-key=abc&rebate-address=Z", {}), "https://x/?api-key=***&rebate-address=Z");
+});

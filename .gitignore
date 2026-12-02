@@ -15,3 +15,6 @@ keeper/data
 keeper/launch-state.*.json
 keeper/*.keypair.json
 keeper/ops/*.env
+
+# encrypted secrets vaults (the real one lives in ~/.config/ormythia/, outside the repo)
+*.enc
