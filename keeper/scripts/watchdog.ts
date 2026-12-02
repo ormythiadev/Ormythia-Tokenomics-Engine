@@ -5,6 +5,7 @@
 //   RPC_URL=... TOKEN_MINT=... node scripts/watchdog.ts [--state data/watchdog.json]
 //   optional: ALERT_WEBHOOK_URL=<your Discord/Slack webhook> to post alerts
 //             EXPECTED_MULTISIG=<Squads vault> (treasury-lock authority until governance takes over)
+//             MULTISIG=<multisig address> EXPECTED_VOTERS=<a,b> EXPECTED_MIN_TIMELOCK=172800
 //
 // What it can and cannot do: it cannot STOP Pump (or anyone) from changing Pump's programs
 // or using Pump's admin overrides — nothing can. It makes any such change visible within
@@ -105,6 +106,18 @@ else {
   const isGov = authInfo?.owner.toBase58() === "GovER5Lthms3bLBqWub97yVrMmEogzX7xNjdXpPPCVZw";
   const multisig = process.env.EXPECTED_MULTISIG;
   expect(isGov || !multisig || authority.toBase58() === multisig, `treasury lock authority: ${authority.toBase58()}${isGov ? " (DAO governance)" : ""}`, `treasury lock authority is ${authority.toBase58()}, expected multisig ${multisig} or our DAO governance`);
+}
+
+// ── 4. Squads multisig: configuration + any pending proposal (MULTISIG=<multisig address>) ──
+if (process.env.MULTISIG) {
+  const { inspect } = await import("../src/squads.ts");
+  const i = await inspect(connection, new PublicKey(process.env.MULTISIG));
+  const voters = i.members.filter((m) => m.vote).map((m) => m.key);
+  const want = (process.env.EXPECTED_VOTERS ?? "").split(",").filter(Boolean);
+  if (want.length) expect(voters.length === want.length && want.every((v) => voters.includes(v)), `multisig voters: ${voters.join(", ")}`, `MULTISIG VOTERS CHANGED: ${voters.join(", ")}`);
+  const minLock = Number(process.env.EXPECTED_MIN_TIMELOCK ?? "0");
+  expect(i.timeLock >= minLock, `multisig: threshold ${i.threshold}, time lock ${i.timeLock}s`, `multisig time lock is ${i.timeLock}s (expected ≥ ${minLock}s)`);
+  for (const p of i.pending) alerts.push(`multisig proposal #${p.index} is ${p.status} — review it in app.squads.so before its time lock expires`);
 }
 
 // ── report ──

@@ -1,9 +1,10 @@
 {
   "cluster": "mainnet-beta",
   "squads": {
-    "voters": ["<your voter wallet 1>", "<your voter wallet 2>", "<your voter wallet 3>"],
-    "threshold": 2,
+    "voters": ["<voter wallet>"],
+    "threshold": 1,
     "timeLockSeconds": 0,
+    "postLaunchTimeLockSeconds": 172800,
     "vaultFundingSol": 0.1
   },
   "coin": {

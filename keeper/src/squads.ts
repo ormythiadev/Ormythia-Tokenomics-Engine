@@ -143,3 +143,41 @@ export function ephemeralSigner(multisigPda: PublicKey, index: bigint, n = 0): P
   const [transactionPda] = multisig.getTransactionPda({ multisigPda, index });
   return multisig.getEphemeralSignerPda({ transactionPda, ephemeralSignerIndex: n })[0];
 }
+
+/** Proposer creates a config transaction setting the vault time lock (seconds) + its proposal. */
+export async function proposeSetTimeLock(connection: Connection, proposer: Keypair, multisigPda: PublicKey, seconds: number): Promise<bigint> {
+  const index = await nextTransactionIndex(connection, multisigPda);
+  const createIx = multisig.instructions.configTransactionCreate({
+    multisigPda,
+    transactionIndex: index,
+    creator: proposer.publicKey,
+    actions: [{ __kind: "SetTimeLock", newTimeLock: seconds }],
+    memo: `Set time lock to ${seconds}s`,
+  });
+  const proposalIx = multisig.instructions.proposalCreate({ multisigPda, transactionIndex: index, creator: proposer.publicKey });
+  await sendV0(connection, proposer, [createIx, proposalIx]);
+  return index;
+}
+
+export async function executeConfig(connection: Connection, proposer: Keypair, multisigPda: PublicKey, index: bigint) {
+  const ix = multisig.instructions.configTransactionExecute({ multisigPda, transactionIndex: index, member: proposer.publicKey, rentPayer: proposer.publicKey });
+  return sendV0(connection, proposer, [ix]);
+}
+
+/** Threshold, members and time lock, plus any proposals not yet executed/cancelled. */
+export async function inspect(connection: Connection, multisigPda: PublicKey) {
+  const ms = await multisig.accounts.Multisig.fromAccountAddress(connection, multisigPda, "confirmed");
+  const members = ms.members.map((m) => ({
+    key: m.key.toBase58(),
+    vote: Permissions.has(m.permissions, Permission.Vote),
+    initiate: Permissions.has(m.permissions, Permission.Initiate),
+    execute: Permissions.has(m.permissions, Permission.Execute),
+  }));
+  const pending: { index: bigint; status: string }[] = [];
+  const last = BigInt(ms.transactionIndex.toString());
+  for (let i = last; i > 0n && i > last - 20n; i--) {
+    const s = await proposalStatus(connection, multisigPda, i);
+    if (s === "Active" || s === "Approved" || s === "Draft") pending.push({ index: i, status: s });
+  }
+  return { threshold: ms.threshold, timeLock: ms.timeLock, configAuthority: ms.configAuthority.toBase58(), members, pending };
+}

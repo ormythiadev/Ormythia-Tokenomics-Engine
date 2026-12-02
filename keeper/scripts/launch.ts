@@ -14,6 +14,8 @@
 //   realm           create the token holders' Realms DAO (community token = the coin; authority = vault)
 //   treasury        create the treasury lock (2028-01-01, pinned to the Realm, authority = vault) + set_treasury
 //   handover-propose / handover-execute   make the vault the buyback_splitter admin
+//   timelock-propose / timelock-execute   after launch: every multisig action must wait
+//                   `squads.postLaunchTimeLockSeconds` (default 48h) before it can execute
 //   finalize        PERMANENTLY freeze both programs (needs --i-understand-this-is-permanent)
 //   status          print everything
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -203,6 +205,27 @@ switch (step) {
     break;
   }
 
+  case "timelock-propose": {
+    const multisigPda = new PublicKey(need("multisig"));
+    const secs = cfg.squads.postLaunchTimeLockSeconds ?? 172_800;
+    const index = await sq.proposeSetTimeLock(connection, launcher, multisigPda, secs);
+    state.timelockTx = index.toString();
+    save();
+    log(`proposal #${index}: set Squads time lock to ${secs}s → approve in Squads, then launch.ts timelock-execute`);
+    break;
+  }
+
+  case "timelock-execute": {
+    const multisigPda = new PublicKey(need("multisig"));
+    const index = BigInt(need("timelockTx"));
+    const status = await sq.proposalStatus(connection, multisigPda, index);
+    if (status !== "Approved") throw new Error(`proposal #${index} is ${status}`);
+    log(`time lock set: ${await sq.executeConfig(connection, launcher, multisigPda, index)}`);
+    const i = await sq.inspect(connection, multisigPda);
+    log(`multisig: threshold ${i.threshold}, time lock ${i.timeLock}s`);
+    break;
+  }
+
   case "finalize": {
     if (!values["i-understand-this-is-permanent"]) throw new Error("this permanently freezes both programs; re-run with --i-understand-this-is-permanent");
     for (const id of ["3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE", tokenomics.programId.toBase58()]) {
@@ -216,6 +239,12 @@ switch (step) {
 
   case "status": {
     console.log(JSON.stringify(state, null, 2));
+    if (state.multisig) {
+      const i = await sq.inspect(connection, new PublicKey(state.multisig));
+      log(`multisig: threshold ${i.threshold}, time lock ${i.timeLock}s, config authority ${i.configAuthority}`);
+      for (const m of i.members) log(`  member ${m.key}  vote=${m.vote} initiate=${m.initiate} execute=${m.execute}`);
+      for (const p of i.pending) log(`  PENDING proposal #${p.index}: ${p.status}`);
+    }
     if (state.realm) {
       const r = await getRealm(connection, new PublicKey(state.realm));
       log(`realm authority: ${r.account.authority?.toBase58() ?? "none"}  community mint: ${r.account.communityMint.toBase58()}`);
