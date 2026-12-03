@@ -188,12 +188,17 @@ if (!reg.finalized) {
 }
 const owed = BigInt(reg.totalDeposited.toString()) / 50n - BigInt(reg.claimed[nftIndex].toString());
 const nb = await lamports(signer.publicKey);
-await T.methods
+const dripSig = await T.methods
   .claimNftDrip(nftIndex)
   .accountsPartial({ holder: signer.publicKey, nftMint, nftToken: ata(signer.publicKey, nftMint, tp) })
   .rpc();
-const gained = (await lamports(signer.publicKey)) - nb + 5000n; // + tx fee
-check("NFT #0 drip = reserve / 50 (0.2%)", gained === owed, `got ${gained} expected ${owed} lamports`);
+// add back the ACTUAL fee paid (base + priority fee), read from the transaction itself
+const dripTx = await connection.getTransaction(dripSig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+const fee = BigInt(dripTx?.meta?.fee ?? 0);
+const gained = (await lamports(signer.publicKey)) - nb + fee;
+const regAfter = await T.account.nftRegistry.fetch(P.nftRegistry, "confirmed");
+const recorded = BigInt(regAfter.claimed[nftIndex].toString()) - BigInt(reg.claimed[nftIndex].toString());
+check("NFT #0 drip = reserve / 50 (0.2%)", gained === owed && recorded === owed, `got ${gained} (on-chain record ${recorded}, fee ${fee}) expected ${owed} lamports`);
 let dripTwice = false;
 try {
   await T.methods.claimNftDrip(nftIndex).accountsPartial({ holder: signer.publicKey, nftMint, nftToken: ata(signer.publicKey, nftMint, tp) }).rpc();
