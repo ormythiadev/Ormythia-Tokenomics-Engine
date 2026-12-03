@@ -1,4 +1,6 @@
 // Shared on-chain helpers for the keeper scripts.
+import dns from "node:dns";
+import net from "node:net";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { AnchorProvider, BN, Program, Wallet } from "@anchor-lang/core";
@@ -7,6 +9,11 @@ import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@s
 import { installPriorityFees, withRebateAddress } from "./fees.ts";
 
 export { BN };
+
+// Always connect over IPv4. Helius' "Allowed IPs" list holds the server's IPv4 address; servers
+// that also have IPv6 (Hetzner does) would otherwise reach Helius over IPv6 at random and get 403.
+dns.setDefaultResultOrder("ipv4first");
+net.setDefaultAutoSelectFamily(false);
 
 const root = (p: string) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
 /** Program IDL: the fresh build in target/idl when present (dev), else the committed copy in idls/
