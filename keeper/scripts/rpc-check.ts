@@ -6,7 +6,7 @@
 // estimates work (when on Helius) and what the capped fee per transaction will be; the signer
 // wallet loads and has SOL; the program config exists for TOKEN_MINT and lists this wallet's role.
 import { PublicKey, SystemProgram } from "@solana/web3.js";
-import { connect, pdas } from "../src/chain.ts";
+import { chainNow, connect, pdas } from "../src/chain.ts";
 import { cappedPrice, heliusEstimate, isHelius } from "../src/fees.ts";
 
 const { connection, signer, tokenomics } = connect();
@@ -20,10 +20,9 @@ const genesis = await connection.getGenesisHash();
 const ms = Date.now() - t0;
 const cluster = { "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d": "mainnet-beta", EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG: "devnet" }[genesis] ?? `unknown (${genesis})`;
 ok(`RPC ${url} → ${cluster}, ${ms} ms`);
-const slot = await connection.getSlot("confirmed");
-const bt = await connection.getBlockTime(slot);
-const lag = bt ? Math.round(Date.now() / 1000 - bt) : NaN;
-(lag < 30 ? ok : fail)(`node in sync: confirmed slot ${slot} is ${lag}s old`);
+const now = await chainNow(connection);
+const lag = now.slot ? Math.round(Date.now() / 1000 - now.time) : NaN;
+(lag < 30 ? ok : fail)(`node in sync: slot ${now.slot} is ${lag}s old`);
 
 if (isHelius(connection.rpcEndpoint)) {
   const est = await heliusEstimate(connection, [SystemProgram.programId, pdas(tokenomics.programId).revenue]);
@@ -37,7 +36,9 @@ if (isHelius(connection.rpcEndpoint)) {
 } else ok(`not a Helius URL: fixed priority fee ${cappedPrice(null, 200_000)} µlamports/CU (PRIORITY_MICROLAMPORTS), capped per tx`);
 
 const bal = (await connection.getBalance(signer.publicKey)) / 1e9;
-(bal >= 0.1 ? ok : fail)(`wallet ${signer.publicKey.toBase58()} has ${bal} SOL`);
+const readOnly = /readonly/.test(process.env.KEYPAIR ?? ""); // the watchdog never signs
+if (readOnly) ok(`read-only role (throwaway key ${signer.publicKey.toBase58()}, never signs — no SOL needed)`);
+else (bal >= 0.1 ? ok : fail)(`wallet ${signer.publicKey.toBase58()} has ${bal} SOL`);
 
 const mint = process.env.TOKEN_MINT;
 if (!mint || mint.startsWith("<")) fail("TOKEN_MINT not set");

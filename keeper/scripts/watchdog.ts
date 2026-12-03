@@ -19,7 +19,7 @@ import { Program } from "@anchor-lang/core";
 import { PublicKey } from "@solana/web3.js";
 import { readFileSync as rf } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { canonicalPool, connect, env, pdas, tokenProgramOf } from "../src/chain.ts";
+import { canonicalPool, chainNow, connect, env, pdas, tokenProgramOf } from "../src/chain.ts";
 import { PUMP_AMM_PROGRAM, PUMP_FEES_PROGRAM, PUMP_PROGRAM, sharingConfigOf } from "../src/pumpfees.ts";
 
 const { values } = parseArgs({ options: { state: { type: "string", default: "data/watchdog.json" } } });
@@ -215,9 +215,7 @@ let revenueNow: string | undefined;
     const [oraclePda] = PublicKey.findProgramAddressSync([Buffer.from("oracle")], tokenomics.programId);
     const o: any = await (tokenomics.account as any).priceOracle.fetchNullable(oraclePda);
     const last = o ? Math.max(0, ...o.obs.slice(0, o.count).map((x: any) => Number(x.ts))) : 0;
-    const slot = await connection.getSlot("confirmed");
-    const chainNow = (await connection.getBlockTime(slot)) ?? Math.floor(Date.now() / 1000);
-    const age = chainNow - last;
+    const age = (await chainNow(connection)).time - last;
     const maxAge = Number(process.env.MAX_ORACLE_AGE_SECS ?? "600");
     expect(age <= maxAge, `keeper pipeline alive: last oracle sample ${age}s ago`, `KEEPER PIPELINE STALLED: last oracle sample ${last ? `${Math.round(age / 60)} min` : "never"} ago (> ${maxAge / 60} min) — check the keeper server (systemctl status tokenomics-pipeline.timer)`);
   }

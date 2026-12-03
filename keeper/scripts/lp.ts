@@ -11,7 +11,7 @@ import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { buildGuardedPumpSwapBuy, headroomBuyLamports, lpRebalanceExactSol, maxSwapForPool, pumpAmm } from "../src/pumpswap.ts";
 import { tokenPrice } from "../src/price.ts";
 import {
-  ata, canonicalPool, connect, env, pdas, spendableLamports, tokenAmount, tokenProgramOf, toBN, wsolAta,
+  ata, chainNow as chainNowOf, canonicalPool, connect, env, pdas, spendableLamports, tokenAmount, tokenProgramOf, toBN, wsolAta,
 } from "../src/chain.ts";
 
 const { values } = parseArgs({ options: { "slippage-bps": { type: "string", default: "100" } } });
@@ -82,7 +82,7 @@ console.log("LP added and burned:", sig);
   // one swap (buyback OR rebalance) per minute on-chain; the buyback has priority
   const ops: any = await (tokenomics.account as any).opsState.fetchNullable(P.ops);
   const lastSwap = ops ? Math.max(Number(ops.lastBuybackTs), Number(ops.lastRebalanceTs)) : 0;
-  const chainNow = (await connection.getBlockTime(await connection.getSlot())) ?? 0;
+  const chainNow = (await chainNowOf(connection)).time;
   const tpNow = await tokenPrice(provider, tokenomics, mint);
   const lpSol = (await spendableLamports(connection, P.lp)) + (await tokenAmount(connection, wsolAta(P.lp)));
   const lpTok = await tokenAmount(connection, ata(P.lp, mint, tokenProgram));

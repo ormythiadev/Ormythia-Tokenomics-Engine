@@ -151,9 +151,12 @@ function renderEnv(s: Secrets, role: string, args: string[]): string {
       e[m[1]] = m[2];
     }
   });
+  const OPTIONAL = new Set(["ALERT_WEBHOOK_URL"]); // blank = alerts go to the server log only
   const lines = tpl.split("\n").map((l) => {
     const m = l.match(/^([A-Z_]+)=/);
-    return m && e[m[1]] !== undefined ? `${m[1]}=${e[m[1]]}` : l;
+    if (m && e[m[1]] !== undefined) return `${m[1]}=${e[m[1]]}`;
+    if (m && OPTIONAL.has(m[1])) return `${m[1]}=`;
+    return l;
   });
   const present = new Set(lines.map((l) => l.match(/^([A-Z_]+)=/)?.[1]).filter(Boolean));
   for (const [k, v] of Object.entries(e)) if (!present.has(k) && args.includes(`${k}=${v}`)) lines.push(`${k}=${v}`);

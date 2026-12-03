@@ -36,6 +36,25 @@ export function connect(keypairEnv = "KEYPAIR") {
   return { connection, signer, provider, tokenomics, locks };
 }
 
+/** Cluster time (unix s) of the newest block the RPC can describe. The very newest confirmed slot's
+ * block is sometimes not available yet ("Block not available for slot"), so step back a few slots,
+ * then fall back to the finalized slot. Never throws. */
+export async function chainNow(connection: Connection): Promise<{ slot: number; time: number }> {
+  try {
+    const slot = await connection.getSlot("confirmed");
+    for (let s = slot; s > slot - 8; s--) {
+      try {
+        const t = await connection.getBlockTime(s);
+        if (t) return { slot: s, time: t };
+      } catch { /* skipped or not yet available: try the previous slot */ }
+    }
+    const f = await connection.getSlot("finalized");
+    const t = await connection.getBlockTime(f);
+    if (t) return { slot: f, time: t };
+  } catch { /* RPC trouble: fall through */ }
+  return { slot: 0, time: Math.floor(Date.now() / 1000) };
+}
+
 export const SEEDS = {
   config: "config",
   revenue: "revenue",
