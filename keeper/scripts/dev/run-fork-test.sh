@@ -7,4 +7,6 @@ cd "$(dirname "$0")/../.."
 exec node scripts/vault.ts run --keypair DEPLOY -- sh -c '
   export RPC_URL=http://127.0.0.1:18899 TOKEN_MINT=${TOKEN_MINT:-HzJoYBpLAVqJ9waeVZkBgDj9RCKtxd3gDYb1kC5ipump} MIN_SPLIT_LAMPORTS=1
   export KEEPER=$(solana-keygen pubkey "$KEYPAIR") PUBLISHER=$(solana-keygen pubkey "$KEYPAIR")
+  # the fork faucet funds whatever --mint was; make sure the deploy wallet has test SOL
+  solana airdrop -u "$RPC_URL" 1000 "$KEEPER" >/dev/null 2>&1 || true
   node scripts/dev/fork-test.ts 2>&1 | grep -v bindings | grep -E "PASS|FAIL|CHECKS|Error"'
