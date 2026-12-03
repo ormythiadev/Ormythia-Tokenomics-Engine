@@ -1,9 +1,8 @@
 [Unit]
-Description=Hourly holder snapshot (for weekly scoring)
+Description=Holder snapshot every 10 minutes (balances for the hourly TWAB)
 
 [Timer]
-OnCalendar=*-*-* *:05:00
-RandomizedDelaySec=60
+OnCalendar=*-*-* *:00/10:00
 Persistent=true
 
 [Install]

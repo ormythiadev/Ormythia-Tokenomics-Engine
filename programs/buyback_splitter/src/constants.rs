@@ -60,9 +60,13 @@ pub const AIRDROP_TOKEN_BPS: u64 = 5_000;
 // Distribution kinds
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Weekly game rewards: project TOKENS from the rewards vault (scored on game data only).
 pub const KIND_WEEKLY: u8 = 0;
+/// Daily website-connect airdrop: TOKENS from the airdrop vault.
 pub const KIND_DAILY: u8 = 1;
-pub const NUM_KINDS: usize = 2;
+/// Hourly holder rewards: SOL from the rewards vault (scored on holdings × holding age).
+pub const KIND_HOURLY: u8 = 2;
+pub const NUM_KINDS: usize = 3;
 
 /// Account creation via CPI is capped at 10 KiB; the claim bitmap must fit beneath that.
 pub const MAX_LEAVES: u32 = 78_000;
@@ -78,24 +82,30 @@ pub const MAX_SLIPPAGE_BPS_CAP: u16 = 3_000;
 pub const MIN_SLIPPAGE_BPS: u16 = 10;
 pub const MIN_WEEKLY_INTERVAL: i64 = 24 * 60 * 60;
 pub const MIN_DAILY_INTERVAL: i64 = 60 * 60;
+/// A few minutes of slack so an hourly timer that fires slightly early isn't refused.
+pub const MIN_HOURLY_INTERVAL: i64 = 55 * 60;
 pub const MAX_CHALLENGE_PERIOD: i64 = 3 * 24 * 60 * 60;
-/// Minimum veto window before a published root becomes claimable [weekly, daily].
-pub const MIN_CHALLENGE_PERIOD: [i64; 2] = [24 * 60 * 60, 6 * 60 * 60];
-/// Max share of a vault's FREE (uncommitted) balance one root may pay out [weekly, daily].
+/// Minimum veto window before a published root becomes claimable [weekly, daily, hourly].
+pub const MIN_CHALLENGE_PERIOD: [i64; NUM_KINDS] = [24 * 60 * 60, 6 * 60 * 60, 60 * 60];
+/// Max share of a vault's FREE (uncommitted) balance one root may pay out [weekly, daily, hourly].
+/// Hourly: up to 75% of the free SOL per root (the project's choice: pay out most of what
+/// accrued each hour). The 1h veto window + watchdog are the guard against a bad root.
 /// Even a stolen publisher key can't empty a vault in one go; with the veto window the
 /// multisig can revoke a bad root before anything is claimable.
-pub const MAX_PAYOUT_BPS: [u64; 2] = [5_000, 500];
-pub const MIN_CLAIM_WINDOW: i64 = 7 * 24 * 60 * 60;
+pub const MAX_PAYOUT_BPS: [u64; NUM_KINDS] = [5_000, 500, 7_500];
+/// Minimum time claims stay open [weekly, daily, hourly]. Hourly SOL is pushed to holders right
+/// after its veto window, so a shorter window keeps fewer hourly accounts (and their rent) open.
+pub const MIN_CLAIM_WINDOW: [i64; NUM_KINDS] = [7 * 24 * 60 * 60, 7 * 24 * 60 * 60, 2 * 24 * 60 * 60];
 pub const MAX_CLAIM_WINDOW: i64 = 365 * 24 * 60 * 60;
 /// Max size of one buyback / LP-rebalance swap as a share of the pool's EFFECTIVE quote
 /// reserve (1% ≈ 2% price impact). Keeps our own swaps inside the oracle band and caps
 /// what a compromised keeper could extract by sandwiching a large swap.
 pub const MAX_SWAP_POOL_BPS: u64 = 100;
-/// Minimum seconds between two buybacks, and between two LP rebalances: once a minute
-/// (55 s so a once-a-minute scheduler with a few seconds of jitter never skips a run).
-/// Combined with the 1%-of-pool size cap and the oracle band, this paces buybacks as many
-/// small swaps; the oracle pauses them if consecutive buys push price >5% from the median.
-pub const SWAP_COOLDOWN_SECS: i64 = 55;
+/// Minimum seconds between two swaps (buyback or LP rebalance, shared): one every 5 minutes
+/// (295 s so a 5-minute scheduler with a few seconds of jitter never skips a run).
+/// Combined with the 1%-of-pool size cap and the oracle band, this paces buybacks as small
+/// swaps; the oracle pauses them if buys push the price >5% from its 30-minute median.
+pub const SWAP_COOLDOWN_SECS: i64 = 295;
 #[constant]
 pub const OPS_SEED: &[u8] = b"ops";
 #[constant]

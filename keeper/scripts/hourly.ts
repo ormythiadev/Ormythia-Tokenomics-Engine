@@ -1,0 +1,175 @@
+// Hourly holder rewards (SOL from the rewards vault). Runs every hour on the publisher server
+// (tokenomics-hourly.timer), a few minutes after the hour:
+//   1. push    — pay every hourly root whose 1h veto window has passed (still unclaimed leaves)
+//   2. publish — score the hour that just ended (TWAB × age bracket, see src/scoring.ts), build the
+//                merkle tree, upload the data file (PINATA_JWT or DATA_PUBLISH_DIR/DATA_PUBLIC_URL),
+//                and publish the root. Claims open 1h later; the next run pushes them.
+// Amounts below HOURLY_MIN_SOL carry over to later hours (data/hourly-carry.json).
+// Gas self-balancing: each root also tops the keeper and publisher wallets back up toward
+// KEEPER_TARGET_SOL (2) / PUBLISHER_TARGET_SOL (0.5), at most BOT_TOPUP_MAX_SOL (0.05) each per
+// hour, from the same SOL — listed in the data file, capped by the watchdog. BOT_TOPUP=off disables.
+// (The keeper also sweeps anything above KEEPER_SWEEP_ABOVE_SOL back into revenue.)
+//
+//   node scripts/hourly.ts [--dir data] [--no-publish] [--no-push]
+// Env: TOKEN_MINT, HOURLY_SOL_BPS (share of the vault's free SOL paid per hour; default 7500, the
+//      on-chain cap), HOURLY_MIN_SOL (default 0.001), MIN_TWAB_USD or MIN_TWAB, EXCLUDE_FILE.
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { PublicKey } from "@solana/web3.js";
+import { buildDistribution, type DistributionFile } from "../src/merkle.ts";
+import { pushClaims } from "../src/claims.ts";
+import { uploadJson } from "../src/upload.ts";
+import { tokenUsd } from "../src/price.ts";
+import { DEFAULT_HOURLY, hourlyPayouts, type BalanceEvent } from "../src/scoring.ts";
+import {
+  ata, connect, env, hexToBytes, KIND_HOURLY, pdas, rewardExclusions, spendableLamports, tokenProgramOf, toBN,
+} from "../src/chain.ts";
+
+const { values } = parseArgs({
+  options: {
+    dir: { type: "string", default: process.env.DATA_DIR ?? "data" },
+    "no-publish": { type: "boolean", default: false },
+    "no-push": { type: "boolean", default: false },
+  },
+});
+const dir = values.dir!;
+const outDir = `${dir}/hourly`;
+mkdirSync(outDir, { recursive: true });
+const carryPath = `${dir}/hourly-carry.json`;
+
+const ctx = connect();
+const { connection, signer, tokenomics, provider } = ctx;
+const mint = new PublicKey(env("TOKEN_MINT"));
+const tokenProgram = await tokenProgramOf(connection, mint);
+const P = pdas(tokenomics.programId);
+const now = Math.floor(Date.now() / 1000);
+let failures = 0;
+
+// ── 1. push: pay hourly roots whose veto window has passed ──
+if (!values["no-push"]) {
+  const files = readdirSync(outDir).filter((f) => /^hourly-\d+\.json$/.test(f)).sort((a, b) => Number(a.slice(7, -5)) - Number(b.slice(7, -5)));
+  for (const f of files.slice(-96)) {
+    const dist: DistributionFile = JSON.parse(readFileSync(`${outDir}/${f}`, "utf8"));
+    const acct: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_HOURLY, BigInt(dist.epoch)), "confirmed");
+    if (!acct || acct.numClaimed >= acct.numLeaves) continue; // closed / revoked / fully paid
+    if (Number(acct.claimsOpenAt) > now) continue; // still in its veto window
+    const r = await pushClaims(ctx, dist, mint, tokenProgram);
+    failures += r.failed;
+    console.log(`hourly #${dist.epoch}: pushed ${r.paid}/${r.unclaimed} unpaid leaves${r.failed ? `, ${r.failed} failed (retried next hour)` : ""}`);
+  }
+}
+
+// ── 2. publish the hour that just ended ──
+if (!values["no-publish"]) {
+  const end = Math.floor(now / 3600) * 3600;
+  const config: any = await (tokenomics.account as any).config.fetch(P.config, "confirmed");
+  const epoch = BigInt(config.lastEpoch[KIND_HOURLY].toString()) + 1n;
+  const last = Number(config.lastPublishedAt[KIND_HOURLY]);
+  const minGap = Number(config.params.minEpochInterval[KIND_HOURLY]);
+  const statePath = `${dir}/state.json`;
+  if (now < last + minGap) {
+    console.log(`hourly: already published this hour (#${epoch - 1n})`);
+  } else if (!existsSync(statePath) || now - statSync(statePath).mtimeMs / 1000 > 20 * 60) {
+    // TWAB needs fresh balances: snapshot.ts runs every 10 minutes
+    throw new Error(`holder snapshot is missing or older than 20 min (${statePath}) — is tokenomics-snapshot.timer running?`);
+  } else {
+    const free = (await spendableLamports(connection, P.rewards)) - BigInt(config.rewardsSolCommitted.toString());
+    const bps = BigInt(process.env.HOURLY_SOL_BPS ?? "7500");
+    const budget = free > 0n ? (free * bps) / 10_000n : 0n;
+
+    let minTwab = BigInt(process.env.MIN_TWAB ?? "0");
+    let priceInfo: Record<string, unknown> = {};
+    if (process.env.MIN_TWAB_USD) {
+      const u = await tokenUsd(provider, tokenomics, mint);
+      minTwab = u.usdToRaw(Number(process.env.MIN_TWAB_USD));
+      priceInfo = { minTwabUsd: Number(process.env.MIN_TWAB_USD), usdPerToken: u.usdPerToken, solUsd: u.solUsd, priceSource: u.source };
+    }
+    // ── bot gas top-ups (taken from the hour's budget before holders) ──
+    const sol = (v: string | undefined, d: string) => BigInt(Math.round(Number(v ?? d) * 1e9));
+    const capTop = sol(process.env.BOT_TOPUP_MAX_SOL, "0.05");
+    const bots: [string, PublicKey, bigint][] = [
+      ["keeper", config.keeper, sol(process.env.KEEPER_TARGET_SOL, "2")],
+      ["publisher", signer.publicKey, sol(process.env.PUBLISHER_TARGET_SOL, "0.5")],
+    ].filter(([, k], i, all) => all.findIndex(([, o]) => (o as PublicKey).equals(k as PublicKey)) === i) as [string, PublicKey, bigint][]; // one leaf per wallet
+    // top-ups already published but not yet paid out (their roots are still in the veto window)
+    const pendingTop = new Map<string, bigint>();
+    for (const f of readdirSync(outDir).filter((f) => /^hourly-\d+\.json$/.test(f))) {
+      const prev: any = JSON.parse(readFileSync(`${outDir}/${f}`, "utf8"));
+      if (Number(prev.epoch) < Number(epoch) - 3 || !prev.params?.botTopUps) continue;
+      const a: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_HOURLY, BigInt(prev.epoch)), "confirmed");
+      if (!a || Number(a.claimsOpenAt) <= now) continue; // revoked/closed, or pushed in step 1 above
+      for (const [w, v] of Object.entries(prev.params.botTopUps as Record<string, string>)) pendingTop.set(w, (pendingTop.get(w) ?? 0n) + BigInt(v));
+    }
+    const topUps: { claimant: string; sol: bigint; tokens: bigint }[] = [];
+    let topBudget = budget;
+    if (process.env.BOT_TOPUP !== "off") {
+      for (const [, key, target] of bots) {
+        const have = BigInt(await connection.getBalance(key, "confirmed")) + (pendingTop.get(key.toBase58()) ?? 0n);
+        let amt = target > have ? target - have : 0n;
+        if (amt > capTop) amt = capTop;
+        if (amt > topBudget) amt = topBudget;
+        if (amt >= 100_000n) {
+          topUps.push({ claimant: key.toBase58(), sol: amt, tokens: 0n });
+          topBudget -= amt;
+        }
+      }
+    }
+    const params = {
+      ...DEFAULT_HOURLY,
+      minSolPayout: BigInt(Math.round(Number(process.env.HOURLY_MIN_SOL ?? "0.001") * 1e9)),
+      epochStart: end - 3600,
+      epochEnd: end,
+      minTwab,
+      excluded: [...rewardExclusions(P, mint, tokenProgram, process.env.EXCLUDE_FILE), ...bots.map(([, k]) => k.toBase58())],
+    };
+    const events: BalanceEvent[] = readFileSync(`${dir}/events.jsonl`, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const e = JSON.parse(l);
+        return { wallet: e.wallet, ts: e.ts, balance: BigInt(e.balance) };
+      });
+    const carryIn = new Map<string, bigint>(
+      Object.entries(existsSync(carryPath) ? JSON.parse(readFileSync(carryPath, "utf8")) : {}).map(([k, v]) => [k, BigInt(v as string)]),
+    );
+    const { scored, payouts: holderPayouts, carry } = hourlyPayouts(events, params, topBudget, carryIn);
+    const payouts = [...topUps, ...holderPayouts];
+    if (payouts.length === 0) {
+      console.log(`hourly: nothing to pay this hour (budget ${budget} lamports, ${scored.length} eligible holders, ${carry.size} carrying over)`);
+    } else {
+      const dist = buildDistribution(KIND_HOURLY, epoch, payouts, {
+        ...params,
+        ...priceInfo,
+        hourlySolBps: Number(bps),
+        budget: budget.toString(),
+        // gas top-ups for the bots (capped at BOT_TOPUP_MAX_SOL each; the watchdog checks the cap)
+        botTopUps: Object.fromEntries(topUps.map((t) => [t.claimant, t.sol.toString()])),
+        botTopUpMax: capTop.toString(),
+        minTwab: params.minTwab.toString(),
+        minSolPayout: params.minSolPayout.toString(),
+        carriedIn: Object.fromEntries([...carryIn].map(([k, v]) => [k, v.toString()])),
+        carriedOut: Object.fromEntries([...carry].map(([k, v]) => [k, v.toString()])),
+        scores: scored.map((s) => ({ ...s, twab: s.twab.toString(), endBalance: s.endBalance.toString() })),
+      });
+      const name = `hourly-${epoch}.json`;
+      writeFileSync(`${outDir}/${name}`, JSON.stringify(dist));
+      const uri = await uploadJson(name, dist);
+      await tokenomics.methods
+        .publishDistribution(KIND_HOURLY, toBN(epoch), dist.numLeaves, hexToBytes(dist.root), toBN(BigInt(dist.totalSol)), toBN(0n), uri)
+        .accountsPartial({
+          publisher: signer.publicKey,
+          distribution: P.distribution(KIND_HOURLY, epoch),
+          vault: P.rewards,
+          vaultToken: ata(P.rewards, mint, tokenProgram),
+          tokenMint: mint,
+          tokenProgram,
+        })
+        .rpc();
+      // only now that the root is on-chain do the carried balances move on
+      writeFileSync(carryPath, JSON.stringify(Object.fromEntries([...carry].map(([k, v]) => [k, v.toString()]))));
+      const topSol = topUps.reduce((a, t) => a + t.sol, 0n);
+      console.log(`hourly #${epoch}: ${holderPayouts.length} holders, ${Number(BigInt(dist.totalSol) - topSol) / 1e9} SOL${topSol ? ` + ${Number(topSol) / 1e9} SOL bot gas top-up` : ""} (budget ${Number(budget) / 1e9}), ${carry.size} carrying over → ${uri}`);
+    }
+  }
+}
+if (failures) process.exitCode = 1;

@@ -14,6 +14,8 @@ export interface OnChainDistribution {
 
 export interface VerifyOptions {
   maxLeafShareBps: number; // alert if one claimant gets more than this share of the epoch
+  /** Wallets allowed a fixed amount instead (the bots' hourly gas top-ups): over the limit → alert. */
+  capped?: Map<string, bigint>;
 }
 
 /** Returns a list of problems; empty means the root is exactly what the data file says. */
@@ -51,6 +53,11 @@ export function verifyDistribution(chain: OnChainDistribution, file: Distributio
   const shareBps = Math.max(opts.maxLeafShareBps, Math.ceil(30_000 / (n + 2)));
   const cap = (total: bigint) => (total * BigInt(shareBps)) / 10_000n;
   for (const l of file.leaves) {
+    const limit = opts.capped?.get(l.claimant);
+    if (limit !== undefined) {
+      if (BigInt(l.sol) > limit || BigInt(l.tokens) > 0n) issues.push(`bot ${l.claimant} gets ${Number(BigInt(l.sol)) / 1e9} SOL (gas top-up cap ${Number(limit) / 1e9})`);
+      continue;
+    }
     if (chain.totalSol > 0n && BigInt(l.sol) > cap(chain.totalSol)) issues.push(`${l.claimant} gets ${Number((BigInt(l.sol) * 10_000n) / chain.totalSol) / 100}% of the SOL`);
     if (chain.totalTokens > 0n && BigInt(l.tokens) > cap(chain.totalTokens)) issues.push(`${l.claimant} gets ${Number((BigInt(l.tokens) * 10_000n) / chain.totalTokens) / 100}% of the tokens`);
   }

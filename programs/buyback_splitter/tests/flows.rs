@@ -50,9 +50,9 @@ fn default_params() -> Params {
         max_swap_lamports: 5 * SOL,
         max_slippage_bps: 300,
         allow_pre_graduation_buyback: false,
-        min_epoch_interval: [6 * DAY, 20 * 3600],
-        challenge_period: [24 * 3600, 6 * 3600],
-        claim_window: [90 * DAY, 30 * DAY],
+        min_epoch_interval: [6 * DAY, 20 * 3600, 55 * 60],
+        challenge_period: [24 * 3600, 6 * 3600, 3600],
+        claim_window: [90 * DAY, 30 * DAY, 3 * DAY],
     }
 }
 
@@ -363,7 +363,7 @@ impl Env {
     }
 
     fn vault_for(kind: u8) -> Pubkey {
-        if kind == KIND_WEEKLY { pda(&[REWARDS_SEED]) } else { pda(&[AIRDROP_SEED]) }
+        if kind == KIND_DAILY { pda(&[AIRDROP_SEED]) } else { pda(&[REWARDS_SEED]) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -969,68 +969,106 @@ fn post_graduation_lp_tokens_match_lp_sol() {
 }
 
 #[test]
-fn weekly_rewards_merkle_lifecycle() {
+fn weekly_game_rewards_pay_tokens_only() {
+    let mut env = Env::new();
+    env.initialize();
+    env.fund_revenue(10 * SOL); // → 4.5 SOL to rewards vault (hourly holder SOL, not weekly)
+    env.split().unwrap();
+    env.buy_and_route(4_000_000); // → 1_000_000 tokens to rewards vault
+
+    let players: Vec<Pubkey> = (0..5).map(|_| Keypair::new().pubkey()).collect();
+    let pay: Vec<u64> = vec![200_000, 100_000, 50_000, 20_000, 10_000];
+    let leaves: Vec<[u8; 32]> = players
+        .iter()
+        .zip(&pay)
+        .enumerate()
+        .map(|(i, (h, t))| math::leaf_hash(KIND_WEEKLY, 1, i as u32, h, 0, *t))
+        .collect();
+    let (root, proofs) = build_tree(&leaves);
+    let total_tok: u64 = pay.iter().sum();
+
+    // Weekly is tokens only: any SOL is refused; tokens are capped at 50% of the free balance
+    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 1, total_tok).unwrap_err().contains("WrongPayoutAsset"));
+    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 0, 500_001).is_err(), "weekly token cap 50%");
+    // Wrong epoch is rejected
+    assert!(env.publish(KIND_WEEKLY, 2, 5, root, 0, total_tok).is_err());
+    env.publish(KIND_WEEKLY, 1, 5, root, 0, total_tok).unwrap();
+    assert_eq!(env.config().rewards_token_committed, total_tok);
+    assert_eq!(env.config().rewards_sol_committed, 0);
+
+    // 24h veto window: claims not open yet
+    assert!(env.claim(KIND_WEEKLY, 1, 0, &players[0], 0, pay[0], proofs[0].clone()).is_err());
+    set_clock(&mut env.svm, T0 + 24 * 3600 - 1);
+    assert!(env.claim(KIND_WEEKLY, 1, 0, &players[0], 0, pay[0], proofs[0].clone()).is_err());
+    set_clock(&mut env.svm, T0 + 24 * 3600);
+
+    for i in 0..5 {
+        env.claim(KIND_WEEKLY, 1, i as u32, &players[i], 0, pay[i], proofs[i].clone()).unwrap();
+        assert_eq!(env.lamports(&players[i]), 0, "weekly pays no SOL");
+        assert_eq!(env.token_balance(&ata(&players[i], &env.mint, &spl_token::ID)), pay[i]);
+    }
+    // Double claim / inflated amount / wrong claimant all fail
+    assert!(env.claim(KIND_WEEKLY, 1, 0, &players[0], 0, pay[0], proofs[0].clone()).is_err());
+    assert!(env.claim(KIND_WEEKLY, 1, 1, &players[1], 0, pay[1] * 2, proofs[1].clone()).is_err());
+    let thief = Keypair::new().pubkey();
+    assert!(env.claim(KIND_WEEKLY, 1, 2, &thief, 0, pay[2], proofs[2].clone()).is_err());
+    assert_eq!(env.config().rewards_token_committed, 0);
+
+    // Cadence: next weekly epoch not allowed before 6 days
+    let leaf = math::leaf_hash(KIND_WEEKLY, 2, 0, &players[0], 0, 1);
+    assert!(env.publish(KIND_WEEKLY, 2, 1, leaf, 0, 1).is_err());
+    set_clock(&mut env.svm, T0 + 7 * DAY);
+    env.publish(KIND_WEEKLY, 2, 1, leaf, 0, 1).unwrap();
+}
+
+#[test]
+fn hourly_holder_rewards_pay_sol_only() {
     let mut env = Env::new();
     env.initialize();
     env.fund_revenue(10 * SOL); // → 4.5 SOL to rewards vault
     env.split().unwrap();
-    env.buy_and_route(4_000_000); // → 1_000_000 tokens to rewards vault
+    env.buy_and_route(4_000_000); // → 1_000_000 tokens to rewards vault (weekly, untouched here)
+    let free = 4_500_000_000u64; // the rewards vault's SOL above rent
 
-    let holders: Vec<Pubkey> = (0..5).map(|_| Keypair::new().pubkey()).collect();
-    let pay: Vec<(u64, u64)> = vec![
-        (SOL, 200_000),
-        (SOL / 2, 100_000),
-        (SOL / 4, 50_000),
-        (SOL / 10, 20_000),
-        (SOL / 20, 10_000),
-    ];
+    let holders: Vec<Pubkey> = (0..3).map(|_| Keypair::new().pubkey()).collect();
+    let pay: Vec<u64> = vec![2_000_000_000, 1_000_000_000, 375_000_000]; // 3.375 SOL = exactly 75% of 4.5
     let leaves: Vec<[u8; 32]> = holders
         .iter()
         .zip(&pay)
         .enumerate()
-        .map(|(i, (h, (s, t)))| math::leaf_hash(KIND_WEEKLY, 1, i as u32, h, *s, *t))
+        .map(|(i, (h, s))| math::leaf_hash(KIND_HOURLY, 1, i as u32, h, *s, 0))
         .collect();
     let (root, proofs) = build_tree(&leaves);
-    let total_sol: u64 = pay.iter().map(|p| p.0).sum();
-    let total_tok: u64 = pay.iter().map(|p| p.1).sum();
+    let total: u64 = pay.iter().sum();
+    assert_eq!(total, free / 4 * 3);
 
-    // Over-commit is rejected, and so is anything above 50% of the free balance (4.5 SOL here)
-    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 100 * SOL, total_tok).is_err());
-    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 2_250_000_001, total_tok).is_err(), "weekly SOL cap 50%");
-    assert!(env.publish(KIND_WEEKLY, 1, 5, root, total_sol, 500_001).is_err(), "weekly token cap 50%");
-    // Wrong epoch is rejected
-    assert!(env.publish(KIND_WEEKLY, 2, 5, root, total_sol, total_tok).is_err());
-    env.publish(KIND_WEEKLY, 1, 5, root, total_sol, total_tok).unwrap();
-    assert_eq!(env.config().rewards_sol_committed, total_sol);
+    // SOL only, and at most 75% of the free SOL per hourly root
+    assert!(env.publish(KIND_HOURLY, 1, 3, root, total, 1).unwrap_err().contains("WrongPayoutAsset"));
+    assert!(env.publish(KIND_HOURLY, 1, 3, root, total + 1, 0).unwrap_err().contains("PayoutCapExceeded"));
+    env.publish(KIND_HOURLY, 1, 3, root, total, 0).unwrap();
+    assert_eq!(env.config().rewards_sol_committed, total);
 
-    // 24h veto window: claims not open yet
-    assert!(env.claim(KIND_WEEKLY, 1, 0, &holders[0], pay[0].0, pay[0].1, proofs[0].clone()).is_err());
-    set_clock(&mut env.svm, T0 + 24 * 3600 - 1);
-    assert!(env.claim(KIND_WEEKLY, 1, 0, &holders[0], pay[0].0, pay[0].1, proofs[0].clone()).is_err());
-    set_clock(&mut env.svm, T0 + 24 * 3600);
-
-    for i in 0..5 {
-        env.claim(KIND_WEEKLY, 1, i as u32, &holders[i], pay[i].0, pay[i].1, proofs[i].clone())
-            .unwrap();
-        assert_eq!(env.lamports(&holders[i]), pay[i].0);
-        assert_eq!(env.token_balance(&ata(&holders[i], &env.mint, &spl_token::ID)), pay[i].1);
+    // 1h veto window
+    set_clock(&mut env.svm, T0 + 3600 - 1);
+    assert!(env.claim(KIND_HOURLY, 1, 0, &holders[0], pay[0], 0, proofs[0].clone()).is_err());
+    set_clock(&mut env.svm, T0 + 3600);
+    for i in 0..3 {
+        env.claim(KIND_HOURLY, 1, i as u32, &holders[i], pay[i], 0, proofs[i].clone()).unwrap();
+        assert_eq!(env.lamports(&holders[i]), pay[i]);
+        assert_eq!(env.token_balance(&ata(&holders[i], &env.mint, &spl_token::ID)), 0, "hourly pays no tokens");
     }
-    // Double claim / inflated amount / wrong claimant all fail
-    assert!(env.claim(KIND_WEEKLY, 1, 0, &holders[0], pay[0].0, pay[0].1, proofs[0].clone()).is_err());
-    assert!(env.claim(KIND_WEEKLY, 1, 1, &holders[1], pay[1].0 * 2, pay[1].1, proofs[1].clone()).is_err());
-    let thief = Keypair::new().pubkey();
-    assert!(env.claim(KIND_WEEKLY, 1, 2, &thief, pay[2].0, pay[2].1, proofs[2].clone()).is_err());
-
+    assert!(env.claim(KIND_HOURLY, 1, 0, &holders[0], pay[0], 0, proofs[0].clone()).is_err(), "no double pay");
     let c = env.config();
-    assert_eq!(c.rewards_sol_committed, 0);
-    assert_eq!(c.rewards_token_committed, 0);
-    assert_eq!(c.total_sol_claimed, total_sol);
+    assert_eq!((c.rewards_sol_committed, c.total_sol_claimed), (0, total));
 
-    // Cadence: next weekly epoch not allowed before 6 days
-    let leaf = math::leaf_hash(KIND_WEEKLY, 2, 0, &holders[0], 1, 1);
-    assert!(env.publish(KIND_WEEKLY, 2, 1, leaf, 1, 1).is_err());
-    set_clock(&mut env.svm, T0 + 7 * DAY);
-    env.publish(KIND_WEEKLY, 2, 1, leaf, 1, 1).unwrap();
+    // Cadence: the next hourly root needs ~1h (55 min floor); the weekly token slot is independent
+    let leaf = math::leaf_hash(KIND_HOURLY, 2, 0, &holders[0], 1, 0);
+    set_clock(&mut env.svm, T0 + 54 * 60);
+    assert!(env.publish(KIND_HOURLY, 2, 1, leaf, 1, 0).is_err());
+    set_clock(&mut env.svm, T0 + 55 * 60);
+    env.publish(KIND_HOURLY, 2, 1, leaf, 1, 0).unwrap();
+    let w = math::leaf_hash(KIND_WEEKLY, 1, 0, &holders[0], 0, 1);
+    env.publish(KIND_WEEKLY, 1, 1, w, 0, 1).unwrap();
 }
 
 #[test]

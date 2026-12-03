@@ -3347,8 +3347,8 @@
     },
     {
       "code": 6018,
-      "name": "DailyCannotPaySol",
-      "msg": "Daily airdrops pay tokens only"
+      "name": "WrongPayoutAsset",
+      "msg": "This distribution kind pays the other asset (hourly = SOL only; weekly / daily = tokens only)"
     },
     {
       "code": 6019,
@@ -3730,7 +3730,7 @@
             "type": {
               "array": [
                 "u64",
-                2
+                3
               ]
             }
           },
@@ -3739,7 +3739,7 @@
             "type": {
               "array": [
                 "i64",
-                2
+                3
               ]
             }
           },
@@ -4242,7 +4242,7 @@
             "type": {
               "array": [
                 "i64",
-                2
+                3
               ]
             }
           },
@@ -4254,7 +4254,7 @@
             "type": {
               "array": [
                 "i64",
-                2
+                3
               ]
             }
           },
@@ -4266,7 +4266,7 @@
             "type": {
               "array": [
                 "i64",
-                2
+                3
               ]
             }
           }

@@ -38,8 +38,8 @@ pub enum TokenomicsError {
     EpochTooSoon,
     #[msg("Distribution exceeds uncommitted vault balance")]
     Underfunded,
-    #[msg("Daily airdrops pay tokens only")]
-    DailyCannotPaySol,
+    #[msg("This distribution kind pays the other asset (hourly = SOL only; weekly / daily = tokens only)")]
+    WrongPayoutAsset,
     #[msg("Too many leaves for one distribution")]
     TooManyLeaves,
     #[msg("Claims are not open yet (challenge period)")]

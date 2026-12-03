@@ -76,8 +76,12 @@ export const SEEDS = {
   ops: "ops",
 } as const;
 
-export const KIND_WEEKLY = 0;
-export const KIND_DAILY = 1;
+export const KIND_WEEKLY = 0; // weekly game rewards — tokens, rewards vault
+export const KIND_DAILY = 1; // daily connect airdrop — tokens, airdrop vault
+export const KIND_HOURLY = 2; // hourly holder rewards — SOL, rewards vault
+export const KIND_NAMES = ["weekly", "daily", "hourly"] as const;
+/** The vault a distribution kind pays from. */
+export const vaultOfKind = (P: { rewards: PublicKey; airdrop: PublicKey }, kind: number) => (kind === KIND_DAILY ? P.airdrop : P.rewards);
 
 export const PUMP_PROGRAM_ID = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
 export const PUMPSWAP_PROGRAM_ID = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
@@ -164,3 +168,17 @@ export async function tokenAmount(connection: Connection, acc: PublicKey): Promi
 
 export const toBN = (v: bigint | number) => new BN(v.toString());
 export const hexToBytes = (h: string) => Array.from(Buffer.from(h, "hex"));
+
+/** Wallets that must never earn rewards: our program vaults, the pool, the bonding curve, plus a
+ * JSON list of addresses (exchanges, team, market makers) from `excludeFile`. */
+export function rewardExclusions(P: Record<string, unknown>, mint: PublicKey, tokenProgram: PublicKey, excludeFile?: string): string[] {
+  const pool = canonicalPool(mint, tokenProgram);
+  const [bondingCurve] = PublicKey.findProgramAddressSync([Buffer.from("bonding-curve"), mint.toBuffer()], PUMP_PROGRAM_ID);
+  return [
+    ...Object.values(P).filter((v): v is PublicKey => v instanceof PublicKey).map((k) => k.toBase58()),
+    pool.pool.toBase58(),
+    pool.poolAuthority.toBase58(),
+    bondingCurve.toBase58(),
+    ...(excludeFile && existsSync(excludeFile) ? (JSON.parse(readFileSync(excludeFile, "utf8")) as string[]) : []),
+  ];
+}

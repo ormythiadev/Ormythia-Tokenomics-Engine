@@ -36,7 +36,7 @@ const lpTokenProgram = await tokenProgramOf(connection, config.lpMint);
 // so the mint's circulating supply is near zero and must not be used).
 
 // 1. Deposit everything that pairs (first, while the price is in band — a rebalance swap moves
-//    the price, so it runs after the deposit and its tokens are deposited next minute).
+//    the price, so it runs after the deposit and its tokens are deposited in the next 5-minute slot).
 const baseReserveNow = await tokenAmount(connection, config.poolBaseVault);
 const quoteReserveNow = await tokenAmount(connection, config.poolQuoteVault);
 const poolNow: any = await (pumpAmm(provider).account as any).pool.fetch(config.pool);
@@ -48,7 +48,7 @@ const lpFromQuote = (quoteAvail * lpSupplyNow) / quoteReserveNow;
 let lpOut = lpFromBase < lpFromQuote ? lpFromBase : lpFromQuote;
 lpOut = (lpOut * (10_000n - BigInt(values["slippage-bps"]!))) / 10_000n;
 if (lpOut === 0n) {
-  console.log("nothing pairs this minute - no deposit");
+  console.log("nothing pairs this slot - no deposit");
 } else {
 console.log(`pool ${pool.pool.toBase58()}: depositing up to ${baseAvail} tokens + ${quoteAvail} lamports for ≥${lpOut} LP`);
 
@@ -77,9 +77,9 @@ console.log("LP added and burned:", sig);
 }
 
 // 2. If the LP vault is SOL-heavy (PumpSwap swaps price off vault + virtual reserves but
-//    deposits pair at the real-vault ratio), swap the surplus SOL into tokens; they pair next minute.
+//    deposits pair at the real-vault ratio), swap the surplus SOL into tokens; they pair in the next slot.
 {
-  // one swap (buyback OR rebalance) per minute on-chain; the buyback has priority
+  // one swap (buyback OR rebalance) per 5 minutes on-chain; the buyback has priority
   const ops: any = await (tokenomics.account as any).opsState.fetchNullable(P.ops);
   const lastSwap = ops ? Math.max(Number(ops.lastBuybackTs), Number(ops.lastRebalanceTs)) : 0;
   const chainNow = (await chainNowOf(connection)).time;
@@ -95,7 +95,7 @@ console.log("LP added and burned:", sig);
   let swapAmt = exact < poolCap ? exact : poolCap; // large surpluses rebalance over several rounds
   if (swapAmt > headroom) swapAmt = headroom; // keep the price inside the oracle band
   if (chainNow < lastSwap + 55) {
-    console.log("swap slot already used this minute (buyback) - rebalance next minute");
+    console.log("swap slot already used (buyback) - rebalance in the next 5-minute slot");
   } else if (swapAmt * 200n > lpSol && swapAmt >= 10_000_000n) {
     // > 0.5% surplus
     const r = await buildGuardedPumpSwapBuy(provider, tokenomics, signer.publicKey, mint, tokenProgram, swapAmt, 100, "lp");

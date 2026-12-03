@@ -136,7 +136,16 @@ function roleEnv(s: Secrets, role: string): Record<string, string> {
   if (role === "watchdog") { if (s.WATCHDOG_RPC_URL) e.RPC_URL = s.WATCHDOG_RPC_URL; }
   else if (key) e.RPC_URL = HELIUS(key);
   if (s.ALERT_WEBHOOK_URL) e.ALERT_WEBHOOK_URL = s.ALERT_WEBHOOK_URL;
-  for (const [k, v] of Object.entries(s)) if (k.startsWith("ENV_")) e[k.slice(4)] = v; // ENV_FOO → FOO
+  // ENV_FOO → FOO on every server; ENV_PUBLISHER_FOO → FOO on the publisher only (same for the
+  // other roles) — use the role-scoped form for secrets one server needs, e.g. ENV_PUBLISHER_PINATA_JWT
+  const ROLES = ["KEEPER", "PUBLISHER", "WATCHDOG", "LAUNCH"];
+  for (const [k, v] of Object.entries(s)) {
+    if (!k.startsWith("ENV_")) continue;
+    const rest = k.slice(4);
+    const scoped = ROLES.find((r) => rest.startsWith(`${r}_`));
+    if (!scoped) e[rest] = v;
+    else if (scoped === role.toUpperCase()) e[rest.slice(scoped.length + 1)] = v;
+  }
   return e;
 }
 

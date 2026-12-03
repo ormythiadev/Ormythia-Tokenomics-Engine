@@ -1,8 +1,8 @@
-// Signed activity feeds (spec: FEEDS.md). For the game backend / community bot teams and the publisher.
+// Signed activity feeds (spec: FEEDS.md). For the game backend / website teams and the publisher.
 //
 //   node scripts/feed.ts keygen --out game-feed-key.json
 //        new Ed25519 signing key for one source; prints the PUBLIC key to pin on the publisher
-//        (GAME_FEED_SIGNER / COMMUNITY_FEED_SIGNER / CONNECTS_FEED_SIGNER). Keep the file secret.
+//        (GAME_FEED_SIGNER / CONNECTS_FEED_SIGNER). Keep the file secret.
 //   node scripts/feed.ts sign --source game --start <unix> --end <unix> --in raw.json --key game-feed-key.json --out feed.json
 //        raw.json: [{ "wallet": "...", "points": 120 }]  (connects: [{ "wallet": "...", "streakDays": 3 }])
 //   node scripts/feed.ts verify feed.json --signer <pubkey> [--source game]
@@ -23,7 +23,7 @@ const { positionals, values } = parseArgs({
     signer: { type: "string" },
   },
 });
-const SOURCES = ["game", "community", "connects"];
+const SOURCES = ["game", "connects"];
 
 try {
   switch (positionals[0]) {

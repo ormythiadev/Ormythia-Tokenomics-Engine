@@ -1,9 +1,10 @@
-//! Merkle distributor for (a) weekly holder rewards — SOL + tokens — and
-//! (b) daily website-connect airdrops — tokens.
+//! Merkle distributor for
+//!   (a) hourly holder rewards — SOL from the rewards vault (holding size × holding age),
+//!   (b) weekly game rewards — tokens from the rewards vault (game data only),
+//!   (c) daily website-connect airdrops — tokens from the airdrop vault.
 //!
-//! Off-chain, the keeper scores every eligible wallet (holding size × holding age
-//! × game/community activity — see keeper/src/scoring.ts), builds a merkle tree
-//! of payouts, uploads the full leaf set to `data_uri`, and publishes the root.
+//! Off-chain, the publisher scores every eligible wallet (keeper/src/scoring.ts), builds a
+//! merkle tree of payouts, uploads the full leaf set to `data_uri`, and publishes the root.
 //! On-chain we guarantee:
 //!   * every published root is fully funded (committed ≤ vault balance),
 //!   * a cadence floor (no rapid-fire epochs) and a challenge period in which the
@@ -22,7 +23,7 @@ use crate::math;
 use crate::state::*;
 
 fn check_vault(config: &Config, kind: u8, vault: &Pubkey, program_id: &Pubkey) -> Result<()> {
-    require!(kind == KIND_WEEKLY || kind == KIND_DAILY, TokenomicsError::InvalidKind);
+    require!((kind as usize) < NUM_KINDS, TokenomicsError::InvalidKind);
     let (seed, bump) = config.vault_seed_and_bump(kind);
     let expected = Pubkey::create_program_address(&[seed, &[bump]], program_id)
         .map_err(|_| TokenomicsError::InvalidParam)?;
@@ -57,7 +58,7 @@ pub struct PublishDistribution<'info> {
     )]
     pub distribution: Box<Account<'info, Distribution>>,
 
-    /// CHECK: rewards (weekly) or airdrop (daily) PDA — verified in handler.
+    /// CHECK: rewards (hourly / weekly) or airdrop (daily) PDA — verified in handler.
     pub vault: UncheckedAccount<'info>,
     #[account(
         associated_token::mint = token_mint,
@@ -98,25 +99,30 @@ pub fn publish_distribution(
 
     // ── Solvency: every root must be fully backed by uncommitted vault funds ──
     let token_bal = ctx.accounts.vault_token.amount;
-    if kind == KIND_WEEKLY {
+    let cap = MAX_PAYOUT_BPS[k];
+    if kind == KIND_HOURLY {
+        // Hourly holder rewards pay SOL only.
+        require!(total_tokens == 0, TokenomicsError::WrongPayoutAsset);
         let sol_free = spendable(&ctx.accounts.vault.to_account_info())?
             .checked_sub(c.rewards_sol_committed)
             .ok_or(TokenomicsError::Underfunded)?;
+        require!(total_sol <= math::mul_div(sol_free, cap, BPS_DENOMINATOR).unwrap_or(0), TokenomicsError::PayoutCapExceeded);
+        c.rewards_sol_committed += total_sol;
+    } else if kind == KIND_WEEKLY {
+        // Weekly game rewards pay tokens only.
+        require!(total_sol == 0, TokenomicsError::WrongPayoutAsset);
         let tok_free = token_bal
             .checked_sub(c.rewards_token_committed)
             .ok_or(TokenomicsError::Underfunded)?;
-        let cap = MAX_PAYOUT_BPS[k];
-        require!(total_sol <= math::mul_div(sol_free, cap, BPS_DENOMINATOR).unwrap_or(0), TokenomicsError::PayoutCapExceeded);
         require!(total_tokens <= math::mul_div(tok_free, cap, BPS_DENOMINATOR).unwrap_or(0), TokenomicsError::PayoutCapExceeded);
-        c.rewards_sol_committed += total_sol;
         c.rewards_token_committed += total_tokens;
     } else {
-        require!(total_sol == 0, TokenomicsError::DailyCannotPaySol);
+        require!(total_sol == 0, TokenomicsError::WrongPayoutAsset);
         let tok_free = token_bal
             .checked_sub(c.airdrop_token_committed)
             .ok_or(TokenomicsError::Underfunded)?;
         require!(
-            total_tokens <= math::mul_div(tok_free, MAX_PAYOUT_BPS[k], BPS_DENOMINATOR).unwrap_or(0),
+            total_tokens <= math::mul_div(tok_free, cap, BPS_DENOMINATOR).unwrap_or(0),
             TokenomicsError::PayoutCapExceeded
         );
         c.airdrop_token_committed += total_tokens;
@@ -172,7 +178,7 @@ pub struct Claim<'info> {
     )]
     pub distribution: Box<Account<'info, Distribution>>,
 
-    /// CHECK: rewards (weekly) or airdrop (daily) PDA — verified in handler.
+    /// CHECK: rewards (hourly / weekly) or airdrop (daily) PDA — verified in handler.
     #[account(mut)]
     pub vault: UncheckedAccount<'info>,
     #[account(
@@ -253,7 +259,7 @@ pub fn claim(
     d.num_claimed += 1;
 
     let c = &mut a.config;
-    if kind == KIND_WEEKLY {
+    if kind == KIND_WEEKLY || kind == KIND_HOURLY {
         c.rewards_sol_committed = c.rewards_sol_committed.saturating_sub(sol_amount);
         c.rewards_token_committed = c.rewards_token_committed.saturating_sub(token_amount);
     } else {
@@ -370,7 +376,7 @@ pub fn close_distribution(ctx: Context<CloseDistribution>) -> Result<()> {
 fn release_commitment(c: &mut Config, d: &Distribution) {
     let sol = d.total_sol - d.claimed_sol;
     let tok = d.total_tokens - d.claimed_tokens;
-    if d.kind == KIND_WEEKLY {
+    if d.kind == KIND_WEEKLY || d.kind == KIND_HOURLY {
         c.rewards_sol_committed = c.rewards_sol_committed.saturating_sub(sol);
         c.rewards_token_committed = c.rewards_token_committed.saturating_sub(tok);
     } else {

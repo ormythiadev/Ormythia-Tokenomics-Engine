@@ -26,7 +26,7 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
    - PumpSwap pools (deposit) and whitelisted routers (swaps)
 3. **Swaps** (`execute_buyback`, `rebalance_lp`) — also ≤ 1% of the pool's effective SOL reserve per swap:
    - router ∈ {Jupiter v6, PumpSwap}
-   - no more than `max_swap_lamports` per call, and at least 55 s between swaps — **shared** by `execute_buyback` and `rebalance_lp` (one swap of either kind per minute)
+   - no more than `max_swap_lamports` per call, and at least 295 s between swaps — **shared** by `execute_buyback` and `rebalance_lp` (one swap of either kind per 5 minutes)
    - `min_tokens_out` is enforced
    - the router can't re-point authorities or delegates, or spend more than 0.01 SOL of vault lamports
    - after graduation, output is within `max_slippage_bps` of a constant-product quote on (base vault, quote vault + `virtual_quote_reserves`)
@@ -37,9 +37,9 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
 
 **Distributions**
 
-6. Every published root is fully funded and capped at 50% (weekly) / 5% (daily) of free balance.
+6. Every published root is fully funded and capped at 75% (hourly SOL) / 50% (weekly tokens) / 5% (daily) of free balance; hourly roots pay SOL only, weekly and daily roots tokens only.
 7. Each leaf pays exactly once, only to the claimant inside the leaf, and never beyond the root's totals.
-8. Claims can't open before the veto window (≥ 24h weekly / ≥ 6h daily) or after the deadline.
+8. Claims can't open before the veto window (≥ 1h hourly / ≥ 24h weekly / ≥ 6h daily) or after the deadline.
 9. Committed counters never underflow or desync from vault balances, including across revoke and close.
 
 **Treasury lock and admin powers**

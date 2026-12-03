@@ -57,7 +57,7 @@ if (config.graduated) {
   }
 }
 if (amount < 10_000_000n) {
-  console.log(`nothing to buy this minute (${amount} lamports after caps; min 0.01 SOL) — skipping`);
+  console.log(`nothing to buy this slot (${amount} lamports after caps; min 0.01 SOL) — skipping`);
   process.exit(0);
 }
 

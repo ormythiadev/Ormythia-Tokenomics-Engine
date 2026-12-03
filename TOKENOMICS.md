@@ -6,9 +6,9 @@ Two on-chain programs plus an off-chain keeper:
 
 | Component | Path | Purpose |
 |---|---|---|
-| `buyback_splitter` | `programs/buyback_splitter` | Revenue split, buybacks, LP add + burn, weekly rewards, daily airdrops, alpha-NFT drip |
+| `buyback_splitter` | `programs/buyback_splitter` | Revenue split, buybacks, LP add + burn, hourly holder SOL, weekly game tokens, daily airdrops, alpha-NFT drip |
 | `token_locks` | `programs/token_locks` | Treasury lock that receives the 5% treasury SOL until 2028-01-01. Authority and upgrade authority = the Squads multisig, so governance can be added later. No token allocations. |
-| keeper | `keeper/` | Holder scoring (size × age × activity), merkle roots, cranks, Jupiter buybacks, LP deposits |
+| keeper | `keeper/` | Holder scoring (hourly TWAB × age bracket), game-points scoring, merkle roots, cranks, buybacks, LP deposits |
 
 ## Money flow
 
@@ -18,7 +18,7 @@ Two on-chain programs plus an off-chain keeper:
             ▼
    revenue_vault (PDA) ── split_revenue (anyone can crank)
             │
-            ├─ 50% rewards ─┬─ 90% → rewards_vault ─── weekly SOL to holders (merkle)
+            ├─ 50% rewards ─┬─ 90% → rewards_vault ─── hourly SOL to holders (merkle)
             │               └─ 10% → nft_reserve ───── 50 alpha NFTs × 0.2% each
             │
             ├─ 40% buyback ─┬─ 2/3 → buyback_vault ── execute_buyback (keeper, Jupiter CPI)
@@ -26,14 +26,14 @@ Two on-chain programs plus an off-chain keeper:
             │                                                       ▼
             │                          bought tokens ── route_bought_tokens (anyone)
             │                          ├─ LP share → lp_vault (tokens matching LP SOL at pool price) ── deposit_lp_and_burn → PumpSwap, LP burned
-            │                          ├─ ½ of remainder → rewards_vault ── weekly token rewards (merkle)
+            │                          ├─ ½ of remainder → rewards_vault ── weekly game token rewards (merkle)
             │                          └─ ½ of remainder → airdrop_vault ── daily website-connect airdrop (merkle)
             │
             ├─  5% → treasury = the token_locks TimeLock (SOL locked until 2028-01-01)
             └─  5% → dev_vault ── release_dev_sol: each month's SOL pays out 00:00 UTC on the 1st of the next month
 ```
 
-Of every 10 SOL in: 4.5 weekly rewards · 0.5 NFT reserve · 2.67 buyback swap · 1.33 LP · 0.5 treasury · 0.5 dev.
+Of every 10 SOL in: 4.5 hourly holder rewards · 0.5 NFT reserve · 2.67 buyback swap · 1.33 LP · 0.5 treasury · 0.5 dev.
 
 Fixed in code (holders can verify they can never change): the 50/40/5/5 split, NFT reserve 10% of rewards SOL, 50 NFTs, LP SOL 1/3, LP tokens = the value matching the LP SOL at the live pool price (fixed 50% before graduation), airdrop/rewards 50/50 of the rest.
 Operational parameters (swap size cap 5 SOL, 3% price guard, epoch cadence, challenge periods, claim windows) are set once at `initialize` and **can never be changed** — there is no setter.
@@ -63,8 +63,8 @@ Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0
 
 1. **Incoming SOL split 50 / 40 / 5 / 5** (rewards / buyback / treasury / dev) — hard-coded per your spec. Rounding dust goes to the buyback side.
 2. **LP ratio** — per your spec, 1/3 of buyback SOL goes to LP with its *matching token value*; the remaining tokens split 50/50 airdrop/rewards. After graduation the program reads the pool reserves and sends the LP vault exactly the tokens that pair with its SOL. Before graduation (no pool price) it sends 50%. At current PumpSwap pricing that is ~60% of bought tokens to LP and ~20% each to airdrop/rewards.
-3. **Weekly rewards** pay SOL *and* tokens (the 25% token share from buybacks).
-4. **Scoring defaults** (all in `keeper/src/scoring.ts`): score = time-weighted balance × age bonus (up to 2× at 90 days) × activity bonus (up to +25% game, +25% community, by percentile). Activity multiplies holdings, so point-farming with an empty wallet earns nothing. Per-wallet cap is off by default (`maxShareBps`).
+3. **Hourly holder SOL** (`keeper/scripts/hourly.ts`, every hour): each holder's weight = time-weighted balance over the hour × age bracket (×1, ×2 from 30 days, ×3 from 90, ×5 from 180). The bracket scales a holder's weight in the pool, not a fixed payout: shares always add up to the hour's budget. Each hour pays up to 75% of the rewards vault's free SOL (`HOURLY_SOL_BPS`, on-chain cap 75%). Amounts under 0.001 SOL carry over to later hours instead of being lost. No game data is involved.
+4. **Weekly game tokens** (`keeper/scripts/weekly.ts`): the rewards vault's tokens (the 25% token share from buybacks), split by game points only from the signed game feed. Only wallets the player linked by signature appear; holding the token is not required. Up to 50% of the free tokens per week.
 5. **Daily airdrop** = 3.33%/day of the free airdrop vault, split across wallets that signed in to the game site that day, +10%/streak day (max 7), holders only.
 6. **Treasury SOL goes into the same 1-year TimeLock** as the treasury tokens, so it is locked and later governed together.
 7. **Dev SOL vests monthly**: SOL received during a calendar month (UTC) is released on the 1st of the next month; anyone can crank the release.
@@ -84,15 +84,16 @@ Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0
 
 ## How rewards stay trustworthy
 
-Scoring happens off-chain (weighting by game and community activity has to), so the chain enforces limits on it:
+Scoring happens off-chain (holder history and game data live off-chain), so the chain enforces limits on it:
 
 - **Fully funded roots** — a root can't be published for more SOL/tokens than the vault holds uncommitted.
-- **Cadence floor** — weekly ≥ 6 days apart, daily ≥ 20 hours.
-- **Payout cap** — one root may pay at most 50% (weekly) / 5% (daily) of the vault's free balance (hard-coded).
-- **Challenge period** — at least 24 h (weekly) / 6 h (daily) after publish, during which the admin multisig can revoke a bad root before any claim. The watchdog re-derives every root from its public data file and alerts in time.
+- **Cadence floor** — hourly ≥ 55 minutes apart, weekly ≥ 6 days, daily ≥ 20 hours.
+- **One asset per kind** — hourly roots pay SOL only; weekly and daily roots pay tokens only.
+- **Payout cap** — one root may pay at most 75% (hourly SOL) / 50% (weekly tokens) / 5% (daily) of the vault's free balance (hard-coded).
+- **Challenge period** — at least 1 h (hourly) / 24 h (weekly) / 6 h (daily) after publish, during which the admin multisig can revoke a bad root before any claim. The watchdog re-derives every root from its public data file and alerts in time.
 - **Audit trail** — every root carries a `data_uri` pointing to the full leaf set + scoring inputs. Anyone can recompute it.
 - **Exactly-once, to the right wallet** — the bitmap stops double claims; payouts go only to the wallet inside the leaf, so the keeper can push payments (it pays the fees) and holders can also claim themselves.
-- Unclaimed amounts return to the pool when a distribution expires (90 days weekly / 30 days daily).
+- Unclaimed amounts return to the pool when a distribution expires (3 days hourly / 90 days weekly / 30 days daily); the keeper crank closes expired ones and refunds their rent.
 
 ## Keeper runbook
 
@@ -107,17 +108,18 @@ export RPC_URL=<paid mainnet RPC> TOKEN_MINT=<mint>
 | Once | `node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]` (creates the canonical 1-year lock and pins it as the 5% SOL treasury) | `Evic8y…Zb9D` |
 | Once | `node scripts/setup.ts handover --multisig <squads>` then `accept_admin` from Squads | admin |
 | Once | `launch.ts finalize` (`buyback_splitter` → `--final`) and `launch.ts locks-authority` (`token_locks` upgrade authority → Squads vault) | deploy wallet |
-| Hourly | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
+| Every 10 min | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
+| Hourly | `node scripts/hourly.ts` (pushes due hourly SOL claims, publishes the last hour; uploads its data file via `PINATA_JWT`) | publisher |
 | ~10 min | `node scripts/crank.ts` (collects Pump creator fees, splits, routes, releases dev SOL from the 1st) | keeper |
 | ~5 min | `node scripts/watchdog.ts` (alerts on any change to fee routing or Pump programs) | anyone |
 | As SOL accrues | `node scripts/buyback.ts` (send via Jito / protected RPC) | keeper |
 | After graduation | `node scripts/lp.ts` (rebalances surplus SOL, then deposits + burns) | keeper |
-| Weekly | `weekly.ts` → upload JSON → `weekly.ts --publish --uri` → `push-claims.ts` | publisher |
+| Weekly | `weekly.ts --game-feed …` → `--publish --auto-upload` (or upload + `--uri`) → `push-claims.ts` | publisher |
 | Daily | `daily.ts --connects …` → upload → `--publish --uri` → `push-claims.ts` | publisher |
 | NFTs minted | `register_nfts` ×2 (25 mints each), then `finalize_nfts` | admin |
 
 Inputs from your platforms:
-- `activity.json` (weekly) — `[{wallet, gamePoints, communityPoints}]`, exported from the game site and community hub.
+- signed game feed (weekly) — `[{wallet, points}]` for linked wallets, from the game backend (FEEDS.md).
 - `connects-<day>.json` (daily) — `[{wallet, streakDays}]`; include only wallets that proved ownership with Sign-In-With-Solana.
 
 
@@ -130,7 +132,8 @@ Inputs from your platforms:
 | Creator fees → revenue PDA via locked Pump fee sharing (bonding curve) | mainnet fork, real Pump programs | pass |
 | Creator fees → revenue PDA after graduation (PumpSwap → transfer → distribute) | mainnet fork, staged graduated coin | pass |
 | Buyback + routing + LP burn on a fee-shared (launch-state) pool | mainnet fork | pass |
-| Weekly rewards: score → merkle → publish → push claims (SOL + tokens), double-claim refused | devnet | pass |
+| Weekly rewards: score → merkle → publish → push claims (SOL + tokens), double-claim refused | devnet (before the hourly split) | pass |
+| Hourly holder SOL (SOL only, ≤ 75%, 1h veto, cadence) and weekly game tokens (tokens only, ≤ 50%, 24h veto) | LiteSVM against the built program | pass |
 | Daily airdrop: connects → merkle → claims, ≤ 3.33%/day | devnet | pass |
 | NFT reserve (10%) + drip (reserve/50 per NFT), re-claim refused | devnet | pass |
 | 5% treasury into the 1-year lock; withdraw before unlock refused | devnet | pass |

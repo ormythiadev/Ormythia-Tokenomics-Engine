@@ -1,16 +1,19 @@
-// Weekly holder-reward scoring: size × age × (game + community activity).
+// Reward scoring.
 //
-//   score = TWAB × ageMultiplier × activityMultiplier
+// HOURLY holder rewards (SOL, rewards vault):
+//   weight = TWAB over the hour × age bracket          share = weight / Σ weights
+//   • TWAB (time-weighted average balance) — a buy right before the snapshot only counts for the
+//     time actually held. Linear in balance on purpose: splitting a bag across wallets gains
+//     nothing (sybil-neutral).
+//   • Age — coin-weighted average acquisition time. Buying more blends the new tokens in at age 0;
+//     selling X% of a bag cuts its age by X%. Brackets (AGE_BRACKETS): ×1, ×2 from 30 days,
+//     ×3 from 90 days, ×5 from 180 days. The bracket scales a holder's WEIGHT in the pool, not a
+//     fixed payout: everyone's shares still add up to the hour's budget.
+//   • Payouts too small to be worth a transaction are carried over (not lost) and paid once the
+//     wallet's balance owed reaches the minimum.
 //
-// • TWAB (time-weighted average balance over the epoch) — rewards size, but a
-//   buy-right-before-snapshot only counts for the time actually held. Linear in
-//   balance on purpose: splitting a bag across wallets gains nothing (sybil-neutral).
-// • Age — coin-weighted average acquisition time. Buying more blends the new
-//   tokens in at age 0; selling X% of a bag cuts its age by X%. Full bonus after
-//   `ageFullDays` (default 90 → up to 2×).
-// • Activity — game-site and community-hub points, ranked by percentile among
-//   eligible holders, capped (default up to +25% each). It MULTIPLIES holdings,
-//   so farming points with an empty wallet earns nothing.
+// WEEKLY game rewards (tokens, rewards vault): share = game points / Σ game points, from the
+// signed game feed only (linked wallets — FEEDS.md). Holding the token is not required.
 import type { Payout } from "./merkle.ts";
 
 export interface BalanceEvent {
@@ -19,36 +22,6 @@ export interface BalanceEvent {
   balance: bigint; // owner's balance AFTER this event, raw units
 }
 
-export interface ActivityRecord {
-  wallet: string;
-  gamePoints: number; // from the game website for this epoch
-  communityPoints: number; // from the community hub / Discord bot for this epoch
-}
-
-export interface WeeklyParams {
-  epochStart: number;
-  epochEnd: number;
-  minTwab: bigint;
-  ageFullDays: number;
-  ageMaxBonus: number;
-  gameMaxBonus: number;
-  communityMaxBonus: number;
-  minSolPayout: bigint; // below this, SOL rolls over (also avoids rent-exempt failures)
-  minTokenPayout: bigint;
-  maxShareBps: number; // per-wallet cap of the pool; 10_000 disables
-  excluded: string[]; // pools, bonding curve, program vaults, team/CEX wallets
-}
-
-export const DEFAULT_WEEKLY: Omit<WeeklyParams, "epochStart" | "epochEnd" | "excluded" | "minTwab"> = {
-  ageFullDays: 90,
-  ageMaxBonus: 1.0,
-  gameMaxBonus: 0.25,
-  communityMaxBonus: 0.25,
-  minSolPayout: 1_000_000n, // 0.001 SOL
-  minTokenPayout: 1n,
-  maxShareBps: 10_000,
-};
-
 export interface HolderState {
   wallet: string;
   twab: bigint;
@@ -56,32 +29,35 @@ export interface HolderState {
   ageDays: number;
 }
 
-export interface ScoredHolder extends HolderState {
-  ageMult: number;
-  activityMult: number;
-  score: number;
-}
+/** [minimum age in days, weight multiplier], highest first. */
+export const AGE_BRACKETS: [number, number][] = [
+  [180, 5],
+  [90, 3],
+  [30, 2],
+  [0, 1],
+];
+export const ageWeight = (days: number) => AGE_BRACKETS.find(([d]) => days >= d)![1];
 
-/** Replays full balance history (from launch) and returns per-wallet epoch stats. */
-export function computeHolderStates(events: BalanceEvent[], p: WeeklyParams): Map<string, HolderState> {
+/** Replays full balance history (from launch) and returns per-wallet stats for [start, end). */
+export function computeHolderStates(events: BalanceEvent[], epochStart: number, epochEnd: number): Map<string, HolderState> {
   const byWallet = new Map<string, BalanceEvent[]>();
   for (const e of events) {
-    if (e.ts >= p.epochEnd) continue;
+    if (e.ts >= epochEnd) continue;
     let list = byWallet.get(e.wallet);
     if (!list) byWallet.set(e.wallet, (list = []));
     list.push(e);
   }
-  const duration = BigInt(p.epochEnd - p.epochStart);
+  const duration = BigInt(epochEnd - epochStart);
   const out = new Map<string, HolderState>();
   for (const [wallet, list] of byWallet) {
     list.sort((a, b) => a.ts - b.ts);
     let bal = 0n;
     let acq = 0; // coin-weighted average acquisition time
-    let area = 0n; // ∑ balance × seconds inside the epoch window
-    let cursor = p.epochStart;
+    let area = 0n; // ∑ balance × seconds inside the window
+    let cursor = epochStart;
     for (const e of list) {
-      if (e.ts > p.epochStart) {
-        const from = Math.max(cursor, p.epochStart);
+      if (e.ts > epochStart) {
+        const from = Math.max(cursor, epochStart);
         if (e.ts > from) area += bal * BigInt(e.ts - from);
         cursor = e.ts;
       }
@@ -94,57 +70,15 @@ export function computeHolderStates(events: BalanceEvent[], p: WeeklyParams): Ma
       }
       bal = e.balance;
     }
-    area += bal * BigInt(p.epochEnd - Math.max(cursor, p.epochStart));
+    area += bal * BigInt(epochEnd - Math.max(cursor, epochStart));
     out.set(wallet, {
       wallet,
       twab: area / duration,
       endBalance: bal,
-      ageDays: bal > 0n ? Math.max(0, (p.epochEnd - acq) / 86_400) : 0,
+      ageDays: bal > 0n ? Math.max(0, (epochEnd - acq) / 86_400) : 0,
     });
   }
   return out;
-}
-
-/** Percentile rank in (0, 1] among wallets with > 0 points; 0 points → 0. */
-function percentiles(values: Map<string, number>): Map<string, number> {
-  const pos = [...values].filter(([, v]) => v > 0).sort((a, b) => a[1] - b[1]);
-  const out = new Map<string, number>();
-  let i = 0;
-  while (i < pos.length) {
-    let j = i;
-    while (j + 1 < pos.length && pos[j + 1][1] === pos[i][1]) j++;
-    const pct = (j + 1) / pos.length; // ties share the top rank of their group
-    for (let k = i; k <= j; k++) out.set(pos[k][0], pct);
-    i = j + 1;
-  }
-  return out;
-}
-
-export function scoreWeekly(
-  events: BalanceEvent[],
-  activity: ActivityRecord[],
-  p: WeeklyParams,
-): ScoredHolder[] {
-  const excluded = new Set(p.excluded);
-  const states = computeHolderStates(events, p);
-  const eligible = [...states.values()].filter(
-    (s) => !excluded.has(s.wallet) && s.twab >= p.minTwab && s.endBalance > 0n,
-  );
-  const elig = new Set(eligible.map((s) => s.wallet));
-  const act = activity.filter((a) => elig.has(a.wallet));
-  const gamePct = percentiles(new Map(act.map((a) => [a.wallet, a.gamePoints])));
-  const commPct = percentiles(new Map(act.map((a) => [a.wallet, a.communityPoints])));
-
-  return eligible
-    .map((s) => {
-      const ageMult = 1 + p.ageMaxBonus * Math.min(s.ageDays / p.ageFullDays, 1);
-      const activityMult =
-        1 +
-        p.gameMaxBonus * (gamePct.get(s.wallet) ?? 0) +
-        p.communityMaxBonus * (commPct.get(s.wallet) ?? 0);
-      return { ...s, ageMult, activityMult, score: Number(s.twab) * ageMult * activityMult };
-    })
-    .sort((a, b) => b.score - a.score || (a.wallet < b.wallet ? -1 : 1));
 }
 
 /** Water-filling cap: no wallet exceeds `capBps` of the pool; excess is re-spread. */
@@ -173,49 +107,85 @@ export function cappedShares(scores: number[], capBps: number): number[] {
   }
 }
 
-/** Integer allocation; Σ payouts ≤ totals. Leftover dust stays in the vault for next epoch. */
-export function allocate(
-  wallets: string[],
-  shares: number[],
-  totalSol: bigint,
-  totalTokens: bigint,
-  minSol: bigint,
-  minTokens: bigint,
-): Payout[] {
+/** Splits `total` by `shares` in integer units (Σ ≤ total; rounding dust stays in the vault). */
+function split(total: bigint, shares: number[]): bigint[] {
   const SCALE = 1_000_000_000_000;
   const w = shares.map((s) => BigInt(Math.floor(s * SCALE)));
   const sumW = w.reduce((a, b) => a + b, 0n);
-  if (sumW === 0n) return [];
-  const out: Payout[] = [];
-  wallets.forEach((claimant, i) => {
-    let sol = (totalSol * w[i]) / sumW;
-    let tokens = (totalTokens * w[i]) / sumW;
-    if (sol < minSol) sol = 0n;
-    if (tokens < minTokens) tokens = 0n;
-    if (sol > 0n || tokens > 0n) out.push({ claimant, sol, tokens });
-  });
-  return out;
+  return w.map((x) => (sumW === 0n ? 0n : (total * x) / sumW));
 }
 
-export function weeklyPayouts(
+// ── Hourly holder SOL ──
+
+export interface HourlyParams {
+  epochStart: number; // the hour, [start, end)
+  epochEnd: number;
+  minTwab: bigint; // holders below this average balance don't earn
+  minSolPayout: bigint; // smaller amounts carry over to later hours
+  maxShareBps: number; // per-wallet cap of the hour's pool; 10_000 disables
+  excluded: string[]; // pools, bonding curve, program vaults, team/CEX wallets
+}
+export const DEFAULT_HOURLY = { minSolPayout: 1_000_000n, maxShareBps: 10_000 }; // 0.001 SOL
+
+export interface ScoredHolder extends HolderState {
+  ageWeight: number;
+  weight: number;
+  share: number;
+}
+
+export function scoreHourly(events: BalanceEvent[], p: HourlyParams): ScoredHolder[] {
+  const excluded = new Set(p.excluded);
+  const eligible = [...computeHolderStates(events, p.epochStart, p.epochEnd).values()].filter(
+    (s) => !excluded.has(s.wallet) && s.twab > 0n && s.twab >= p.minTwab && s.endBalance > 0n,
+  );
+  const scored = eligible
+    .map((s) => ({ ...s, ageWeight: ageWeight(s.ageDays), weight: Number(s.twab) * ageWeight(s.ageDays), share: 0 }))
+    .sort((a, b) => b.weight - a.weight || (a.wallet < b.wallet ? -1 : 1));
+  const shares = cappedShares(scored.map((s) => s.weight), p.maxShareBps);
+  scored.forEach((s, i) => (s.share = shares[i]));
+  return scored;
+}
+
+/**
+ * The hour's SOL budget split by weight, plus what each wallet was owed from earlier hours
+ * (`carry`). Wallets owed ≥ minSolPayout are paid; the rest carry over. Σ paid ≤ budget.
+ */
+export function hourlyPayouts(
   events: BalanceEvent[],
-  activity: ActivityRecord[],
-  p: WeeklyParams,
-  totalSol: bigint,
-  totalTokens: bigint,
-): { scored: ScoredHolder[]; payouts: Payout[] } {
-  const scored = scoreWeekly(events, activity, p);
-  const shares = cappedShares(
-    scored.map((s) => s.score),
-    p.maxShareBps,
-  );
-  const payouts = allocate(
-    scored.map((s) => s.wallet),
-    shares,
-    totalSol,
-    totalTokens,
-    p.minSolPayout,
-    p.minTokenPayout,
-  );
-  return { scored, payouts };
+  p: HourlyParams,
+  budget: bigint,
+  carry: Map<string, bigint> = new Map(),
+): { scored: ScoredHolder[]; payouts: Payout[]; carry: Map<string, bigint> } {
+  const scored = scoreHourly(events, p);
+  const carried = [...carry.values()].reduce((a, b) => a + b, 0n);
+  const fresh = budget > carried ? budget - carried : 0n; // earlier earnings are paid first
+  const owed = new Map(carry);
+  split(fresh, scored.map((s) => s.share)).forEach((amt, i) => {
+    if (amt > 0n) owed.set(scored[i].wallet, (owed.get(scored[i].wallet) ?? 0n) + amt);
+  });
+  const payouts: Payout[] = [];
+  const next = new Map<string, bigint>();
+  let left = budget;
+  for (const [wallet, amt] of [...owed].sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : a[0] < b[0] ? -1 : 1))) {
+    if (amt >= p.minSolPayout && amt <= left) {
+      payouts.push({ claimant: wallet, sol: amt, tokens: 0n });
+      left -= amt;
+    } else next.set(wallet, amt);
+  }
+  return { scored, payouts, carry: next };
+}
+
+// ── Weekly game tokens ──
+
+export interface GamePoints {
+  wallet: string;
+  points: number;
+}
+
+/** Tokens split by game points (excluded wallets and 0 points get nothing). */
+export function gamePayouts(records: GamePoints[], totalTokens: bigint, excluded: string[] = [], maxShareBps = 10_000): Payout[] {
+  const ex = new Set(excluded);
+  const players = records.filter((r) => r.points > 0 && !ex.has(r.wallet)).sort((a, b) => b.points - a.points || (a.wallet < b.wallet ? -1 : 1));
+  const amounts = split(totalTokens, cappedShares(players.map((r) => r.points), maxShareBps));
+  return players.map((r, i) => ({ claimant: r.wallet, sol: 0n, tokens: amounts[i] })).filter((x) => x.tokens > 0n);
 }

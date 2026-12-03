@@ -6,7 +6,7 @@
 // Checks (each prints PASS/FAIL with the numbers):
 //   1. split_revenue        50% rewards (90/10 NFT) · 40% buyback (2/3 swap, 1/3 LP) · 5% treasury lock · 5% dev
 //   2. route_bought_tokens  50% LP · 25% weekly rewards · 25% daily airdrop   (buyback simulated: no DEX on devnet)
-//   3. weekly rewards       score → merkle → publish → push claims → holders paid SOL + tokens, no double pay
+//   3. weekly game rewards  game points → merkle → publish → push claims → players paid tokens, no double pay
 //   4. daily airdrop        connects → merkle → publish → push claims
 //   5. NFT drip             register 50 mints, finalize, holder of NFT #0 claims exactly reserve/50
 //   6. treasury lock        SOL arrived in the 1-year TimeLock, which is still locked
@@ -18,7 +18,7 @@ import {
   createAssociatedTokenAccountIdempotentInstruction, createMint, getOrCreateAssociatedTokenAccount, mintTo, transfer,
 } from "@solana/spl-token";
 import { buildDistribution, type DistributionFile } from "../../src/merkle.ts";
-import { DEFAULT_WEEKLY, weeklyPayouts } from "../../src/scoring.ts";
+import { gamePayouts } from "../../src/scoring.ts";
 import { DEFAULT_DAILY, dailyPayouts } from "../../src/daily.ts";
 import {
   ata, connect, env, hexToBytes, KIND_DAILY, KIND_WEEKLY, pdas, spendableLamports, tokenAmount, tokenProgramOf, toBN,
@@ -111,36 +111,27 @@ async function publishAndPush(dist: DistributionFile, vault: PublicKey) {
   return doubleRejected;
 }
 
-// ── 3. Weekly rewards ────────────────────────────────────────────────────────
-console.log("\n── 3. Weekly holder rewards (SOL + tokens)");
+// ── 3. Weekly game rewards (tokens, by game points) ──────────────────────────
+// (Hourly holder SOL has a 1h veto window before claims open; it is covered by the LiteSVM
+//  tests and scripts/hourly.ts, not by this one-shot run.)
+console.log("\n── 3. Weekly game rewards (tokens)");
 const c3 = await cfg();
 const weeklyDue = Number(c3.lastPublishedAt[KIND_WEEKLY]) + Number(c3.params.minEpochInterval[KIND_WEEKLY]) <= Date.now() / 1000;
 if (!weeklyDue) {
   console.log("SKIP  weekly epoch published < 6 days ago (cadence floor working as intended)");
 } else {
-  const holders = [Keypair.generate(), Keypair.generate(), Keypair.generate()].map((k) => k.publicKey.toBase58());
-  const now = Math.floor(Date.now() / 1000);
-  const events = [
-    { wallet: holders[0], ts: now - 120 * DAY, balance: 5_000_000_000n }, // long-term holder
-    { wallet: holders[1], ts: now - 10 * DAY, balance: 5_000_000_000n }, // new holder
-    { wallet: holders[2], ts: now - 10 * DAY, balance: 5_000_000_000n }, // new + active
-  ];
-  const activity = [{ wallet: holders[2], gamePoints: 900, communityPoints: 50 }];
-  const freeSol = (await spendableLamports(connection, P.rewards)) - BigInt(c3.rewardsSolCommitted.toString());
+  const players = [Keypair.generate(), Keypair.generate()].map((k) => k.publicKey.toBase58());
   const freeTok = (await tokenAmount(connection, tok.rewards)) - BigInt(c3.rewardsTokenCommitted.toString());
-  const params = { ...DEFAULT_WEEKLY, epochStart: now - 7 * DAY, epochEnd: now, minTwab: 0n, excluded: [] };
-  const { payouts } = weeklyPayouts(events, activity, params, freeSol, freeTok);
+  const payouts = gamePayouts([{ wallet: players[0], points: 300 }, { wallet: players[1], points: 100 }], freeTok / 2n);
   const dist = buildDistribution(KIND_WEEKLY, BigInt(c3.lastEpoch[KIND_WEEKLY].toString()) + 1n, payouts, {});
   const doubleRejected = await publishAndPush(dist, P.rewards);
   for (const p of payouts) {
-    const got = await lamports(new PublicKey(p.claimant));
     const gotTok = await tokenAmount(connection, ata(new PublicKey(p.claimant), mint, tp));
-    check(`weekly paid ${p.claimant.slice(0, 6)}…`, got === p.sol && gotTok === p.tokens, `${Number(got) / 1e9} SOL + ${gotTok} tokens`);
+    check(`weekly paid ${p.claimant.slice(0, 6)}…`, gotTok === p.tokens, `${gotTok} tokens`);
   }
-  const [old, plain, active] = holders.map((h) => payouts.find((p) => p.claimant === h)!.sol);
-  check("age + activity weighting", old > active && active > plain, `120d ${old} > active ${active} > plain ${plain}`);
+  check("split 3:1 by game points", payouts[0].tokens > payouts[1].tokens * 2n, `${payouts[0].tokens} vs ${payouts[1].tokens}`);
   check("double claim rejected", doubleRejected, "");
-  check("commitments released", BigInt((await cfg()).rewardsSolCommitted.toString()) === 0n, "rewards_sol_committed = 0");
+  check("commitments released", BigInt((await cfg()).rewardsTokenCommitted.toString()) === 0n, "rewards_token_committed = 0");
 }
 
 // ── 4. Daily airdrop ─────────────────────────────────────────────────────────

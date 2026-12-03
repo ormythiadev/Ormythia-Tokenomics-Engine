@@ -1,12 +1,11 @@
-// Signed activity feeds: how the game backend and the community bot hand points to the publisher.
+// Signed activity feeds: how the game backend and the game website hand data to the publisher.
 //
 // Every feed is one JSON "envelope" for one epoch, signed with Ed25519 by its SOURCE's own key:
-//   { v: 1, source: "game" | "community" | "connects", epochStart, epochEnd, generatedAt,
-//     records: [{ wallet, points }]   (game / community, weekly)
+//   { v: 1, source: "game" | "connects", epochStart, epochEnd, generatedAt,
+//     records: [{ wallet, points }]   (game, weekly → token rewards)
 //              [{ wallet, streakDays }] (connects, daily),
 //     signer: <base58 public key>, sig: <base58 signature over canonical(payload)> }
-// The publisher pins each source's public key (GAME_FEED_SIGNER, COMMUNITY_FEED_SIGNER,
-// CONNECTS_FEED_SIGNER) and refuses anything else, so a feed can't be forged or edited in transit,
+// The publisher pins each source's public key (GAME_FEED_SIGNER, CONNECTS_FEED_SIGNER) and refuses anything else, so a feed can't be forged or edited in transit,
 // and anyone can re-verify the feeds published inside each distribution file.
 //
 // Wallet linking: a feed may only contain wallets the player proved they own. linkMessage() /
@@ -15,9 +14,8 @@
 import { createHash, createPrivateKey, createPublicKey, sign as edSign, verify as edVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { base58Decode, base58DecodeBytes, base58Encode } from "./base58.ts";
-import type { ActivityRecord } from "./scoring.ts";
 
-export type FeedSource = "game" | "community" | "connects";
+export type FeedSource = "game" | "connects";
 export type PointsRecord = { wallet: string; points: number };
 export type ConnectRecord = { wallet: string; streakDays: number };
 export interface FeedPayload {
@@ -137,16 +135,7 @@ export async function loadFeed(locator: string, bearerToken?: string): Promise<u
   return JSON.parse(readFileSync(locator, "utf8"));
 }
 
-/** Game + community feeds → the scorer's ActivityRecord[] (a missing feed counts as 0 points). */
-export function mergeActivity(game?: FeedPayload, community?: FeedPayload): ActivityRecord[] {
-  const m = new Map<string, ActivityRecord>();
-  const get = (w: string) => m.get(w) ?? (m.set(w, { wallet: w, gamePoints: 0, communityPoints: 0 }), m.get(w)!);
-  for (const r of (game?.records ?? []) as PointsRecord[]) get(r.wallet).gamePoints = r.points;
-  for (const r of (community?.records ?? []) as PointsRecord[]) get(r.wallet).communityPoints = r.points;
-  return [...m.values()];
-}
-
-// ── Wallet linking (used by the game site / community bot, mirrored here as the reference) ──
+// ── Wallet linking (used by the game site, mirrored here as the reference) ──
 export interface LinkFields { domain: string; wallet: string; account: string; nonce: string; issuedAt: string }
 
 /** The exact text a player signs to link `wallet` to their game/Discord `account`. */

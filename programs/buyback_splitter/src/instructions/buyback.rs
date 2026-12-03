@@ -613,15 +613,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn buyback_and_rebalance_share_one_swap_per_minute() {
+    fn buyback_and_rebalance_share_one_swap_per_five_minutes() {
         let mut ops = OpsState { last_buyback_ts: 0, last_rebalance_ts: 0, bump: 0 };
         let t = 1_000_000;
         enforce_cooldown(&mut ops, false, t).unwrap(); // buyback
-        assert!(enforce_cooldown(&mut ops, true, t + 10).is_err()); // rebalance same minute
-        assert!(enforce_cooldown(&mut ops, false, t + 54).is_err()); // buyback again too soon
-        enforce_cooldown(&mut ops, true, t + 55).unwrap(); // rebalance next minute
-        assert!(enforce_cooldown(&mut ops, false, t + 100).is_err()); // buyback blocked by the rebalance
-        enforce_cooldown(&mut ops, false, t + 110).unwrap();
-        assert_eq!((ops.last_buyback_ts, ops.last_rebalance_ts), (t + 110, t + 55));
+        assert!(enforce_cooldown(&mut ops, true, t + 60).is_err()); // rebalance a minute later
+        assert!(enforce_cooldown(&mut ops, false, t + 294).is_err()); // buyback again too soon
+        enforce_cooldown(&mut ops, true, t + 295).unwrap(); // rebalance in the next 5-minute slot
+        assert!(enforce_cooldown(&mut ops, false, t + 500).is_err()); // buyback blocked by the rebalance
+        enforce_cooldown(&mut ops, false, t + 590).unwrap();
+        assert_eq!((ops.last_buyback_ts, ops.last_rebalance_ts), (t + 590, t + 295));
     }
 }

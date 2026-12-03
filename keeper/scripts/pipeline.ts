@@ -1,12 +1,12 @@
 // Every-minute keeper pipeline. Run it once a minute (cron `* * * * *` or a systemd timer):
 //   1. oracle   — record the PumpSwap price (after graduation)
-//   2. buyback  — swap ≤ 1% of the pool's effective SOL reserve for the token (after graduation;
-//                 skipped while the price is > BUYBACK_MAX_DEVIATION_BPS above the 30-min median)
+//   2. buyback  — every 5th minute (SWAP_EVERY_MIN): swap ≤ 1% of the pool's effective SOL reserve
+//                 for the token (after graduation; sized to stay inside the oracle band)
 //   3. crank    — collect Pump creator fees → revenue PDA, split 50/40/5/5, ROUTE bought tokens
 //                 (LP vault / weekly rewards / daily airdrop), release dev SOL on the 1st, etc.
-//   4. lp       — deposit LP SOL + tokens into PumpSwap and burn the LP; then, if this minute's
-//                 swap slot is still free (no buyback ran), rebalance surplus LP SOL (≤ 1% of pool).
-//                 On-chain: ONE swap (buyback or rebalance) per minute, ≤ 1% of the pool's SOL.
+//   4. lp       — every 5th minute: deposit LP SOL + tokens into PumpSwap and burn the LP; then, if
+//                 the swap slot is still free (no buyback ran), rebalance surplus LP SOL (≤ 1% of pool).
+//                 On-chain: ONE swap (buyback or rebalance) per 5 minutes, ≤ 1% of the pool's SOL.
 //   5. balance  — log the keeper's SOL change (Helius backrun rebates − fees); sweep anything above
 //                 KEEPER_SWEEP_ABOVE_SOL into the revenue PDA
 // Each step is its own transaction (the program requires swaps/LP/routing to be alone in a tx),
@@ -31,13 +31,23 @@ if (existsSync(lock)) {
 }
 writeFileSync(lock, String(Date.now()));
 
+// Buyback and LP (deposit + burn, or rebalance) run every SWAP_EVERY_MIN minutes (default 5; the
+// program allows one swap per 295 s). The oracle samples and the fee crank still run every minute:
+// the price guard needs one sample a minute.
+const swapEvery = Number(process.env.SWAP_EVERY_MIN ?? "5");
+const slotFile = `${dataDir}/swap-slot.json`;
+const lastSlot = existsSync(slotFile) ? Number(JSON.parse(readFileSync(slotFile, "utf8")).at) : 0;
+const swapDue = Date.now() - lastSlot >= swapEvery * 60_000 - 20_000;
+if (swapDue) writeFileSync(slotFile, JSON.stringify({ at: Date.now() }));
+
 const steps: [string, string[], Record<string, string>][] = [
   ["oracle", [here("./oracle.ts")], {}],
-  ["buyback", [here("./buyback.ts"), "--via", "pumpswap"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }],
+  ...(swapDue ? ([["buyback", [here("./buyback.ts"), "--via", "pumpswap"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }]] as [string, string[], Record<string, string>][]) : []),
   ["crank", [here("./crank.ts")], {}],
-  ["lp", [here("./lp.ts"), "--slippage-bps", "50"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }],
+  ...(swapDue ? ([["lp", [here("./lp.ts"), "--slippage-bps", "50"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }]] as [string, string[], Record<string, string>][]) : []),
   ["balance", [here("./keeper-balance.ts")], {}],
 ];
+if (!swapDue) console.log(`${new Date().toISOString()} · buyback / lp wait for the next ${swapEvery}-minute slot`);
 
 try {
   for (const [name, args, extraEnv] of steps) {

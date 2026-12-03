@@ -9,9 +9,9 @@ On-chain tokenomics for the Ormythia game's Pump.fun token: Solana/Anchor progra
 ```
 Pump creator fees (100% locked to the revenue PDA)
   ├─ 50% rewards ── 10% → alpha-NFT reserve (50 NFTs × 0.2%)
-  │                 90% → weekly holder rewards (SOL + tokens, size × age × activity)
-  ├─ 40% buyback ── 2/3 swapped for the token (≤ 1% of pool per swap, one swap per minute,
-  │                       oracle-guarded) → tokens: LP match first, rest 50/50 daily airdrop / weekly rewards
+  │                 90% → hourly SOL to holders (hourly TWAB × age bracket ×1/×2/×3/×5)
+  ├─ 40% buyback ── 2/3 swapped for the token (≤ 1% of pool per swap, one swap per 5 minutes,
+  │                       oracle-guarded) → tokens: LP match first, rest 50/50 daily airdrop / weekly game-token rewards
   │                 1/3 LP SOL → paired with tokens, deposited into PumpSwap, LP tokens burned
   ├─  5% treasury ─ SOL locked until 2028-01-01 00:00 UTC (token_locks)
   └─  5% dev ───── SOL, paid monthly on the 1st
@@ -32,7 +32,7 @@ Pump creator fees (100% locked to the revenue PDA)
 - [TOKENOMICS.md](TOKENOMICS.md): design, permissions, trust model
 - [LAUNCH.md](LAUNCH.md): step-by-step mainnet launch runbook
 - [HOSTING.md](HOSTING.md): bot hosting (Helius RPC, two VPS servers, encrypted vault)
-- [FEEDS.md](FEEDS.md): spec for the game and community activity feeds
+- [FEEDS.md](FEEDS.md): spec for the signed game and website-connect feeds
 - [AUDIT.md](AUDIT.md): invariants, known risks, self-audit results
 - [SECURITY.md](SECURITY.md): report vulnerabilities privately to **OrmythiaDev@gmail.com**
 

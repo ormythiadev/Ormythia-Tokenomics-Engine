@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly holder SOL rewards, a few minutes after each hour (after the :00 snapshot)
+
+[Timer]
+OnCalendar=*-*-* *:03:00
+RandomizedDelaySec=30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

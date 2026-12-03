@@ -1,5 +1,5 @@
 [Unit]
-Description=Tokenomics hourly holder snapshot
+Description=Tokenomics holder snapshot (every 10 min)
 Wants=network-online.target
 After=network-online.target
 OnFailure=tokenomics-alert@%n.service
@@ -12,7 +12,7 @@ EnvironmentFile=/etc/tokenomics/publisher.env
 Environment=DATA_DIR=/var/lib/tokenomics/publisher/data
 WorkingDirectory=/var/lib/tokenomics/publisher
 ExecStart=/usr/bin/node /opt/tokenomics/keeper/scripts/snapshot.ts 
-TimeoutStartSec=900
+TimeoutStartSec=540
 ReadWritePaths=/var/lib/tokenomics/publisher
 NoNewPrivileges=yes
 ProtectSystem=strict

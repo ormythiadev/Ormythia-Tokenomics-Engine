@@ -1,26 +1,25 @@
-# Activity feeds: spec for the game and community teams
+# Game feeds: spec for the game team
 
-Holder rewards are scored as **holding size (TWAB) × holding age × activity**. Activity comes from three feeds the project produces off-chain:
+Holder **SOL** is paid every hour from holdings alone (hourly TWAB × age bracket; no game data). The project **tokens** in the rewards vault are paid weekly from **game data only**, and the daily airdrop rewards website sign-ins. Both come from signed feeds the game produces off-chain:
 
 | Feed (`source`) | Produced by | Cadence | Records | Used by |
 |---|---|---|---|---|
-| `game` | game backend | weekly | `{ "wallet": "<address>", "points": 120 }` | weekly rewards (`weekly.ts --game-feed`) |
-| `community` | community bot (Discord / Telegram / X) | weekly | `{ "wallet": "<address>", "points": 8 }` | weekly rewards (`weekly.ts --community-feed`) |
+| `game` | game backend | weekly | `{ "wallet": "<address>", "points": 120 }` | weekly token rewards (`weekly.ts --game-feed`) |
 | `connects` | game website | daily | `{ "wallet": "<address>", "streakDays": 3 }` | daily airdrop (`daily.ts --connects`) |
 
-**Activity can't take over rewards.** Points are converted to a percentile among eligible holders and add **at most +25% each** (game, community) as a multiplier on holdings. A wallet with no points still earns from size and age. Until the feeds are live, the publisher simply runs without them.
+**Weekly tokens follow the points.** Each player's share of the week's tokens = their points ÷ all players' points. Holding the token is not required, but a wallet only appears in the feed after the player linked it by signature (below). Until the game feed is live, no weekly token rewards are published; the tokens simply accumulate in the rewards vault.
 
 ## 1. Wallet linking (do this first: it's the anti-farming layer)
 
 A wallet may appear in a feed only after its owner **proved ownership by signing a message** with it. Without this, anyone can attach points to any wallet.
 
-1. Backend issues a random single-use `nonce` (≥ 8 chars) for the logged-in game/Discord account.
+1. Backend issues a random single-use `nonce` (≥ 8 chars) for the logged-in game account.
 2. Frontend builds this exact text and asks the wallet to sign it (`wallet.signMessage(new TextEncoder().encode(message))` in Phantom, Solflare or Backpack):
    ```
    ormythia.game wants you to link your Solana wallet:
    <wallet address>
 
-   Link to account: <game or Discord account id>
+   Link to account: <game account id>
 
    Nonce: <nonce>
    Issued At: <ISO-8601 UTC time>
@@ -34,7 +33,6 @@ A wallet may appear in a feed only after its owner **proved ownership by signing
 ## 2. What counts as points (recommendations)
 
 - **Game:** server-authoritative events only, never client-reported, e.g. matches completed, quests, Ormythians bred, time played with daily caps. Cap per player per day so bots can't grind.
-- **Community:** meaningful, rate-limited actions, e.g. verified Discord member for the week, event attendance, accepted contributions, moderated helpful posts. Don't count raw message volume, which bots inflate.
 - **Connects:** one record per wallet that signed in on the website that UTC day; `streakDays` = consecutive days, which your backend tracks.
 - Exclude staff, test and bot accounts. Points must be whole numbers ≥ 0.
 
@@ -64,25 +62,24 @@ node scripts/feed.ts keygen --out game-feed-key.json                 # once per 
 node scripts/feed.ts sign --source game --start <unix> --end <unix> --in raw.json --key game-feed-key.json --out game-feed.json
 node scripts/feed.ts verify game-feed.json --signer <public key>     # what the publisher checks
 ```
-`raw.json` is the plain record list. Each source has its **own** signing key, kept only on that source's server (game backend, community bot). It is never sent to the publisher; only its public key is.
+`raw.json` is the plain record list. Each source has its **own** signing key, kept only on that source's server (game backend, website). It is never sent to the publisher; only its public key is.
 
 ## 4. Delivery to the publisher
 
 Either:
-- **HTTPS endpoint** (recommended): the game/bot backend serves the latest signed feed at a fixed URL, e.g. `https://api.ormythia.game/feeds/game/latest`, protected by a bearer token. The publisher passes the URL to `--game-feed` and the token via `FEED_HTTP_TOKEN`. Plain `http://` is refused.
+- **HTTPS endpoint** (recommended): the game backend serves the latest signed feed at a fixed URL, e.g. `https://api.ormythia.game/feeds/game/latest`, protected by a bearer token. The publisher passes the URL to `--game-feed` and the token via `FEED_HTTP_TOKEN`. Plain `http://` is refused.
 - **File drop:** copy the signed file to the publisher server and pass its path.
 
 The signature, not the transport, is what's trusted. A feed that arrives modified is rejected.
 
 ## 5. Publisher setup (when a feed goes live)
 
-Add to `/etc/tokenomics/publisher.env` (via the vault: `vault.ts set ENV_GAME_FEED_SIGNER`, `ENV_COMMUNITY_FEED_SIGNER`, `ENV_CONNECTS_FEED_SIGNER`, plus `ENV_FEED_HTTP_TOKEN` if used; then `server-push publisher`):
+Add to `/etc/tokenomics/publisher.env` (via the vault: `vault.ts set ENV_PUBLISHER_GAME_FEED_SIGNER`, `ENV_PUBLISHER_CONNECTS_FEED_SIGNER`, plus `ENV_PUBLISHER_FEED_HTTP_TOKEN` if used; then `server-push publisher`):
 ```
 GAME_FEED_SIGNER=<game feed public key>
-COMMUNITY_FEED_SIGNER=<community feed public key>
 CONNECTS_FEED_SIGNER=<connects feed public key>
 FEED_HTTP_TOKEN=<bearer token, if the feeds are served over HTTPS>
 ```
-Weekly run: `tk-run publisher weekly.ts --events data/events.jsonl --game-feed <url|file> --community-feed <url|file>`. Without `--end` it uses the feeds' `epochEnd`. The exact signed feeds and their SHA-256 are embedded in each published distribution file, so holders can re-verify every point that influenced a payout.
+Weekly run: `tk-run publisher weekly.ts --game-feed <url|file> --publish --auto-upload`. The week is the feed's own `epochStart`–`epochEnd`. The exact signed feed and its SHA-256 are embedded in each published distribution file, so players can re-verify every point that influenced a payout.
 
-**Rotating a feed key:** generate a new key on the source server, update the pinned public key on the publisher, and retire the old key. A leaked feed key can only shift the capped activity bonus (≤ +25% per feed), never move funds, and the weekly veto window still applies.
+**Rotating a feed key:** generate a new key on the source server, update the pinned public key on the publisher, and retire the old key. A leaked game-feed key could redirect that week's token rewards (up to the 50% weekly cap) to wallets of the attacker's choosing; the 24h veto window, the watchdog and the published feed let you catch and revoke it. Rotate immediately if a key may have leaked.

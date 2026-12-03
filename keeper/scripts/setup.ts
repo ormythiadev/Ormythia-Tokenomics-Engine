@@ -40,9 +40,14 @@ switch (positionals[0]) {
       // compromised keeper could route buyback SOL through a hostile pool. Buyback SOL simply
       // accumulates until graduation, then runs through the price-guarded PumpSwap path.
       allowPreGraduationBuyback: env("ALLOW_PRE_GRAD_BUYBACK", "false") === "true",
-      minEpochInterval: [toBN(6 * DAY), toBN(20 * 3600)],
-      challengePeriod: [toBN(Number(env("CHALLENGE_WEEKLY_SECS", String(24 * 3600)))), toBN(Number(env("CHALLENGE_DAILY_SECS", String(6 * 3600))))],
-      claimWindow: [toBN(90 * DAY), toBN(30 * DAY)],
+      // [weekly game tokens, daily airdrop tokens, hourly holder SOL]
+      minEpochInterval: [toBN(6 * DAY), toBN(20 * 3600), toBN(55 * 60)],
+      challengePeriod: [
+        toBN(Number(env("CHALLENGE_WEEKLY_SECS", String(24 * 3600)))),
+        toBN(Number(env("CHALLENGE_DAILY_SECS", String(6 * 3600)))),
+        toBN(Number(env("CHALLENGE_HOURLY_SECS", String(3600)))),
+      ],
+      claimWindow: [toBN(90 * DAY), toBN(30 * DAY), toBN(3 * DAY)],
     };
     const [programData] = PublicKey.findProgramAddressSync(
       [tokenomics.programId.toBuffer()],

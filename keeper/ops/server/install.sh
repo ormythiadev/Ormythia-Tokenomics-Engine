@@ -12,7 +12,7 @@
 #   * one locked-down system user per role: tk-keeper / tk-publisher / tk-watchdog
 #   * secrets in /etc/tokenomics (env files 0640, keypairs 0400 — readable only by that role)
 #   * state in /var/lib/tokenomics/<role>, logs in journald
-#   * systemd timers: pipeline every minute (keeper), snapshot hourly (publisher),
+#   * systemd timers: pipeline every minute (keeper), snapshot every 10 min + hourly SOL rewards (publisher),
 #     watchdog every 5 min — enabled only once that role's env file and key are filled in
 set -euo pipefail
 
@@ -100,7 +100,7 @@ for role in "$@"; do
   [ -f "$key" ] && { chown "$user:$user" "$key"; chmod 0400 "$key"; }
   case "$role" in
     keeper) units=(pipeline) ;;
-    publisher) units=(snapshot) ;;
+    publisher) units=(snapshot hourly) ;;
     watchdog) units=(watchdog) ;;
   esac
   for u in "${units[@]}"; do

@@ -134,10 +134,14 @@ if (process.env.MULTISIG) {
   const { verifyDistribution, gatewayUrl } = await import("../src/verify-root.ts");
   const nowTs = Math.floor(Date.now() / 1000);
   const dists: any[] = await (tokenomics.account as any).distribution.all();
+  const { KIND_NAMES, KIND_HOURLY } = await import("../src/chain.ts");
+  const cfgW: any = await (tokenomics.account as any).config.fetch(P.config);
   for (const { publicKey, account: d } of dists) {
     if (Number(d.claimDeadline) < nowTs) continue;
-    const label = `${d.kind === 0 ? "weekly" : "daily"} epoch ${d.epoch}`;
+    const label = `${KIND_NAMES[d.kind] ?? `kind ${d.kind}`} epoch ${d.epoch}`;
     const inWindow = nowTs < Number(d.claimsOpenAt);
+    // hourly roots are only worth re-checking while they can still be vetoed (keeps IPFS traffic low)
+    if (d.kind === KIND_HOURLY && !inWindow) continue;
     const deadline = new Date(Number(d.claimsOpenAt) * 1000).toISOString();
     const uri = Buffer.from(d.dataUri).toString("utf8").replace(/\0+$/, "");
     let issues: string[];
@@ -149,14 +153,22 @@ if (process.env.MULTISIG) {
           numLeaves: d.numLeaves, totalSol: BigInt(d.totalSol.toString()), totalTokens: BigInt(d.totalTokens.toString()),
         },
         file,
-        { maxLeafShareBps: Number(process.env.MAX_LEAF_SHARE_BPS ?? "2500") },
+        {
+          maxLeafShareBps: Number(process.env.MAX_LEAF_SHARE_BPS ?? "2500"),
+          // hourly roots may top up the keeper / publisher gas wallets, capped
+          capped: d.kind === KIND_HOURLY ? new Map([cfgW.keeper, cfgW.publisher].map((k: PublicKey) => [k.toBase58(), BigInt(Math.round(Number(process.env.BOT_TOPUP_MAX_SOL ?? "0.05") * 1e9))])) : undefined,
+        },
       );
-      // weekly rewards are for holders: spot-check the 10 largest claimants actually hold the token
-      if (d.kind === 0) {
+      // hourly SOL is for holders: spot-check the 10 largest claimants actually hold the token
+      // (unless their payout is only SOL they had already earned in earlier hours)
+      if (d.kind === KIND_HOURLY) {
         const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
         const tp = (await connection.getAccountInfo(mint))!.owner;
+        const carried: Record<string, string> = file.params?.carriedIn ?? {};
         const top = [...file.leaves].sort((a: any, b: any) => Number(BigInt(b.sol) - BigInt(a.sol))).slice(0, 10);
+        const botKeys = new Set([cfgW.keeper.toBase58(), cfgW.publisher.toBase58()]);
         for (const l of top) {
+          if (botKeys.has(l.claimant) || BigInt(l.sol) <= BigInt(carried[l.claimant] ?? "0")) continue;
           const bal = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(mint, new PublicKey(l.claimant), true, tp)).catch(() => null);
           if (!bal || bal.value.amount === "0") issues.push(`top claimant ${l.claimant} holds no tokens`);
         }
@@ -220,6 +232,13 @@ let revenueNow: string | undefined;
     const age = (await chainNow(connection)).time - last;
     const maxAge = Number(process.env.MAX_ORACLE_AGE_SECS ?? "600");
     expect(age <= maxAge, `keeper pipeline alive: last oracle sample ${age}s ago`, `KEEPER PIPELINE STALLED: last oracle sample ${last ? `${Math.round(age / 60)} min` : "never"} ago (> ${maxAge / 60} min) — check the keeper server (systemctl status tokenomics-pipeline.timer)`);
+  }
+  // hourly holder SOL: once started, a root should land every hour
+  const lastHourly = Number(c7.lastPublishedAt[2]);
+  if (lastHourly > 0) {
+    const ago = Math.floor(Date.now() / 1000) - lastHourly;
+    const maxGap = Number(process.env.MAX_HOURLY_GAP_SECS ?? String(3 * 3600));
+    expect(ago <= maxGap, `hourly SOL rewards: last root ${Math.round(ago / 60)} min ago`, `HOURLY REWARDS STALLED: last root ${Math.round(ago / 3600)}h ago — check the publisher server (systemctl status tokenomics-hourly.timer)`);
   }
   // creator fees should be split within minutes; unsplit revenue that keeps growing = crank stalled
   const rev = BigInt(await connection.getBalance(P.revenue));

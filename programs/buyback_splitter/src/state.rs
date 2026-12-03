@@ -30,6 +30,7 @@ impl Params {
             && self.max_swap_lamports > 0
             && self.min_epoch_interval[KIND_WEEKLY as usize] >= MIN_WEEKLY_INTERVAL
             && self.min_epoch_interval[KIND_DAILY as usize] >= MIN_DAILY_INTERVAL
+            && self.min_epoch_interval[KIND_HOURLY as usize] >= MIN_HOURLY_INTERVAL
             && self
                 .challenge_period
                 .iter()
@@ -38,7 +39,8 @@ impl Params {
             && self
                 .claim_window
                 .iter()
-                .all(|w| *w >= MIN_CLAIM_WINDOW && *w <= MAX_CLAIM_WINDOW)
+                .zip(MIN_CLAIM_WINDOW)
+                .all(|(w, min)| *w >= min && *w <= MAX_CLAIM_WINDOW)
     }
 }
 
@@ -132,7 +134,7 @@ impl Config {
     }
 
     pub fn vault_seed_and_bump(&self, kind: u8) -> (&'static [u8], u8) {
-        if kind == KIND_WEEKLY {
+        if kind == KIND_WEEKLY || kind == KIND_HOURLY {
             (REWARDS_SEED, self.bumps.rewards)
         } else {
             (AIRDROP_SEED, self.bumps.airdrop)

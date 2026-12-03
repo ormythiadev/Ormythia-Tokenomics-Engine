@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { base58Decode, base58Encode } from "../src/base58.ts";
 import { buildDistribution, buildTree, leafHash, verifyProof } from "../src/merkle.ts";
 import {
-  DEFAULT_WEEKLY,
+  DEFAULT_HOURLY,
+  ageWeight,
   cappedShares,
   computeHolderStates,
-  weeklyPayouts,
-  type WeeklyParams,
+  gamePayouts,
+  hourlyPayouts,
+  type HourlyParams,
 } from "../src/scoring.ts";
 import { DEFAULT_DAILY, dailyPayouts } from "../src/daily.ts";
 
@@ -47,61 +49,111 @@ test("distribution file totals", () => {
   assert.equal(d.numLeaves, 2);
 });
 
-const base: WeeklyParams = {
-  ...DEFAULT_WEEKLY,
-  epochStart: 100 * DAY,
-  epochEnd: 107 * DAY,
-  minTwab: 1_000n,
-  excluded: [],
-};
+const E0 = 100 * DAY; // the hour being scored: [E0, E0 + 1h)
+const base: HourlyParams = { ...DEFAULT_HOURLY, epochStart: E0, epochEnd: E0 + 3600, minTwab: 1_000n, excluded: [] };
 
 test("TWAB counts only the time actually held", () => {
   const s = computeHolderStates(
     [
-      { wallet: "a", ts: 50 * DAY, balance: 7_000n }, // held all epoch
-      { wallet: "b", ts: 106 * DAY, balance: 7_000n }, // bought 1 day before end
+      { wallet: "a", ts: 50 * DAY, balance: 7_000n }, // held the whole hour
+      { wallet: "b", ts: E0 + 3000, balance: 6_000n }, // bought 10 min before the end
     ],
-    base,
+    E0,
+    E0 + 3600,
   );
   assert.equal(s.get("a")!.twab, 7_000n);
   assert.equal(s.get("b")!.twab, 1_000n);
 });
 
 test("age: buying blends in at age 0, selling cuts age proportionally", () => {
+  const end = E0 + 3600;
   const s = computeHolderStates(
     [
-      { wallet: "diamond", ts: 17 * DAY, balance: 1_000n }, // 90 days old at epoch end
-      { wallet: "topup", ts: 17 * DAY, balance: 1_000n },
-      { wallet: "topup", ts: 107 * DAY - 1, balance: 2_000n }, // doubles bag at the end
-      { wallet: "seller", ts: 17 * DAY, balance: 1_000n },
-      { wallet: "seller", ts: 107 * DAY - 1, balance: 500n }, // sells half at the end
+      { wallet: "diamond", ts: end - 90 * DAY, balance: 1_000n }, // 90 days old at the end
+      { wallet: "topup", ts: end - 90 * DAY, balance: 1_000n },
+      { wallet: "topup", ts: end - 1, balance: 2_000n }, // doubles the bag at the end
+      { wallet: "seller", ts: end - 90 * DAY, balance: 1_000n },
+      { wallet: "seller", ts: end - 1, balance: 500n }, // sells half at the end
     ],
-    base,
+    E0,
+    end,
   );
   assert.ok(Math.abs(s.get("diamond")!.ageDays - 90) < 0.01);
   assert.ok(Math.abs(s.get("topup")!.ageDays - 45) < 0.01);
   assert.ok(Math.abs(s.get("seller")!.ageDays - 45) < 0.01);
 });
 
-test("weekly payouts: size, age and activity all matter; exclusions & minimums apply", () => {
+test("age brackets: x1, x2 from 30 days, x3 from 90, x5 from 180", () => {
+  assert.deepEqual([0, 29.9, 30, 89.9, 90, 179.9, 180, 400].map(ageWeight), [1, 1, 2, 2, 3, 3, 5, 5]);
+});
+
+test("hourly SOL: weight = TWAB x age bracket, shares of the pool; exclusions & minimum apply", () => {
+  const end = E0 + 3600;
   const events = [
-    { wallet: wallet(1), ts: 10 * DAY, balance: 100_000n }, // old holder
-    { wallet: wallet(2), ts: 99 * DAY, balance: 100_000n }, // new holder, same size
-    { wallet: wallet(3), ts: 99 * DAY, balance: 100_000n }, // new holder, very active
-    { wallet: wallet(4), ts: 10 * DAY, balance: 500n }, // below minTwab
-    { wallet: wallet(9), ts: 10 * DAY, balance: 10_000_000n }, // excluded (e.g. the pool)
+    { wallet: wallet(1), ts: end - 200 * DAY, balance: 100_000n }, // 200 days → x5
+    { wallet: wallet(2), ts: end - 40 * DAY, balance: 100_000n }, // 40 days → x2
+    { wallet: wallet(3), ts: end - 1 * DAY, balance: 200_000n }, // new, twice the size → x1
+    { wallet: wallet(4), ts: end - 1 * DAY, balance: 500n }, // below minTwab
+    { wallet: wallet(9), ts: end - 300 * DAY, balance: 10_000_000n }, // excluded (e.g. the pool)
   ];
-  const activity = [{ wallet: wallet(3), gamePoints: 500, communityPoints: 40 }];
-  const p = { ...base, excluded: [wallet(9)] };
-  const { scored, payouts } = weeklyPayouts(events, activity, p, 1_000_000_000n, 1_000_000n);
-  const by = new Map(payouts.map((x) => [x.claimant, x]));
+  const p = { ...base, excluded: [wallet(9)], minSolPayout: 1n };
+  const { scored, payouts, carry } = hourlyPayouts(events, p, 900_000_000n);
+  const by = new Map(payouts.map((x) => [x.claimant, x.sol]));
   assert.equal(payouts.length, 3);
   assert.ok(!by.has(wallet(4)) && !by.has(wallet(9)));
-  assert.ok(by.get(wallet(1))!.sol > by.get(wallet(2))!.sol, "age bonus");
-  assert.ok(by.get(wallet(3))!.sol > by.get(wallet(2))!.sol, "activity bonus");
-  assert.equal(scored.find((s) => s.wallet === wallet(3))!.activityMult, 1.5);
-  const sumSol = payouts.reduce((a, b) => a + b.sol, 0n);
-  assert.ok(sumSol <= 1_000_000_000n && sumSol > 999_999_990n);
+  assert.ok(payouts.every((x) => x.tokens === 0n), "hourly pays SOL only");
+  // weights 500k : 200k : 200k → 5/9, 2/9, 2/9 of the hour's pool (a bracket scales weight, not pay)
+  assert.ok(by.get(wallet(1))! >= 499_999_990n && by.get(wallet(1))! <= 500_000_000n);
+  assert.ok(by.get(wallet(2))! >= 199_999_990n && by.get(wallet(2))! <= 200_000_000n);
+  assert.equal(scored.find((s) => s.wallet === wallet(1))!.ageWeight, 5);
+  assert.equal(carry.size, 0);
+  const sum = payouts.reduce((a, b) => a + b.sol, 0n);
+  assert.ok(sum <= 900_000_000n && sum > 899_999_990n);
+});
+
+test("hourly SOL: amounts below the minimum carry over and are paid once they add up", () => {
+  const end = E0 + 3600;
+  const events = [
+    { wallet: wallet(1), ts: end - 10 * DAY, balance: 990_000n },
+    { wallet: wallet(2), ts: end - 10 * DAY, balance: 10_000n }, // 1% of the weight
+  ];
+  const p = { ...base, minSolPayout: 1_000_000n };
+  // hour 1: budget 50M → wallet 2 earns 0.5M (< 1M minimum) → carried
+  const h1 = hourlyPayouts(events, p, 50_000_000n);
+  assert.equal(h1.payouts.length, 1);
+  assert.equal(h1.carry.get(wallet(2)), 500_000n);
+  // hour 2: earlier earnings come out of the budget first, so it earns 1% of 49.5M → 995k owed (still carried)
+  const h2 = hourlyPayouts(events, p, 50_000_000n, h1.carry);
+  assert.ok(!h2.payouts.some((x) => x.claimant === wallet(2)));
+  assert.ok(h2.carry.get(wallet(2))! >= 994_990n && h2.carry.get(wallet(2))! <= 995_000n);
+  // hour 3: ~1.485M owed → paid in full
+  const h3x = hourlyPayouts(events, p, 50_000_000n, h2.carry);
+  const w2 = h3x.payouts.find((x) => x.claimant === wallet(2))!;
+  assert.ok(w2.sol >= 1_485_000n && w2.sol <= 1_485_100n, `${w2.sol}`);
+  assert.equal(h3x.carry.size, 0);
+  for (const h of [h1, h2, h3x]) assert.ok(h.payouts.reduce((a, b) => a + b.sol, 0n) <= 50_000_000n, "never above the hour's budget");
+  // a seller still receives what it had already earned
+  const sold = [...events, { wallet: wallet(2), ts: E0 + 1, balance: 0n }];
+  const h3 = hourlyPayouts(sold, { ...p, minSolPayout: 400_000n }, 50_000_000n, h1.carry);
+  assert.equal(h3.payouts.find((x) => x.claimant === wallet(2))!.sol, 500_000n);
+});
+
+test("weekly game tokens: split by game points only; no holding needed; exclusions apply", () => {
+  const payouts = gamePayouts(
+    [
+      { wallet: wallet(1), points: 300 },
+      { wallet: wallet(2), points: 100 },
+      { wallet: wallet(3), points: 0 },
+      { wallet: wallet(9), points: 1000 }, // excluded (e.g. a staff account)
+    ],
+    1_000_000n,
+    [wallet(9)],
+  );
+  const by = new Map(payouts.map((x) => [x.claimant, x.tokens]));
+  assert.equal(payouts.length, 2);
+  assert.ok(payouts.every((x) => x.sol === 0n), "weekly pays tokens only");
+  assert.ok(by.get(wallet(1))! >= 749_999n && by.get(wallet(1))! <= 750_000n);
+  assert.ok(by.get(wallet(2))! >= 249_999n && by.get(wallet(2))! <= 250_000n);
 });
 
 test("whale cap redistributes excess", () => {
@@ -214,7 +266,7 @@ test("vault: round-trips, rejects wrong passphrase and tampering, never stores p
 
 test("signed feeds: verify, reject tampering / wrong signer / bad records / wrong window", async () => {
   const { Keypair } = await import("@solana/web3.js");
-  const { signFeed, verifyFeed, mergeActivity } = await import("../src/feeds.ts");
+  const { signFeed, verifyFeed } = await import("../src/feeds.ts");
   const kp = Keypair.generate();
   const w = () => Keypair.generate().publicKey.toBase58();
   const [a, b] = [w(), w()];
@@ -228,7 +280,7 @@ test("signed feeds: verify, reject tampering / wrong signer / bad records / wron
   assert.ok(verifyFeed({ ...env, records: [...env.records].reverse() }, o));
   assert.throws(() => verifyFeed({ ...env, records: [{ wallet: a, points: 9999 }, env.records[1]] }, o), /BAD SIGNATURE/);
   assert.throws(() => verifyFeed(env, { ...o, expectedSigner: w() }), /pinned game signer/);
-  assert.throws(() => verifyFeed(env, { ...o, source: "community" }), /expected "community"/);
+  assert.throws(() => verifyFeed(env, { ...o, source: "connects" }), /expected "connects"/);
   assert.throws(() => verifyFeed(env, { ...o, epochEnd: base.epochEnd + 86_400 }), /epoch ends/);
   assert.throws(() => verifyFeed(env, { ...o, now: now + 10 * 86_400 }), /stale/);
   const bad = (records: any[]) => signFeed({ ...base, records }, kp.secretKey);
@@ -237,9 +289,6 @@ test("signed feeds: verify, reject tampering / wrong signer / bad records / wron
   assert.throws(() => verifyFeed(bad([{ wallet: a, points: -1 }]), o), /points must be/);
   assert.throws(() => verifyFeed(bad([{ wallet: a, points: 1.5 }]), o), /points must be/);
   assert.throws(() => verifyFeed([{ wallet: a, points: 1 }], o), /not a signed envelope/);
-  // merge: missing feed = 0 points
-  const m = mergeActivity(verifyFeed(env, o).payload, undefined);
-  assert.deepEqual(m.find((r) => r.wallet === a), { wallet: a, gamePoints: 10, communityPoints: 0 });
 });
 
 test("wallet linking: a wallet's signature on the link message verifies; anything else fails", async () => {
@@ -260,4 +309,15 @@ test("wallet linking: a wallet's signature on the link message verifies; anythin
   // independent Ed25519 implementation agrees (what wallets / web3 libraries use)
   const { ed25519 } = await import("@noble/curves/ed25519.js").catch(() => import("@noble/curves/ed25519"));
   assert.ok(ed25519.verify(Buffer.from((await import("../src/base58.ts")).base58DecodeBytes(sig)), Buffer.from(msg), kp.publicKey.toBytes()));
+});
+
+test("root verifier: bot gas top-ups are allowed up to their cap, alerted above it", () => {
+  const bot = wallet(50);
+  const payouts = [{ claimant: bot, sol: 50_000_000n, tokens: 0n }, ...Array.from({ length: 4 }, (_, i) => ({ claimant: wallet(i + 1), sol: 1_000_000n, tokens: 0n }))];
+  const d = buildDistribution(2, 1n, payouts, {});
+  const chain = { kind: 2, epoch: 1n, root: d.root, numLeaves: d.numLeaves, totalSol: BigInt(d.totalSol), totalTokens: 0n };
+  // without the cap the bot's 92% share would be flagged; with it, a 0.05 SOL top-up is fine
+  assert.ok(verifyDistribution(chain, d, { maxLeafShareBps: 2500 }).some((i) => i.includes(bot)));
+  assert.deepEqual(verifyDistribution(chain, d, { maxLeafShareBps: 2500, capped: new Map([[bot, 50_000_000n]]) }), []);
+  assert.ok(verifyDistribution(chain, d, { maxLeafShareBps: 2500, capped: new Map([[bot, 10_000_000n]]) }).some((i) => /gas top-up cap/.test(i)));
 });
