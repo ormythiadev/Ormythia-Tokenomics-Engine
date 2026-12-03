@@ -86,11 +86,6 @@ export async function buybackFeeRecipient(provider: AnchorProvider, globalConfig
   return listed[Math.floor(Math.random() * listed.length)];
 }
 
-/** PDA(["pool-v2", base_mint], PumpSwap) — required trailing account on current PumpSwap swaps. */
-export function poolV2(mint: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync([Buffer.from("pool-v2"), mint.toBuffer()], PUMPSWAP_PROGRAM_ID)[0];
-}
-
 /**
  * Builds a program-guarded PumpSwap buy with an ACCURATE min-out:
  *   kind "buyback" → execute_buyback (buyback vault spends SOL)

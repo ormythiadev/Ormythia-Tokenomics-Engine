@@ -1,8 +1,10 @@
 // Squads v4 multisig helpers for the launch.
 //
 // Roles (set at creation, changeable only by the members' own vote — no config authority):
-//   * proposer  — the launch/deploy hot wallet: Initiate + Execute, NO vote.
-//   * voters    — your wallets (ideally hardware): Vote only. `threshold` counts voters.
+//   * voters    — the signing members (e.g. 2-of-3): Initiate + Vote + Execute, so any `threshold`
+//                 of them can run the multisig on their own. `threshold` counts voters.
+//   * proposer  — the launch/deploy wallet. If it is also listed as a voter it is a full member;
+//                 otherwise it only gets Initiate + Execute (no vote).
 import * as multisig from "@sqds/multisig";
 import {
   AddressLookupTableProgram, ComputeBudgetProgram, Connection, Keypair, PublicKey, TransactionMessage,
@@ -28,10 +30,10 @@ export async function createMultisig(
   const [multisigPda] = multisig.getMultisigPda({ createKey: createKey.publicKey });
   const [programConfigPda] = multisig.getProgramConfigPda({});
   const programConfig = await multisig.accounts.ProgramConfig.fromAccountAddress(connection, programConfigPda);
-  const members = [
-    { key: proposer, permissions: Permissions.fromPermissions([Permission.Initiate, Permission.Execute]) },
-    ...voters.map((key) => ({ key, permissions: Permissions.fromPermissions([Permission.Vote]) })),
-  ];
+  if (new Set(voters.map(String)).size !== voters.length) throw new Error("duplicate voter");
+  const full = Permissions.fromPermissions([Permission.Initiate, Permission.Vote, Permission.Execute]);
+  const members = voters.map((key) => ({ key, permissions: full }));
+  if (!voters.some((v) => v.equals(proposer))) members.unshift({ key: proposer, permissions: Permissions.fromPermissions([Permission.Initiate, Permission.Execute]) });
   const sig = await multisig.rpc.multisigCreateV2({
     connection,
     treasury: programConfig.treasury,

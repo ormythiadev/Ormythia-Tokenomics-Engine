@@ -4,7 +4,7 @@
     "name": "token_locks",
     "version": "0.1.0",
     "spec": "0.1.0",
-    "description": "1-year treasury timelock + monthly (1st-of-month) developer vesting"
+    "description": "Treasury time lock (unlocks 2028-01-01), controlled by the Squads multisig"
   },
   "instructions": [
     {

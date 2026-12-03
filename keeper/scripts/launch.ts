@@ -76,7 +76,8 @@ switch (step) {
     await sq.sendV0(connection, launcher, [SystemProgram.transfer({ fromPubkey: launcher.publicKey, toPubkey: r.vault, lamports: fund })]);
     log(`multisig ${state.multisig}`);
     log(`vault    ${state.vault}  (funded ${Number(fund) / 1e9} SOL for coin + config rent)`);
-    log(`members: proposer ${launcher.publicKey.toBase58()} (initiate+execute), voters ${voters.map(String).join(", ")} — threshold ${cfg.squads.threshold}`);
+    const deployVotes = voters.some((v) => v.equals(launcher.publicKey));
+    log(`members: ${voters.map(String).join(", ")} (initiate+vote+execute)${deployVotes ? "" : `, proposer ${launcher.publicKey.toBase58()} (initiate+execute)`} — ${cfg.squads.threshold}-of-${voters.length}`);
     break;
   }
 
@@ -136,10 +137,17 @@ switch (step) {
     if (!positionals[1] && !latest) throw new Error("no proposal yet - run a *-propose step first");
     const index = BigInt(positionals[1] ?? latest);
     log(`approving proposal #${index}`);
-    for (const f of (values["voter-keys"] ?? "").split(",").filter(Boolean)) {
-      const kp = loadKeypair(f);
-      await sq.approve(connection, kp, multisigPda, index);
-      log(`approved #${index} by ${kp.publicKey.toBase58()}`);
+    // the deploy wallet votes too when it is one of the members (e.g. 2-of-3: deploy + one other)
+    const signers = (cfg.squads.voters as string[]).includes(launcher.publicKey.toBase58()) ? [launcher] : [];
+    for (const f of (values["voter-keys"] ?? "").split(",").filter(Boolean)) signers.push(loadKeypair(f));
+    for (const kp of signers) {
+      try {
+        await sq.approve(connection, kp, multisigPda, index);
+        log(`approved #${index} by ${kp.publicKey.toBase58()}`);
+      } catch (e) {
+        if (!/AlreadyApproved/i.test(String((e as Error).message))) throw e;
+        log(`already approved by ${kp.publicKey.toBase58()}`);
+      }
     }
     log(`status: ${await sq.proposalStatus(connection, multisigPda, index)}`);
     break;
@@ -295,11 +303,17 @@ switch (step) {
     const needSol = state.multisig ? 1 : 9;
     if (bal < needSol) bad(`deploy wallet has ${bal} SOL; need ≥ ${needSol} SOL for the remaining steps`);
     else okp(`deploy wallet balance ${bal} SOL`);
-    const keys = [launcher.publicKey.toBase58(), ...cfg.squads.voters, cfg.bots.keeper, cfg.bots.publisher];
-    const dupes = keys.filter((k, i) => keys.indexOf(k) !== i);
-    if (dupes.length) bad(`the same wallet is used for more than one role: ${[...new Set(dupes)].join(", ")} — deploy, voter, keeper and publisher must all differ`);
-    else okp("deploy / voter / keeper / publisher wallets are all distinct");
-    if (cfg.squads.threshold < 1 || cfg.squads.threshold > cfg.squads.voters.length) bad("bad squads threshold");
+    const voters: string[] = cfg.squads.voters;
+    const badVoters = voters.filter((v) => { try { return new PublicKey(v).toBase58() !== v; } catch { return true; } });
+    if (badVoters.length) bad(`squads.voters has entries that are not wallet addresses: ${badVoters.join(", ")}`);
+    // the deploy wallet may be a voter; voters, bots and (non-voting) deploy must otherwise all differ
+    const keys = [...new Set([launcher.publicKey.toBase58(), ...voters]), cfg.bots.keeper, cfg.bots.publisher];
+    const dupes = [...voters.filter((k, i) => voters.indexOf(k) !== i), ...keys.filter((k, i) => keys.indexOf(k) !== i)];
+    if (dupes.length) bad(`the same wallet is used for more than one role: ${[...new Set(dupes)].join(", ")} — voters, keeper and publisher must all differ`);
+    else okp("voter / keeper / publisher wallets are all distinct");
+    if (cfg.squads.threshold < 1 || cfg.squads.threshold > voters.length) bad("bad squads threshold");
+    else if (voters.includes(launcher.publicKey.toBase58()) && cfg.squads.threshold < 2) bad("the deploy wallet is a voter, so threshold must be ≥ 2 (it is a hot key)");
+    else okp(`multisig ${cfg.squads.threshold}-of-${voters.length}${voters.includes(launcher.publicKey.toBase58()) ? " (deploy wallet is one voter)" : ""}`);
     if ((cfg.squads.postLaunchTimeLockSeconds ?? 0) < 86_400) bad("postLaunchTimeLockSeconds should be ≥ 24h (48h recommended)");
     else okp(`post-launch Squads time lock ${(cfg.squads.postLaunchTimeLockSeconds / 3600).toFixed(0)}h`);
     for (const role of ["keeper", "publisher"]) {

@@ -12,7 +12,7 @@
 // Each step is its own transaction (the program requires swaps/LP/routing to be alone in a tx),
 // failures are isolated, and a lock file stops two runs from overlapping.
 //
-//   set -a; . ops/keeper.env; node scripts/pipeline.ts
+//   tk-run keeper pipeline.ts        (on the server; see HOSTING.md)
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

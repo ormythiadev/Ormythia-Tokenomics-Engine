@@ -22,7 +22,7 @@ custom-panic = []
 
 [dependencies]
 anchor-lang = { version = "1.2.2", features = ["init-if-needed"] }
-anchor-spl = "1.2.2"
+anchor-spl = { version = "1.2.2", default-features = false, features = ["associated_token", "token", "token_2022", "solana-v3"] }
 solana-sha256-hasher = { version = "3.1.0", features = ["sha2"] }
 solana-instructions-sysvar = "3.0.1"
 
@@ -35,7 +35,6 @@ solana-transaction = "4"
 solana-signer = "3"
 solana-keypair = "3"
 solana-account = "4"
-solana-instructions-sysvar = "3.0.1"
 token_locks = { path = "../token_locks", features = ["no-entrypoint"] }
 
 

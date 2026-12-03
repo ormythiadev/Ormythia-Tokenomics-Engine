@@ -2,9 +2,11 @@
   "cluster": "mainnet-beta",
   "squads": {
     "voters": [
-      "DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy"
+      "Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D",
+      "DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy",
+      "CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR"
     ],
-    "threshold": 1,
+    "threshold": 2,
     "timeLockSeconds": 0,
     "postLaunchTimeLockSeconds": 172800,
     "vaultFundingSol": 0.1

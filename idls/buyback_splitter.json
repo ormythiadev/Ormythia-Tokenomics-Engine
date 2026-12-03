@@ -3262,221 +3262,211 @@
     },
     {
       "code": 6001,
-      "name": "Paused",
-      "msg": "Program is paused"
-    },
-    {
-      "code": 6002,
       "name": "MathOverflow",
       "msg": "Arithmetic overflow"
     },
     {
-      "code": 6003,
+      "code": 6002,
       "name": "InsufficientFunds",
       "msg": "Nothing to distribute above the rent-exempt minimum"
     },
     {
-      "code": 6004,
+      "code": 6003,
       "name": "InvalidParam",
       "msg": "Invalid parameter"
     },
     {
-      "code": 6005,
+      "code": 6004,
       "name": "NoTokensToRoute",
       "msg": "No tokens to route"
     },
     {
-      "code": 6006,
+      "code": 6005,
       "name": "NotGraduated",
       "msg": "Token has not graduated to PumpSwap yet"
     },
     {
-      "code": 6007,
+      "code": 6006,
       "name": "AlreadyGraduated",
       "msg": "Token is already graduated"
     },
     {
-      "code": 6008,
+      "code": 6007,
       "name": "PreGraduationBuybackDisabled",
       "msg": "Pre-graduation buybacks are disabled"
     },
     {
-      "code": 6009,
+      "code": 6008,
       "name": "InvalidPoolAccount",
       "msg": "Account does not match the canonical PumpSwap pool derivation"
     },
     {
-      "code": 6010,
+      "code": 6009,
       "name": "SwapTooLarge",
       "msg": "Swap exceeds the per-call cap (5 SOL and 1% of the pool's effective SOL reserve)"
     },
     {
-      "code": 6011,
+      "code": 6010,
       "name": "SlippageExceeded",
       "msg": "Swap returned fewer tokens than the minimum"
     },
     {
-      "code": 6012,
+      "code": 6011,
       "name": "PriceGuardTripped",
       "msg": "Swap price is worse than the pool-reserve price guard allows"
     },
     {
-      "code": 6013,
+      "code": 6012,
       "name": "RouterMisbehaved",
       "msg": "Router spent more than allowed or tampered with vault accounts"
     },
     {
-      "code": 6014,
+      "code": 6013,
       "name": "NoLpTokensMinted",
       "msg": "No LP tokens were minted"
     },
     {
-      "code": 6015,
+      "code": 6014,
       "name": "InvalidKind",
       "msg": "Invalid distribution kind"
     },
     {
-      "code": 6016,
+      "code": 6015,
       "name": "InvalidEpoch",
       "msg": "Epoch must be exactly last_epoch + 1"
     },
     {
-      "code": 6017,
+      "code": 6016,
       "name": "EpochTooSoon",
       "msg": "Too soon since the previous distribution of this kind"
     },
     {
-      "code": 6018,
+      "code": 6017,
       "name": "Underfunded",
       "msg": "Distribution exceeds uncommitted vault balance"
     },
     {
-      "code": 6019,
+      "code": 6018,
       "name": "DailyCannotPaySol",
       "msg": "Daily airdrops pay tokens only"
     },
     {
-      "code": 6020,
+      "code": 6019,
       "name": "TooManyLeaves",
       "msg": "Too many leaves for one distribution"
     },
     {
-      "code": 6021,
+      "code": 6020,
       "name": "ClaimsNotOpen",
       "msg": "Claims are not open yet (challenge period)"
     },
     {
-      "code": 6022,
+      "code": 6021,
       "name": "ClaimWindowClosed",
       "msg": "Claim window has closed"
     },
     {
-      "code": 6023,
+      "code": 6022,
       "name": "ClaimWindowOpen",
       "msg": "Claim window still open"
     },
     {
-      "code": 6024,
-      "name": "Revoked",
-      "msg": "Distribution was revoked"
-    },
-    {
-      "code": 6025,
+      "code": 6023,
       "name": "AlreadyClaimed",
       "msg": "Leaf already claimed"
     },
     {
-      "code": 6026,
+      "code": 6024,
       "name": "IndexOutOfRange",
       "msg": "Leaf index out of range"
     },
     {
-      "code": 6027,
+      "code": 6025,
       "name": "InvalidProof",
       "msg": "Invalid merkle proof"
     },
     {
-      "code": 6028,
+      "code": 6026,
       "name": "CannotRevoke",
       "msg": "Distribution can only be revoked during its challenge period"
     },
     {
-      "code": 6029,
+      "code": 6027,
       "name": "RegistryFinalized",
       "msg": "NFT registry is finalized"
     },
     {
-      "code": 6030,
+      "code": 6028,
       "name": "RegistryNotFinalized",
       "msg": "NFT registry is not finalized"
     },
     {
-      "code": 6031,
+      "code": 6029,
       "name": "RegistryIncomplete",
       "msg": "Every NFT slot must hold a unique, non-default mint"
     },
     {
-      "code": 6032,
+      "code": 6030,
       "name": "NotNftHolder",
       "msg": "Signer does not hold this NFT"
     },
     {
-      "code": 6033,
+      "code": 6031,
       "name": "NothingToClaim",
       "msg": "Nothing to claim"
     },
     {
-      "code": 6034,
+      "code": 6032,
       "name": "UriTooLong",
       "msg": "Data URI too long"
     },
     {
-      "code": 6035,
+      "code": 6033,
       "name": "SinksNotSet",
       "msg": "Treasury and dev beneficiary must be set before revenue can be split"
     },
     {
-      "code": 6036,
+      "code": 6034,
       "name": "AlreadySet",
       "msg": "Already set; cannot be changed"
     },
     {
-      "code": 6037,
+      "code": 6035,
       "name": "InvalidTreasury",
       "msg": "Treasury must be a token_locks TimeLock account"
     },
     {
-      "code": 6038,
+      "code": 6036,
       "name": "RebalanceTooLarge",
       "msg": "LP rebalance exceeds the LP vault's SOL surplus"
     },
     {
-      "code": 6039,
+      "code": 6037,
       "name": "PayoutCapExceeded",
       "msg": "Distribution exceeds the per-epoch payout cap (weekly 50%, daily 5% of free balance)"
     },
     {
-      "code": 6040,
+      "code": 6038,
       "name": "NotSoleInstruction",
       "msg": "Swap/LP instructions must be the only instruction in the transaction (besides compute budget) and called directly"
     },
     {
-      "code": 6041,
+      "code": 6039,
       "name": "Cooldown",
       "msg": "Cooldown: one swap (buyback or LP rebalance) per minute"
     },
     {
-      "code": 6042,
+      "code": 6040,
       "name": "OracleStale",
       "msg": "Price oracle has too few recent observations (needs 10 in the last 30 minutes)"
     },
     {
-      "code": 6043,
+      "code": 6041,
       "name": "OracleDeviation",
       "msg": "Pool price deviates more than 5% from the 30-minute oracle median"
     },
     {
-      "code": 6044,
+      "code": 6042,
       "name": "OracleTooSoon",
       "msg": "Price already recorded within the last minute"
     }
@@ -3655,6 +3645,9 @@
           },
           {
             "name": "paused",
+            "docs": [
+              "Unused (always false). Kept so the account layout stays unchanged."
+            ],
             "type": "bool"
           },
           {

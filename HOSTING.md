@@ -121,10 +121,10 @@ Before graduation the pipeline only cranks fees and splits revenue; oracle, buyb
 
 - **Weekly / daily rewards** (publisher, by hand on server B). Build the file, upload it to IPFS or Arweave, then publish and push claims as described in `LAUNCH.md` Step 5:
   ```bash
-  tk-run publisher weekly.ts --events data/events.jsonl --activity data/activity-week.json
+  tk-run publisher weekly.ts --events data/events.jsonl        # + --game-feed / --community-feed once those feeds are live (FEEDS.md)
   # upload out/weekly-<epoch>.json, then:
   tk-run publisher weekly.ts ... --publish --uri ipfs://<cid>
-  tk-run publisher push-claims.ts ...
+  tk-run publisher push-claims.ts --file out/weekly-<epoch>.json
   ```
 - **Update the code:** `sudo bash install.sh <roles>` pulls the latest `main` and reinstalls. Running timers pick up the new code on their next run.
 - **Alerts you may get:**

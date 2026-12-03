@@ -215,25 +215,45 @@ check("outsider cannot change shares", !!err, err.replace(/^.*Error Code: /, "")
 // 5. onward through split_revenue
 const T: any = tokenomics;
 const c = await T.account.config.fetch(pdas(tokenomics.programId).config, "confirmed");
-const t0 = await lamports(c.treasury);
+const PD = pdas(tokenomics.programId);
+// rewards 45% | NFT reserve 5% | buyback swap 26.67% | LP SOL 13.33% | treasury 5% | dev 5%
+const sinks = [PD.rewards, PD.nftReserve, PD.buyback, PD.lp, c.treasury, PD.dev];
+const before = await Promise.all(sinks.map(lamports));
+const pool0 = (await lamports(REVENUE)) - rentMin;
 err = "";
 try { await T.methods.splitRevenue().accountsPartial({ treasury: c.treasury }).rpc(); } catch (e: any) { err = e.message; }
-check("split_revenue routes them onward", !err && (await lamports(c.treasury)) > t0, err || "5% → treasury lock");
+const d = (await Promise.all(sinks.map(lamports))).map((v, i) => v - before[i]);
+const want = [4500n, 500n, 2667n, 1333n, 500n, 500n].map((bps) => (pool0 * bps) / 10000n);
+const close = d.every((v, i) => v >= want[i] - pool0 / 5000n - 1n && v <= want[i] + pool0 / 5000n + 1n) && d.reduce((a, b) => a + b, 0n) === pool0;
+check("split_revenue: revenue PDA → 50/40/5/5", !err && close, err || `${Number(pool0) / 1e9} SOL → rewards ${d[0]}, NFT ${d[1]}, buyback ${d[2]}, LP ${d[3]}, treasury ${d[4]}, dev ${d[5]}`);
 // 6. full launch state: OUR buyback / routing / LP against this sharing-config pool
 const P = pdas(tokenomics.programId);
 await T.methods.registerGraduation().accountsPartial({ pool: x.pool.pool }).rpc();
+// the program refuses swaps until the oracle has 10 one-minute samples (wait on the CHAIN clock)
+const chainNow = async () => (await connection.getBlockTime(await connection.getSlot("confirmed"))) ?? 0;
+for (let i = 0; i < 10; i++) {
+  await T.methods.recordPrice().accountsPartial({ payer: launch.publicKey, pool: x.pool.pool, poolBaseVault: x.pool.baseVault, poolQuoteVault: x.pool.quoteVault }).rpc();
+  if (i < 9) {
+    const t0 = await chainNow();
+    while ((await chainNow()) < t0 + 61) await new Promise((r) => setTimeout(r, 5_000));
+  }
+}
 await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: launch.publicKey, toPubkey: P.revenue, lamports: 6 * LAMPORTS_PER_SOL })));
 await T.methods.splitRevenue().accountsPartial({ treasury: c.treasury }).rpc();
 const { buildBuybackViaPumpSwap } = await import("../../src/pumpswap.ts");
 const { ata, tokenAmount, wsolAta } = await import("../../src/chain.ts");
 const tokB = await tokenAmount(connection, ata(P.buyback, mint, x.tp));
+let buyLamports = 0n;
 err = "";
 try {
-  const b = await buildBuybackViaPumpSwap(provider, tokenomics, launch.publicKey, mint, x.tp, 1_000_000_000n, 100);
+  // stay under the program's 1%-of-pool swap cap (the keeper sizes buys the same way)
+  const poolSol = BigInt((await connection.getTokenAccountBalance(x.pool.quoteVault, "confirmed")).value.amount);
+  buyLamports = poolSol / 200n; // 0.5% of the pool's SOL
+  const b = await buildBuybackViaPumpSwap(provider, tokenomics, launch.publicKey, mint, x.tp, buyLamports, 100);
   await provider.sendAndConfirm(new Transaction().add(ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }), b.ix));
 } catch (e: any) { err = ((e.logs ?? [e.message]) as string[]).filter((l) => /Error|failed/.test(l)).slice(-2).join(" | ") || e.message; }
 const bought = (await tokenAmount(connection, ata(P.buyback, mint, x.tp))) - tokB;
-check("execute_buyback (v2 buy) on sharing-config pool", !err && bought > 0n, err || `${bought} tokens for 1 SOL`);
+check("execute_buyback (v2 buy) on sharing-config pool", !err && bought > 0n, err || `${bought} tokens for ${Number(buyLamports) / 1e9} SOL (0.5% of pool)`);
 await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: launch.publicKey, tokenProgram: x.tp, lpWsol: wsolAta(P.lp), poolBaseVault: x.pool.baseVault, poolQuoteVault: x.pool.quoteVault, oracle: PublicKey.findProgramAddressSync([Buffer.from("oracle")], T.programId)[0], pool: x.pool.pool }).rpc();
 const lpOut = execFileSync("node", ["scripts/lp.ts", "--slippage-bps", "50"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const cEnd = await T.account.config.fetch(P.config, "confirmed");

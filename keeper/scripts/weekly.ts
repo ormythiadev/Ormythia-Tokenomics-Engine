@@ -7,10 +7,7 @@
 //   Without feeds, scoring uses holding size × age only.
 //   # upload out/weekly-<epoch>.json to IPFS/Arweave, then:
 //   node scripts/weekly.ts ... --publish --uri ipfs://<cid>
-//
-// activity-week.json: [{ "wallet": "...", "gamePoints": 120, "communityPoints": 8 }, ...]
-//   gamePoints      → exported from the game website for the epoch
-//   communityPoints → exported from the community hub / Discord bot for the epoch
+
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { PublicKey } from "@solana/web3.js";

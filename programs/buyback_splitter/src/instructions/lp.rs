@@ -102,7 +102,6 @@ pub fn deposit_lp_and_burn<'info>(
 ) -> Result<()> {
     crate::instructions::buyback::require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
     let a = &mut *ctx.accounts;
-    require!(!a.config.paused, TokenomicsError::Paused);
     require!(lp_token_amount_out > 0, TokenomicsError::InvalidParam);
     require_keys_eq!(a.global_config.key(), pumpswap::global_config(), TokenomicsError::InvalidPoolAccount);
     require_keys_eq!(a.event_authority.key(), pumpswap::event_authority(), TokenomicsError::InvalidPoolAccount);

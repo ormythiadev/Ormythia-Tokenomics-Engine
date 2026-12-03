@@ -85,7 +85,6 @@ pub fn publish_distribution(
 ) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let c = &mut ctx.accounts.config;
-    require!(!c.paused, TokenomicsError::Paused);
     check_vault(c, kind, &ctx.accounts.vault.key(), ctx.program_id)?;
     let k = kind as usize;
 
@@ -219,7 +218,6 @@ pub fn claim(
 ) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let a = &mut *ctx.accounts;
-    require!(!a.config.paused, TokenomicsError::Paused);
     check_vault(&a.config, kind, &a.vault.key(), ctx.program_id)?;
 
     let d = &mut a.distribution;

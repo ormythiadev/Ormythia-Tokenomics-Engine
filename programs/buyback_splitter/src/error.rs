@@ -4,8 +4,6 @@ use anchor_lang::prelude::*;
 pub enum TokenomicsError {
     #[msg("Signer is not authorized for this action")]
     Unauthorized,
-    #[msg("Program is paused")]
-    Paused,
     #[msg("Arithmetic overflow")]
     MathOverflow,
     #[msg("Nothing to distribute above the rent-exempt minimum")]
@@ -50,8 +48,6 @@ pub enum TokenomicsError {
     ClaimWindowClosed,
     #[msg("Claim window still open")]
     ClaimWindowOpen,
-    #[msg("Distribution was revoked")]
-    Revoked,
     #[msg("Leaf already claimed")]
     AlreadyClaimed,
     #[msg("Leaf index out of range")]

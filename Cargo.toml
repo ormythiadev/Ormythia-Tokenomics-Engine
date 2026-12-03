@@ -9,6 +9,8 @@ edition = "2021"
 rust-version = "1.89.0"
 
 [profile.release]
+# Smallest on-chain binaries (lower deploy rent); CU use is checked by the LiteSVM and fork tests.
+opt-level = "z"
 overflow-checks = true
 lto = "fat"
 codegen-units = 1

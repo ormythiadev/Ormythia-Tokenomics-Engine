@@ -94,7 +94,6 @@ pub fn execute_buyback<'info>(
     ctx.accounts.ops.bump = ctx.bumps.ops;
     enforce_cooldown(&mut ctx.accounts.ops, false, now)?;
     let c = &ctx.accounts.config;
-    require!(!c.paused, TokenomicsError::Paused);
     require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
     require!(amount_in <= c.params.max_swap_lamports, TokenomicsError::SwapTooLarge);
     require!(
@@ -388,7 +387,6 @@ pub fn rebalance_lp<'info>(
     ctx.accounts.ops.bump = ctx.bumps.ops;
     enforce_cooldown(&mut ctx.accounts.ops, true, now)?;
     let c = &ctx.accounts.config;
-    require!(!c.paused, TokenomicsError::Paused);
     require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
     require!(amount_in <= c.params.max_swap_lamports, TokenomicsError::SwapTooLarge);
 

@@ -72,6 +72,7 @@ pub struct Config {
     /// Whitelisted swap router for buybacks (Jupiter v6 by default).
     pub router_program: Pubkey,
     pub params: Params,
+    /// Unused (always false). Kept so the account layout stays unchanged.
     pub paused: bool,
 
     // ── 5% treasury + 5% dev sinks ──

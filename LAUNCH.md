@@ -1,6 +1,6 @@
 # Mainnet launch runbook
 
-Every step below was rehearsed end-to-end on a mainnet fork (your solo 1-of-1 setup) running the
+Every step below was rehearsed end-to-end on a mainnet fork (including the 2-of-3 multisig) running the
 **real** Squads v4, Pump, Pump Fees, PumpSwap and Mayhem programs — multisig → coin minted by the
 multisig with fees locked to the revenue PDA in the same transaction → program init → treasury
 lock (2028-01-01) → admin handover → `token_locks` upgrade authority to the multisig (and a real
@@ -31,7 +31,7 @@ For example, step 1 becomes `node scripts/vault.ts solana program deploy --progr
 | Wallet | What it is | Powers |
 |---|---|---|
 | **Deploy wallet** `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D` (`~/.config/solana/id.json`) | Hot wallet. Deploys programs; Squads **proposer** (initiate + execute, **no vote**) | Program upgrade authority until `finalize`. The treasury-lock address is derived from it, so **it must be this exact key** — back it up before anything else. |
-| **Squads voter: you** `DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy` (solo, threshold 1) | Approves proposals in app.squads.so | Sole approver. **Use a hardware wallet** — this one key approves every multisig action and also receives the dev SOL. |
+| **Squads members (2-of-3)** deploy `Evic8y…`, dev `DkUoDn…RXAFy`, third `CQDLE1…VQfR` | Propose, approve and execute in app.squads.so | Any **2 of the 3** approve. Each member can propose, vote and execute, so the dev + third wallets can run the multisig without the deploy key. **Put `DkUoDn…` and the third wallet on hardware wallets, on different devices.** |
 | **Squads vault** (created in step 2) | The multisig's account | Coin creator; `buyback_splitter` admin (NFT registry, bot keys, reward-root veto); treasury-lock authority (withdraws only from 2028-01-01; can hand the lock to a future DAO with 7 days' notice); **`token_locks` upgrade authority** (to add governance later). Never `buyback_splitter`'s upgrade authority. |
 | **Keeper** / **Publisher** | Separate hot wallets for the bots | Run swaps/cranks / publish reward roots — bounded on-chain, can't redirect funds. |
 | **Dev wallet** `DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy` | Receives 5% SOL monthly | Can only change its own payout address. |
@@ -53,7 +53,7 @@ Squads charges no multisig creation fee (checked on mainnet).
 ## Step 0 — before launch day
 
 1. **Back up the deploy keypair** offline (a USB copy of `~/.config/solana/id.json`). It is also in your encrypted vault. Once the backup is confirmed, the plain file can be deleted; sign with `vault.ts launch` / `vault.ts solana`. Losing the key before step 6 means a different treasury address.
-2. Multisig = **solo**: voter `DkUoDn…RXAFy`, threshold 1 (already set in `keeper/launch.config.json`). Put that wallet on a hardware device and keep ~0.05 SOL in it for approval fees.
+2. Multisig = **2-of-3**: deploy `Evic8y…`, dev `DkUoDn…RXAFy` and the third wallet `CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR` (already set in `keeper/launch.config.json`). Keep ~0.05 SOL in each member wallet for fees.
 3. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The installer generates the **keeper** and **publisher** keys on their own servers; put the printed addresses in `launch.config.json` → `bots`.
 4. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
 5. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). Anchor uploads it on-chain with `anchor program deploy --security-metadata`.
@@ -77,7 +77,7 @@ Program IDs stay `3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE` and `3YNZBJpZyJu
 ```bash
 node scripts/launch.ts multisig --config launch.config.json
 ```
-Creates the Squads v4 multisig — deploy wallet `Evic8y…` = proposer (initiate + execute, no vote), `DkUoDn…` = the only voter, threshold 1, time lock 0 for launch, no outside config authority — and funds its vault. Open app.squads.so with `DkUoDn…` connected and import the printed multisig address.
+Creates the Squads v4 multisig: 2-of-3 with the deploy wallet `Evic8y…`, `DkUoDn…` and your third wallet as members (each can initiate, vote and execute), time lock 0 for launch, no outside config authority, and funds its vault. Open app.squads.so with `DkUoDn…` or the third wallet connected and import the printed multisig address. `launch.ts approve` casts the deploy wallet's vote automatically, so each launch proposal needs **one more approval** in the Squads app.
 
 ## Step 3 — mint the coin FROM the multisig (this is the launch moment)
 
@@ -89,7 +89,7 @@ One Squads proposal, executed atomically by the vault:
 2. `create_fee_sharing_config`.
 3. `update_fee_shares_v2` → **revenue PDA 100%**, which permanently revokes the share admin.
 
-Fees are therefore pinned to the revenue PDA from the very first trade. **Approve it in app.squads.so** (connected as `DkUoDn…`), then:
+Fees are therefore pinned to the revenue PDA from the very first trade. **Approve it**: `launch.ts approve` (the deploy wallet's vote) plus one approval in app.squads.so (`DkUoDn…` or the third wallet), then:
 ```bash
 node scripts/launch.ts coin-execute --config launch.config.json
 ```
@@ -107,7 +107,7 @@ node scripts/launch.ts status --config launch.config.json
 ```
 Until `treasury` finishes, creator fees just accumulate safely in the revenue PDA; the split starts after that.
 
-**Then turn on the 48-hour time lock** (protects a solo multisig — every future action, including changes to the multisig itself, must wait 48h after approval, while the watchdog alerts):
+**Then turn on the 48-hour time lock** (every future action, including changes to the multisig itself, must wait 48h after approval, while the watchdog alerts):
 ```bash
 node scripts/launch.ts timelock-propose --config launch.config.json   # → approve in Squads
 node scripts/launch.ts timelock-execute --config launch.config.json
@@ -123,7 +123,7 @@ On the servers from [HOSTING.md](HOSTING.md): fill `TOKEN_MINT` into the env fil
 | **every minute** | `node scripts/pipeline.ts` — one run does: **oracle** price sample → **buyback** (after graduation; each swap ≤ 1% of the pool's effective SOL reserve ≈ 2% impact; sized so the post-trade price stays ≤ 2.5% above the 30-min median, so it keeps buying in smaller pieces while the median catches up) → **crank** (collect Pump creator fees → revenue PDA, split 50/40/5/5, route bought tokens to the LP vault / weekly rewards / daily airdrop, dev SOL on the 1st) → **LP** (deposit + burn first; then rebalance surplus SOL ≤ 1% of pool only if no buyback used this minute's swap slot). On-chain there is **one swap per minute in total** (buyback or LP rebalance) — buyback has priority. Routing pairs the LP vault's SOL with value-matched tokens first, so right after graduation early buybacks may all go to LP before rewards/airdrop receive tokens. Each step is its own transaction; a lock prevents overlapping runs. Before graduation only the split/routing parts do anything. Fees: ~4–5 small txs/min ≈ 0.2–0.3 SOL/day | keeper |
 | hourly | `node scripts/snapshot.ts` (holder balances for scoring) | any |
 | weekly / daily | `weekly.ts` / `daily.ts` → upload JSON → `--publish --uri` → `push-claims.ts` | publisher |
-| 5 min | `EXPECTED_MULTISIG=<vault> MULTISIG=<multisig> EXPECTED_VOTERS=DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy EXPECTED_MIN_TIMELOCK=172800 ALERT_WEBHOOK_URL=<discord> node scripts/watchdog.ts` | anyone |
+| 5 min | `EXPECTED_MULTISIG=<vault> MULTISIG=<multisig> EXPECTED_VOTERS=Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D,DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy,CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR EXPECTED_THRESHOLD=2 EXPECTED_MIN_TIMELOCK=172800 ALERT_WEBHOOK_URL=<discord> node scripts/watchdog.ts` | anyone |
 
 ## Step 6 — freeze `buyback_splitter` (irreversible)
 
@@ -144,7 +144,7 @@ Nothing about the treasury needs to happen until you have a DAO. When you do, ei
   solana program write-buffer target/deploy/token_locks.so      # prints <buffer>
   solana program set-buffer-authority <buffer> --new-buffer-authority <vault>
   node scripts/launch.ts locks-upgrade-propose --buffer <buffer> --config launch.config.json
-  # approve in app.squads.so as DkUoDn…, wait the 48h time lock (watchdog alerts), then:
+  # 2 of 3 approve (launch.ts approve + one in app.squads.so), wait the 48h time lock (watchdog alerts), then:
   node scripts/launch.ts locks-upgrade-execute --config launch.config.json
   ```
   Keep the account layout of `TimeLock` compatible (fields may only be appended), get the change audited, and publish the verified build first. Once governance is in place you can freeze `token_locks` too (`solana program set-upgrade-authority 3nkDG… --final`, proposed from the vault).
@@ -153,7 +153,7 @@ From **2028-01-01**, the lock's authority (the vault today, the DAO later) can w
 
 ## Mainnet ops hardening
 
-- Per-role env templates are in `keeper/ops/` (`keeper.env`, `publisher.env`, `watchdog.env`) with an example crontab. Each job loads **only its own key**. Keep the keeper, publisher, deploy and `DkUoDn…` keys on different machines or devices, and keep only fee SOL in the bot wallets.
+- Per-role env templates and systemd timers are in `keeper/ops/server/` (see HOSTING.md). Each job loads **only its own key**. Keep the keeper, publisher, deploy and `DkUoDn…` keys on different machines or devices, and keep only fee SOL in the bot wallets.
 - Use a private paid RPC for the bots. The watchdog can use any RPC, and you can publish it so holders run it too.
 
 ## Prices for the bots
@@ -172,9 +172,9 @@ The keeper bot can't drain anything: its swaps are bounded and every destination
 
 Keep the publisher key on a different machine from the deploy key and from `DkUoDn…`, and keep only fee SOL in it.
 
-## Solo multisig — what one key can and cannot do
+## 2-of-3 multisig — what a compromise can and cannot do
 
-If `DkUoDn…` were compromised, an attacker could (each only after the 48-hour time lock, with the watchdog alerting): rotate the keeper/publisher bot keys (a malicious publisher could then push bad reward roots — the reward and airdrop vaults are the exposure), change the dev payout wallet, nominate a new treasury-lock authority (7 more days before it could accept), or **upgrade `token_locks`** — which could change the treasury rules, including the 2028 date. That is the price of keeping `token_locks` upgradeable: the treasury is protected by the multisig + 48h time lock + watchdog, not by frozen code. They could **not**: change any split/ratio/schedule, redirect creator fees, or upgrade the frozen `buyback_splitter`. Adding a second voter later (a config proposal, also time-locked) removes the single point of failure.
+No single key controls the multisig. An attacker needs **two** of the three member keys. The deploy wallet is the hot one (it lives on the launch machine), so the realistic risk is deploy key + one other. With two keys an attacker could (each only after the 48-hour time lock, with the watchdog alerting): rotate the keeper/publisher bot keys (a malicious publisher could then push bad reward roots — the reward and airdrop vaults are the exposure), change the dev payout wallet, nominate a new treasury-lock authority (7 more days before it could accept), or **upgrade `token_locks`** — which could change the treasury rules, including the 2028 date. They could **not**: change any split/ratio/schedule, redirect creator fees, or upgrade the frozen `buyback_splitter`. If the deploy key is ever exposed, the other two members can remove it with a config proposal (also time-locked).
 
 ## Findings from the rehearsal (already handled in code)
 

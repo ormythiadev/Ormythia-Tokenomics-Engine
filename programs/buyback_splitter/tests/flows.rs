@@ -629,6 +629,25 @@ fn bought_tokens_route_50_25_25() {
 }
 
 #[test]
+fn tokens_sent_directly_to_buyback_are_routed_like_bought_tokens() {
+    // Game payment contracts send project tokens straight to the buyback PDA's token account
+    // (no swap). The next routing crank splits whatever is there, exactly like bought tokens.
+    let mut env = Env::new();
+    env.initialize();
+    let bb = pda(&[BUYBACK_SEED]);
+    env.give_tokens(&bb, 300_000); // payment 1
+    env.give_tokens(&bb, 100_000); // payment 2
+    env.route().unwrap();
+    let m = env.mint;
+    assert_eq!(env.token_balance(&ata(&pda(&[LP_SEED]), &m, &spl_token::ID)), 200_000);
+    assert_eq!(env.token_balance(&ata(&pda(&[REWARDS_SEED]), &m, &spl_token::ID)), 100_000);
+    assert_eq!(env.token_balance(&ata(&pda(&[AIRDROP_SEED]), &m, &spl_token::ID)), 100_000);
+    assert_eq!(env.token_balance(&ata(&bb, &m, &spl_token::ID)), 0);
+    // nothing left → routing refuses until the next payment arrives
+    assert!(env.route().is_err());
+}
+
+#[test]
 fn swaps_must_be_the_only_instruction_in_their_transaction() {
     let mut env = Env::new();
     env.initialize();

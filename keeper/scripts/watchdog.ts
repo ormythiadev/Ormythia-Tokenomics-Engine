@@ -5,7 +5,7 @@
 //   RPC_URL=... TOKEN_MINT=... node scripts/watchdog.ts [--state data/watchdog.json]
 //   optional: ALERT_WEBHOOK_URL=<your Discord/Slack webhook> to post alerts
 //             EXPECTED_MULTISIG=<Squads vault> (treasury-lock authority + token_locks upgrade authority)
-//             MULTISIG=<multisig address> EXPECTED_VOTERS=<a,b> EXPECTED_MIN_TIMELOCK=172800
+//             MULTISIG=<multisig address> EXPECTED_VOTERS=<a,b,c> EXPECTED_THRESHOLD=2 EXPECTED_MIN_TIMELOCK=172800
 //             MIN_KEEPER_SOL=0.5 MIN_PUBLISHER_SOL=0.1 MAX_ORACLE_AGE_SECS=600 REVENUE_STALL_SOL=1
 //             MAX_LEAF_SHARE_BPS=2500 (flag any wallet taking >25% of one epoch), IPFS_GATEWAY=…
 //
@@ -122,6 +122,8 @@ if (process.env.MULTISIG) {
   const voters = i.members.filter((m) => m.vote).map((m) => m.key);
   const want = (process.env.EXPECTED_VOTERS ?? "").split(",").filter(Boolean);
   if (want.length) expect(voters.length === want.length && want.every((v) => voters.includes(v)), `multisig voters: ${voters.join(", ")}`, `MULTISIG VOTERS CHANGED: ${voters.join(", ")}`);
+  const wantThreshold = Number(process.env.EXPECTED_THRESHOLD ?? 0);
+  if (wantThreshold) expect(i.threshold === wantThreshold, `multisig threshold ${i.threshold}`, `MULTISIG THRESHOLD CHANGED: ${i.threshold} (expected ${wantThreshold})`);
   const minLock = Number(process.env.EXPECTED_MIN_TIMELOCK ?? "0");
   expect(i.timeLock >= minLock, `multisig: threshold ${i.threshold}, time lock ${i.timeLock}s`, `multisig time lock is ${i.timeLock}s (expected ≥ ${minLock}s)`);
   for (const p of i.pending) alerts.push(`multisig proposal #${p.index} is ${p.status} — review it in app.squads.so before its time lock expires`);

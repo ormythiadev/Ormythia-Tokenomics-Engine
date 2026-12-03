@@ -197,7 +197,7 @@ The 50 alpha NFTs can be minted at any time later, e.g. when bred Ormythians unl
 - Pump fee sharing locked at 100% → revenue PDA: **no one on your team** (creator/Squads included) can redirect creator fees — verified on forks (`SharingConfigAdminRevoked`).
 - To get here you must finalize `buyback_splitter` (`--final`) after the mainnet checklist — then no one, including the multisig, can change any ratio, schedule or parameter.
 
-**Trusted — the multisig (48h time lock + watchdog):** the treasury lock (`token_locks`) can be upgraded by the multisig, so the treasury depends on `DkUoDn…`'s key and the 48h window in which holders see an upgrade coming.
+**Trusted — the multisig (48h time lock + watchdog):** the treasury lock (`token_locks`) can be upgraded by the multisig, so the treasury depends on the 2-of-3 multisig's keys and the 48h window in which holders see an upgrade coming.
 
 **Not removable — trust in Pump itself:**
 - Pump, PumpSwap and Pump Fees are upgradeable by a single Pump-controlled key (`7gZufwwAo17y5kg8FMyJy2phgpvv9RSdzWtdXiWHjFr8` on mainnet) and were redeployed recently. Pump can change any of their logic, including fee routing.

@@ -79,7 +79,6 @@ pub struct ClaimNftDrip<'info> {
 }
 
 pub fn claim_nft_drip(ctx: Context<ClaimNftDrip>, index: u8) -> Result<()> {
-    require!(!ctx.accounts.config.paused, TokenomicsError::Paused);
     let r = &mut ctx.accounts.nft_registry;
     require!(r.finalized, TokenomicsError::RegistryNotFinalized);
     let i = index as usize;

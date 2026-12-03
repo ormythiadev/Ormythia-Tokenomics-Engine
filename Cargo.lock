@@ -294,9 +294,7 @@ dependencies = [
  "solana-stake-interface 2.0.2",
  "solana-sysvar 3.1.1",
  "spl-associated-token-account-interface",
- "spl-pod",
  "spl-token-2022-interface",
- "spl-token-group-interface",
  "spl-token-interface",
  "spl-token-metadata-interface",
 ]
