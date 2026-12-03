@@ -211,3 +211,53 @@ test("vault: round-trips, rejects wrong passphrase and tampering, never stores p
   assert.equal(mask("11111111-2222-3333-4444-555555555555"), "••••••••••••5555");
   assert.equal(redact("https://x/?api-key=abc&rebate-address=Z", {}), "https://x/?api-key=***&rebate-address=Z");
 });
+
+test("signed feeds: verify, reject tampering / wrong signer / bad records / wrong window", async () => {
+  const { Keypair } = await import("@solana/web3.js");
+  const { signFeed, verifyFeed, mergeActivity } = await import("../src/feeds.ts");
+  const kp = Keypair.generate();
+  const w = () => Keypair.generate().publicKey.toBase58();
+  const [a, b] = [w(), w()];
+  const now = 1_800_000_000;
+  const base = { v: 1 as const, source: "game" as const, epochStart: now - 7 * 86_400, epochEnd: now - 60, generatedAt: "2027-01-01T00:00:00Z" };
+  const env = signFeed({ ...base, records: [{ wallet: a, points: 10 }, { wallet: b, points: 0 }] }, kp.secretKey);
+  assert.equal(env.signer, kp.publicKey.toBase58()); // Node Ed25519 ↔ Solana keypair agree
+  const o = { source: "game" as const, expectedSigner: kp.publicKey.toBase58(), epochStart: base.epochStart, epochEnd: base.epochEnd, now };
+  assert.equal(verifyFeed(env, o).payload.records.length, 2);
+  // record order doesn't matter (canonical form sorts by wallet)
+  assert.ok(verifyFeed({ ...env, records: [...env.records].reverse() }, o));
+  assert.throws(() => verifyFeed({ ...env, records: [{ wallet: a, points: 9999 }, env.records[1]] }, o), /BAD SIGNATURE/);
+  assert.throws(() => verifyFeed(env, { ...o, expectedSigner: w() }), /pinned game signer/);
+  assert.throws(() => verifyFeed(env, { ...o, source: "community" }), /expected "community"/);
+  assert.throws(() => verifyFeed(env, { ...o, epochEnd: base.epochEnd + 86_400 }), /epoch ends/);
+  assert.throws(() => verifyFeed(env, { ...o, now: now + 10 * 86_400 }), /stale/);
+  const bad = (records: any[]) => signFeed({ ...base, records }, kp.secretKey);
+  assert.throws(() => verifyFeed(bad([{ wallet: a, points: 1 }, { wallet: a, points: 2 }]), o), /duplicate/);
+  assert.throws(() => verifyFeed(bad([{ wallet: "not-a-wallet", points: 1 }]), o), /invalid wallet/);
+  assert.throws(() => verifyFeed(bad([{ wallet: a, points: -1 }]), o), /points must be/);
+  assert.throws(() => verifyFeed(bad([{ wallet: a, points: 1.5 }]), o), /points must be/);
+  assert.throws(() => verifyFeed([{ wallet: a, points: 1 }], o), /not a signed envelope/);
+  // merge: missing feed = 0 points
+  const m = mergeActivity(verifyFeed(env, o).payload, undefined);
+  assert.deepEqual(m.find((r) => r.wallet === a), { wallet: a, gamePoints: 10, communityPoints: 0 });
+});
+
+test("wallet linking: a wallet's signature on the link message verifies; anything else fails", async () => {
+  const { Keypair } = await import("@solana/web3.js");
+  const { ed25519Sign, linkMessage, verifyWalletLink } = await import("../src/feeds.ts");
+  const { base58Encode } = await import("../src/base58.ts");
+  const kp = Keypair.generate();
+  const wallet = kp.publicKey.toBase58();
+  const now = Date.parse("2027-01-01T00:05:00Z") / 1000;
+  const msg = linkMessage({ domain: "ormythia.game", wallet, account: "player#1234", nonce: "n0nce123", issuedAt: "2027-01-01T00:00:00Z" });
+  const sig = base58Encode(ed25519Sign(Buffer.from(msg), kp.secretKey));
+  assert.equal(verifyWalletLink(msg, sig, { domain: "ormythia.game", wallet, now }).account, "player#1234");
+  assert.throws(() => verifyWalletLink(msg.replace("player#1234", "player#9999"), sig, { domain: "ormythia.game", wallet, now }), /bad wallet signature/);
+  assert.throws(() => verifyWalletLink(msg, sig, { domain: "evil.example", wallet, now }), /not evil/);
+  assert.throws(() => verifyWalletLink(msg, sig, { domain: "ormythia.game", wallet, now: now + 3600 }), /expired/);
+  const other = Keypair.generate();
+  assert.throws(() => verifyWalletLink(msg, base58Encode(ed25519Sign(Buffer.from(msg), other.secretKey)), { domain: "ormythia.game", wallet, now }), /bad wallet signature/);
+  // independent Ed25519 implementation agrees (what wallets / web3 libraries use)
+  const { ed25519 } = await import("@noble/curves/ed25519.js").catch(() => import("@noble/curves/ed25519"));
+  assert.ok(ed25519.verify(Buffer.from((await import("../src/base58.ts")).base58DecodeBytes(sig)), Buffer.from(msg), kp.publicKey.toBytes()));
+});

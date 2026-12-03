@@ -112,6 +112,14 @@ Mainnet-fork suites, which clone the real Pump, PumpSwap, Pump Fees and Squads p
 | Treasury redesign (no DAO at launch; `token_locks` upgradeable by the multisig) | `set_treasury` keeps the exact-2028 + canonical-address checks; `token_locks`: authority withdraws only after unlock, 7-day hand-over, no governance dependency; layout unchanged. Devnet upgraded + `verify-devnet.ts` all PASS; mainnet-fork launch rehearsal incl. `token_locks` upgrade through Squads (direct upgrade by the deploy wallet refused) and an approved multisig withdrawal before 2028 refused (`StillLocked`); watchdog all OK | **accepted risk, documented:** the multisig can upgrade the treasury rules (48h time lock + watchdog alert); removed `@solana/spl-governance` (npm advisories 15 → 14) |
 | Test suite (final build) | 15 unit + 12 LiteSVM integration + 11 property tests; 11 keeper tests; mainnet-fork suites incl. oracle and 30-cycle pipeline | — |
 
+## Decision: self-audit only (2026-12-02)
+
+No paid third-party audit is planned; the code went through the self-audit above plus external auditing tools. Because `buyback_splitter` becomes immutable, these mitigations are recommended:
+- **Delay `finalize`.** Keep `buyback_splitter` upgradeable, only by the multisig behind the 48h time lock with watchdog alerts, for the first months of live operation, so a bug found in production can be patched. Freeze once it has run cleanly through graduation, buybacks, LP and several reward epochs.
+- **Start small.** Exposure grows with fees, so problems show up while the vaults are small.
+- **Invite review.** Publish the verified build and `SECURITY.md`, and offer a bug bounty (even "case by case").
+- **Watch.** The watchdog alerts on every on-chain invariant it can check.
+
 ## Choosing an auditor
 
 Pick a firm with deep **Solana/Anchor and CPI** experience, ideally prior DeFi/AMM-integration audits. Well-known Solana auditors include OtterSec, Neodyme, Zellic, Sec3, Halborn, Ackee Blockchain, Accretion and Offside Labs. Ask each for:

@@ -182,6 +182,12 @@ Undocumented details the forks exposed (all handled in code):
 - **No DAO at launch.** The multisig vault is the lock's authority. A future DAO can take over through a nomination plus a 7-day wait, or through a `token_locks` upgrade.
 - **Upgradeable on purpose.** `token_locks` is upgradeable only by the multisig vault, so the 2028 date is enforced by code the multisig controls — protected by the 48h time lock and watchdog alerts, not by immutability. Freeze `token_locks` once governance is in place if you want that guarantee.
 
+## Alpha NFTs: minted later, format fixed now
+
+The 50 alpha NFTs can be minted at any time later, e.g. when bred Ormythians unlock them in the game. The NFT reserve (10% of rewards SOL) accrues from launch, and each NFT can claim its full 1/50 share, including everything that built up before it existed. Registration (`register_nfts` ×2, then `finalize_nfts`) stays a multisig power after `buyback_splitter` is frozen.
+
+**The format is fixed by the frozen program.** `claim_nft_drip` pays the holder of a **classic SPL / Token-2022 mint** with `supply == 1` and `decimals == 0`, held in a normal token account. Metaplex Token Metadata NFTs and pNFTs (programmable NFTs) qualify. **Metaplex Core assets and compressed NFTs (Bubblegum) do not**: they aren't SPL mints, and the frozen code can't be changed to support them. Mint the alpha NFTs as Token Metadata NFTs/pNFTs (or Token-2022 NFTs).
+
 ## Trust model — what is and isn't trustless
 
 **Trustless (enforced by code nobody can change once frozen):**

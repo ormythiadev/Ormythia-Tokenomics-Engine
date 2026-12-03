@@ -159,7 +159,8 @@ function renderEnv(s: Secrets, role: string, args: string[]): string {
     return l;
   });
   const present = new Set(lines.map((l) => l.match(/^([A-Z_]+)=/)?.[1]).filter(Boolean));
-  for (const [k, v] of Object.entries(e)) if (!present.has(k) && args.includes(`${k}=${v}`)) lines.push(`${k}=${v}`);
+  // keys not in the template (vault ENV_* entries, --set extras) are appended
+  for (const [k, v] of Object.entries(e)) if (!present.has(k)) lines.push(`${k}=${v}`);
   return lines.join("\n").replace(/\n*$/, "\n");
 }
 
