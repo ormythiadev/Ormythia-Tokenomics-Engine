@@ -77,7 +77,7 @@ const tb: Record<string, bigint> = {};
 for (const [k, v] of Object.entries(tok)) tb[k] = await tokenAmount(connection, v);
 const mine = await getOrCreateAssociatedTokenAccount(connection, signer, mint, signer.publicKey, false, "confirmed", undefined, tp);
 await transfer(connection, signer, mine.address, ata(P.buyback, mint, tp), signer, bought, [], undefined, tp);
-await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp, lpWsol: null, poolBaseVault: null, poolQuoteVault: null }).rpc();
+await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp, lpWsol: null, poolBaseVault: null, poolQuoteVault: null, oracle: null, pool: null }).rpc();
 const te = { lp: bought / 2n, rewards: bought / 4n, airdrop: bought / 4n };
 for (const k of Object.keys(te) as (keyof typeof te)[]) {
   const got = (await tokenAmount(connection, tok[k])) - tb[k];

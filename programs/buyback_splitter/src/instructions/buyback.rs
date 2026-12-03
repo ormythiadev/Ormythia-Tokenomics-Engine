@@ -505,6 +505,13 @@ pub struct RouteBoughtTokens<'info> {
         associated_token::token_program = anchor_spl::token::ID,
     )]
     pub lp_wsol: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// After graduation: the oracle (the live ratio must be within 5% of the 30-min median, so the
+    /// LP / rewards / airdrop split can't be skewed by moving the pool price between transactions).
+    #[account(seeds = [ORACLE_SEED], bump = oracle.bump)]
+    pub oracle: Option<Box<Account<'info, PriceOracle>>>,
+    /// CHECK: after graduation, the pinned PumpSwap pool (owner checked in pool_reserves).
+    #[account(address = config.pool @ TokenomicsError::InvalidPoolAccount)]
+    pub pool: Option<UncheckedAccount<'info>>,
     /// After graduation: pool reserves give the live deposit ratio.
     #[account(address = config.pool_base_vault @ TokenomicsError::InvalidPoolAccount)]
     pub pool_base_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
@@ -534,12 +541,17 @@ pub fn route_bought_tokens(ctx: Context<RouteBoughtTokens>) -> Result<()> {
 
     let to_lp = if ctx.accounts.config.graduated {
         let a = &ctx.accounts;
-        let base = a.pool_base_vault.as_ref().ok_or(TokenomicsError::InvalidPoolAccount)?;
-        let quote = a.pool_quote_vault.as_ref().ok_or(TokenomicsError::InvalidPoolAccount)?;
+        let (base, quote, eff_quote) = pool_reserves(
+            a.pool.as_ref().map(|p| p.to_account_info()),
+            a.pool_base_vault.as_deref(),
+            a.pool_quote_vault.as_deref(),
+        )?;
+        let oracle = a.oracle.as_ref().ok_or(TokenomicsError::OracleStale)?;
+        crate::instructions::oracle::check_oracle(oracle, math::price_x64(base, eff_quote).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
         let wsol = a.lp_wsol.as_ref().map(|w| w.amount).unwrap_or(0);
         let lp_sol = spendable(&a.lp_vault.to_account_info())?.saturating_add(wsol);
-        math::matched_lp_tokens(total, a.lp_token.amount, lp_sol, base.amount, quote.amount)
-            .ok_or(TokenomicsError::MathOverflow)?
+        // PumpSwap deposits pair at the REAL vault ratio (base : quote), so match against that.
+        math::matched_lp_tokens(total, a.lp_token.amount, lp_sol, base, quote).ok_or(TokenomicsError::MathOverflow)?
     } else {
         math::mul_div(total, LP_TOKEN_BPS, BPS_DENOMINATOR).ok_or(TokenomicsError::MathOverflow)?
     };

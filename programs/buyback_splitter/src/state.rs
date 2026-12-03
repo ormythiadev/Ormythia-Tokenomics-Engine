@@ -22,7 +22,10 @@ pub struct Params {
 
 impl Params {
     pub fn validate(&self) -> bool {
-        self.max_slippage_bps >= MIN_SLIPPAGE_BPS
+        // Pre-graduation buybacks can't be price-checked (no pool → no oracle, no 1%-of-pool cap),
+        // so they can never be enabled: buyback and LP SOL wait for graduation.
+        !self.allow_pre_graduation_buyback
+            && self.max_slippage_bps >= MIN_SLIPPAGE_BPS
             && self.max_slippage_bps <= MAX_SLIPPAGE_BPS_CAP
             && self.max_swap_lamports > 0
             && self.min_epoch_interval[KIND_WEEKLY as usize] >= MIN_WEEKLY_INTERVAL

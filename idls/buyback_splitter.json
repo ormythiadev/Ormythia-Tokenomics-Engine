@@ -2597,6 +2597,33 @@
           }
         },
         {
+          "name": "oracle",
+          "docs": [
+            "After graduation: the oracle (the live ratio must be within 5% of the 30-min median, so the",
+            "LP / rewards / airdrop split can't be skewed by moving the pool price between transactions)."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  97,
+                  99,
+                  108,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "optional": true
+        },
+        {
           "name": "pool_base_vault",
           "docs": [
             "After graduation: pool reserves give the live deposit ratio."

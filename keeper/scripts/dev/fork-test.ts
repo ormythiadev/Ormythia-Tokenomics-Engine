@@ -104,7 +104,7 @@ const B0 = await tokenAmount(connection, pool.baseVault);
 const Q0 = await tokenAmount(connection, pool.quoteVault);
 await T.methods
   .routeBoughtTokens()
-  .accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp, lpWsol: wsolAta(P.lp), poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault })
+  .accountsPartial({ tokenMint: mint, payer: signer.publicKey, tokenProgram: tp, lpWsol: wsolAta(P.lp), poolBaseVault: pool.baseVault, poolQuoteVault: pool.quoteVault, oracle: PublicKey.findProgramAddressSync([Buffer.from("oracle")], T.programId)[0], pool: pool.pool })
   .rpc();
 const lpTok = (await tokenAmount(connection, ata(P.lp, mint, tp))) - lpTokBefore;
 const neededRaw = (lpSolBefore * B0 + Q0 - 1n) / Q0;

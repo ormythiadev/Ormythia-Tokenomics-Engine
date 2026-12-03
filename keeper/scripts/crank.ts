@@ -62,6 +62,9 @@ if ((await tokenAmount(connection, ata(P.buyback, mint, tokenProgram))) > 0n) {
         lpWsol: config.graduated ? wsolAta(P.lp) : null,
         poolBaseVault: config.graduated ? config.poolBaseVault : null,
         poolQuoteVault: config.graduated ? config.poolQuoteVault : null,
+        // after graduation routing obeys the oracle band (on-chain check)
+        oracle: config.graduated ? PublicKey.findProgramAddressSync([Buffer.from("oracle")], tokenomics.programId)[0] : null,
+        pool: config.graduated ? config.pool : null,
       } as any)
       .rpc(),
   );

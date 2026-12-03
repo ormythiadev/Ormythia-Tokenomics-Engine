@@ -234,7 +234,7 @@ try {
 } catch (e: any) { err = ((e.logs ?? [e.message]) as string[]).filter((l) => /Error|failed/.test(l)).slice(-2).join(" | ") || e.message; }
 const bought = (await tokenAmount(connection, ata(P.buyback, mint, x.tp))) - tokB;
 check("execute_buyback (v2 buy) on sharing-config pool", !err && bought > 0n, err || `${bought} tokens for 1 SOL`);
-await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: launch.publicKey, tokenProgram: x.tp, lpWsol: wsolAta(P.lp), poolBaseVault: x.pool.baseVault, poolQuoteVault: x.pool.quoteVault }).rpc();
+await T.methods.routeBoughtTokens().accountsPartial({ tokenMint: mint, payer: launch.publicKey, tokenProgram: x.tp, lpWsol: wsolAta(P.lp), poolBaseVault: x.pool.baseVault, poolQuoteVault: x.pool.quoteVault, oracle: PublicKey.findProgramAddressSync([Buffer.from("oracle")], T.programId)[0], pool: x.pool.pool }).rpc();
 const lpOut = execFileSync("node", ["scripts/lp.ts", "--slippage-bps", "50"], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const cEnd = await T.account.config.fetch(P.config, "confirmed");
 check("LP deposit + burn on sharing-config pool", BigInt(cEnd.totalLpBurned.toString()) > 0n, lpOut.trim().split("\n").pop() ?? "");

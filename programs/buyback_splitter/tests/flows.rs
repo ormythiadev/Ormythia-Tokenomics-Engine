@@ -49,7 +49,7 @@ fn default_params() -> Params {
     Params {
         max_swap_lamports: 5 * SOL,
         max_slippage_bps: 300,
-        allow_pre_graduation_buyback: true,
+        allow_pre_graduation_buyback: false,
         min_epoch_interval: [6 * DAY, 20 * 3600],
         challenge_period: [24 * 3600, 6 * 3600],
         claim_window: [90 * DAY, 30 * DAY],
@@ -308,6 +308,8 @@ impl Env {
                 airdrop_token: ata(&ad, &m, &spl_token::ID),
                 token_mint: m,
                 lp_wsol: None,
+                oracle: if self.config().graduated { Some(pda(&[ORACLE_SEED])) } else { None },
+                pool: if self.config().graduated { Some(self.config().pool) } else { None },
                 pool_base_vault: if self.config().graduated { Some(self.config().pool_base_vault) } else { None },
                 pool_quote_vault: if self.config().graduated { Some(self.config().pool_quote_vault) } else { None },
                 payer: *payer,
@@ -324,9 +326,40 @@ impl Env {
     /// Simulates a completed buyback by dropping tokens into the buyback ATA, then routes.
     fn buy_and_route(&mut self, tokens: u64) {
         self.give_tokens(&pda(&[BUYBACK_SEED]), tokens);
+        self.route().unwrap();
+    }
+
+    fn route(&mut self) -> std::result::Result<(), String> {
         let k = self.keeper.insecure_clone();
         let ix = self.route_ix(&k.pubkey());
-        self.send(&[ix], &[&k]).unwrap();
+        self.send(&[ix], &[&k])
+    }
+
+    /// Keeper records `n` oracle samples one minute apart (after graduation).
+    fn record_prices(&mut self, n: usize, mut t: i64) -> i64 {
+        let p = buyback_splitter::pumpswap::derive_canonical_pool(&self.mint, &spl_token::ID);
+        let k = self.keeper.insecure_clone();
+        let ix = Instruction {
+            program_id: buyback_splitter::ID,
+            accounts: buyback_splitter::accounts::RecordPrice {
+                config: pda(&[CONFIG_SEED]),
+                oracle: pda(&[ORACLE_SEED]),
+                pool: p.pool,
+                pool_base_vault: p.base_vault,
+                pool_quote_vault: p.quote_vault,
+                payer: k.pubkey(),
+                instructions_sysvar: solana_instructions_sysvar::ID,
+                system_program: anchor_lang::system_program::ID,
+            }
+            .to_account_metas(None),
+            data: buyback_splitter::instruction::RecordPrice {}.data(),
+        };
+        for _ in 0..n {
+            t += 60;
+            set_clock(&mut self.svm, t);
+            self.send(std::slice::from_ref(&ix), &[&k]).unwrap();
+        }
+        t
     }
 
     fn vault_for(kind: u8) -> Pubkey {
@@ -661,6 +694,92 @@ fn set_quote_vault(env: &mut Env, amount: u64) {
 }
 
 #[test]
+fn pre_graduation_buybacks_can_never_be_enabled() {
+    // Audit fix: without a pool there is no oracle and no 1%-of-pool cap, so `initialize`
+    // refuses allow_pre_graduation_buyback = true outright.
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let mut ix = env.init_ix(&admin.pubkey());
+    let mut p = default_params();
+    p.allow_pre_graduation_buyback = true;
+    ix.data = buyback_splitter::instruction::Initialize { params: p, keeper: env.keeper.pubkey(), publisher: env.publisher.pubkey() }.data();
+    assert!(env.send(&[ix], &[&admin]).unwrap_err().contains("InvalidParam"));
+    env.initialize();
+    assert!(!env.config().params.allow_pre_graduation_buyback);
+}
+
+#[test]
+fn prefunded_ops_and_oracle_pdas_cannot_brick_swaps() {
+    let mut env = Env::new();
+    env.initialize();
+    stage_graduation(&mut env, 1_000_000_000_000_000, 100_000_000_000);
+    let p = buyback_splitter::pumpswap::derive_canonical_pool(&env.mint, &spl_token::ID);
+    let k = env.keeper.insecure_clone();
+    let record = Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::RecordPrice {
+            config: pda(&[CONFIG_SEED]),
+            oracle: pda(&[ORACLE_SEED]),
+            pool: p.pool,
+            pool_base_vault: p.base_vault,
+            pool_quote_vault: p.quote_vault,
+            payer: k.pubkey(),
+            instructions_sysvar: solana_instructions_sysvar::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: buyback_splitter::instruction::RecordPrice {}.data(),
+    };
+    // buyback instruction against the staged pool
+    let bb = pda(&[BUYBACK_SEED]);
+    let m = env.mint;
+    let wsol_mint = anchor_spl::token::spl_token::native_mint::ID;
+    let mut data = vec![0u8; spl_token::state::Mint::LEN];
+    spl_token::state::Mint { decimals: 9, is_initialized: true, ..Default::default() }.pack_into_slice(&mut data);
+    let lamports = env.svm.minimum_balance_for_rent_exemption(data.len());
+    env.svm.set_account(wsol_mint, solana_account::Account { lamports, data, owner: spl_token::ID, executable: false, rent_epoch: 0 }).unwrap();
+    env.create_ata(&bb, &wsol_mint);
+    env.create_ata(&bb, &m);
+    env.fund_revenue(10 * SOL);
+    env.split().unwrap();
+    let buyback = Instruction {
+        program_id: buyback_splitter::ID,
+        accounts: buyback_splitter::accounts::ExecuteBuyback {
+            config: pda(&[CONFIG_SEED]),
+            keeper: k.pubkey(),
+            ops: pda(&[OPS_SEED]),
+            instructions_sysvar: solana_instructions_sysvar::ID,
+            buyback_vault: bb,
+            buyback_wsol: ata(&bb, &wsol_mint, &spl_token::ID),
+            buyback_token: ata(&bb, &m, &spl_token::ID),
+            token_mint: m,
+            wsol_mint,
+            oracle: Some(pda(&[ORACLE_SEED])),
+            pool: Some(p.pool),
+            pool_base_vault: Some(p.base_vault),
+            pool_quote_vault: Some(p.quote_vault),
+            router_program: PUMPSWAP_PROGRAM_ID,
+            token_program: spl_token::ID,
+            spl_token_program: spl_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+        data: buyback_splitter::instruction::ExecuteBuyback { amount_in: SOL, min_tokens_out: 1, router_data: vec![] }.data(),
+    };
+
+    // Audit claim: sending lamports to the deterministic ops / oracle PDAs before their first use
+    // makes `init_if_needed` fail forever. Pre-fund both (system-owned, 1 lamport) and check.
+    for key in [pda(&[OPS_SEED]), pda(&[ORACLE_SEED])] {
+        env.svm.set_account(key, solana_account::Account { lamports: 1, data: vec![], owner: anchor_lang::system_program::ID, executable: false, rent_epoch: 0 }).unwrap();
+    }
+    env.send(std::slice::from_ref(&record), &[&k]).expect("record_price must still create the pre-funded oracle");
+    assert_eq!(env.svm.get_account(&pda(&[ORACLE_SEED])).unwrap().owner, buyback_splitter::ID);
+    // buyback gets past ops creation and the cooldown, and stops at the oracle (only 1 sample)
+    let err = env.send(std::slice::from_ref(&buyback), &[&k]).unwrap_err();
+    assert!(err.contains("OracleStale") && !err.contains("AlreadyInUse"), "{err}");
+}
+
+#[test]
 fn oracle_guards_swaps_against_price_manipulation() {
     let mut env = Env::new();
     env.initialize();
@@ -808,7 +927,16 @@ fn post_graduation_lp_tokens_match_lp_sol() {
     let lp_sol = env.lamports(&pda(&[LP_SEED])) - env.svm.minimum_balance_for_rent_exemption(0);
     let needed = lp_sol as u128 * 1_000; // tokens per lamport
     let bought = 5_000_000_000_000u64; // more than needed
-    env.buy_and_route(bought);
+    // Audit fix: routing after graduation obeys the oracle like the swaps and the LP deposit.
+    env.give_tokens(&pda(&[BUYBACK_SEED]), bought);
+    let e = env.route().unwrap_err();
+    assert!(e.contains("OracleStale") || e.contains("AccountNotInitialized"), "no oracle yet → routing waits: {e}");
+    env.record_prices(10, T0);
+    // Someone dumps the pool (quote −10%) to skew the LP / rewards / airdrop split → refused.
+    set_quote_vault(&mut env, 900_000_000_000);
+    assert!(env.route().unwrap_err().contains("OracleDeviation"));
+    set_quote_vault(&mut env, 1_000_000_000_000);
+    env.route().unwrap();
     let m = env.mint;
     let lp = env.token_balance(&ata(&pda(&[LP_SEED]), &m, &spl_token::ID));
     assert_eq!(lp as u128, needed, "LP gets exactly the tokens matching its SOL");
