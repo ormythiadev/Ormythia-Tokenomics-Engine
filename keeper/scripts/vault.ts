@@ -194,7 +194,15 @@ try {
   switch (cmd) {
     case "init": {
       if (existsSync(FILE)) throw new Error(`${FILE} already exists (use setup/set, or passwd to change the passphrase)`);
-      save({}, await newPassphrase());
+      const pass = await newPassphrase();
+      // exclusive create: a prompt left waiting in an old tab must never overwrite a vault made since
+      mkdirSync(dirname(FILE), { recursive: true, mode: 0o700 });
+      try {
+        writeFileSync(FILE, JSON.stringify(seal({}, pass)), { mode: 0o600, flag: "wx" });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${FILE} was created while this prompt was waiting — NOT overwritten. Use the existing vault.`);
+        throw e;
+      }
       console.log(`created ${FILE} (0600). Next: node scripts/vault.ts setup`);
       break;
     }
