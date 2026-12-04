@@ -88,12 +88,13 @@ pub const MAX_CHALLENGE_PERIOD: i64 = 3 * 24 * 60 * 60;
 /// Minimum veto window before a published root becomes claimable [weekly, daily, hourly].
 pub const MIN_CHALLENGE_PERIOD: [i64; NUM_KINDS] = [24 * 60 * 60, 4 * 60 * 60, 60 * 60];
 /// Max share of a vault's FREE (uncommitted) balance one root may pay out [weekly, daily, hourly].
-/// Weekly game tokens: at most 50% of the rewards vault's free tokens per root (the tokens build up
-/// there until the game's weekly payouts start). Daily airdrop: 100% — everything routed to the
-/// airdrop vault goes out each day. Hourly holder SOL: up to 75% of the free SOL per root.
+/// Weekly game tokens: up to 100% of the rewards vault's free tokens per root (they build up there
+/// until the game's weekly payouts go live, then each week can distribute all of them). Daily
+/// airdrop: 100% — everything routed to the airdrop vault goes out each day. Hourly holder SOL: up
+/// to 75% of the free SOL per root.
 /// The guard against a bad root is the veto window (24h / 4h / 1h) in which the multisig can
 /// revoke it, plus the watchdog re-verifying every root.
-pub const MAX_PAYOUT_BPS: [u64; NUM_KINDS] = [5_000, 10_000, 7_500];
+pub const MAX_PAYOUT_BPS: [u64; NUM_KINDS] = [10_000, 10_000, 7_500];
 /// Minimum time claims stay open [weekly, daily, hourly]. Hourly SOL is pushed to holders right
 /// after its veto window, so a shorter window keeps fewer hourly accounts (and their rent) open.
 pub const MIN_CLAIM_WINDOW: [i64; NUM_KINDS] = [7 * 24 * 60 * 60, 7 * 24 * 60 * 60, 2 * 24 * 60 * 60];

@@ -3,7 +3,7 @@
 // pinned GAME_FEED_SIGNER. Holding the token is not required. (Holder SOL is paid hourly by
 // hourly.ts.)
 //
-//   node scripts/weekly.ts --game-feed <file|https url> [--token-bps 5000] [--exclude data/exclude.json]
+//   node scripts/weekly.ts --game-feed <file|https url> [--token-bps 10000] [--exclude data/exclude.json]
 //   # upload out/weekly-<epoch>.json to IPFS/Arweave (or set PINATA_JWT and pass --auto-upload), then:
 //   node scripts/weekly.ts --game-feed … --publish --uri ipfs://<cid>
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -19,8 +19,8 @@ const { values } = parseArgs({
   options: {
     "game-feed": { type: "string" }, // signed game-points feed: file path or https:// URL
     exclude: { type: "string" },
-    // on-chain cap: one weekly root may pay out at most 50% of the free token balance
-    "token-bps": { type: "string", default: "5000" },
+    // share of the rewards vault's free tokens paid this week: all of them (on-chain cap 100%)
+    "token-bps": { type: "string", default: "10000" },
     "max-share-bps": { type: "string", default: "10000" }, // optional per-player cap
     publish: { type: "boolean", default: false },
     uri: { type: "string" },

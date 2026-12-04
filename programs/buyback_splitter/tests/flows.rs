@@ -987,9 +987,9 @@ fn weekly_game_rewards_pay_tokens_only() {
     let (root, proofs) = build_tree(&leaves);
     let total_tok: u64 = pay.iter().sum();
 
-    // Weekly is tokens only: any SOL is refused; tokens are capped at 50% of the free balance
+    // Weekly is tokens only: any SOL is refused; it may pay out 100% of the free tokens, never more
     assert!(env.publish(KIND_WEEKLY, 1, 5, root, 1, total_tok).unwrap_err().contains("WrongPayoutAsset"));
-    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 0, 500_001).unwrap_err().contains("PayoutCapExceeded"), "weekly token cap 50%");
+    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 0, 1_000_001).unwrap_err().contains("PayoutCapExceeded"), "weekly cap = 100% of free tokens");
     // Wrong epoch is rejected
     assert!(env.publish(KIND_WEEKLY, 2, 5, root, 0, total_tok).is_err());
     env.publish(KIND_WEEKLY, 1, 5, root, 0, total_tok).unwrap();

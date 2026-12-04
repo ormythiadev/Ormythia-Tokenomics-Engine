@@ -37,7 +37,7 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
 
 **Distributions**
 
-6. Every published root is fully funded and capped at 75% (hourly SOL) / 50% (weekly tokens) / 100% (daily tokens) of free (uncommitted) balance; hourly roots pay SOL only, weekly and daily roots tokens only.
+6. Every published root is fully funded and capped at 75% (hourly SOL) / 100% (weekly tokens) / 100% (daily tokens) of free (uncommitted) balance; hourly roots pay SOL only, weekly and daily roots tokens only.
 7. Each leaf pays exactly once, only to the claimant inside the leaf, and never beyond the root's totals.
 8. Claims can't open before the veto window (≥ 1h hourly / ≥ 24h weekly / ≥ 4h daily) or after the deadline.
 9. Committed counters never underflow or desync from vault balances, including across revoke and close.
