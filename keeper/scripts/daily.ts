@@ -10,7 +10,8 @@
 //
 //   node scripts/daily.ts [--dir data] [--connects <file|https url>] [--no-publish] [--no-push] [--dry-run]
 // Env: TOKEN_MINT, CONNECTS_FEED_URL (+ FEED_HTTP_TOKEN), CONNECTS_FEED_SIGNER, DAILY_MIN_HOLDING(_USD),
-//      DAILY_MAX_PER_WALLET(_USD) (optional; excess is re-spread), EXCLUDE_FILE.
+//      DAILY_MAX_PER_WALLET(_USD) (per-wallet cap per day, $200 in publisher.env; no cap on the
+//      day's total — a capped wallet's excess is re-spread over the others), EXCLUDE_FILE.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { PublicKey } from "@solana/web3.js";
