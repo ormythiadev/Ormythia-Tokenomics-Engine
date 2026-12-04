@@ -1,13 +1,13 @@
 # Hosting the bots: Helius RPC + servers
 
-This guide sets up the **keeper** (every-minute pipeline), the **publisher** (holder snapshot every 10 min, hourly holder SOL rewards, plus the weekly/daily reward roots) and the **watchdog** (read-only alerts). Everything here is scripted in `keeper/ops/server/`. Do steps 1–4 **before launch day**, because the bot addresses go into `launch.config.json`. Turn the bots on in step 5, right after `launch.ts init`.
+This guide sets up the **keeper** (every-minute pipeline), the **publisher** (holder snapshot every 10 min, hourly holder SOL rewards, the daily airdrop, plus the weekly game-token roots) and the **watchdog** (read-only alerts). Everything here is scripted in `keeper/ops/server/`. Do steps 1–4 **before launch day**, because the bot addresses go into `launch.config.json`. Turn the bots on in step 5, right after `launch.ts init`.
 
 ## What you'll have
 
 | Server | Runs | RPC | Holds |
 |---|---|---|---|
 | **A — keeper** | `tokenomics-pipeline.timer` (every minute: oracle → crank → balance/rebates; every 5th minute also buyback and LP deposit + burn) | Helius key #1 | keeper key only |
-| **B — publisher + watchdog** | `tokenomics-snapshot.timer` (every 10 min), `tokenomics-hourly.timer` (hourly SOL rewards), weekly/daily roots by hand (`tk-run`), `tokenomics-watchdog.timer` (every 5 min) | Helius key #2; watchdog on a **different provider** | publisher key only |
+| **B — publisher + watchdog** | `tokenomics-snapshot.timer` (every 10 min), `tokenomics-hourly.timer` (hourly SOL rewards), `tokenomics-daily.timer` (daily airdrop), weekly roots by hand (`tk-run`), `tokenomics-watchdog.timer` (every 5 min) | Helius key #2; watchdog on a **different provider** | publisher key only |
 
 The keeper and the publisher run on separate machines, so one stolen server can't do both jobs. Both bots are bounded on-chain anyway: they can't move funds anywhere except the fixed vaults. The deploy wallet and `DkUoDn…` never go on either server.
 
@@ -124,7 +124,8 @@ Before graduation the pipeline only cranks fees and splits revenue; oracle, buyb
   - **Keeper:** Helius backrun rebates flow in, and anything above 5 SOL is swept into the revenue PDA (down to 2 SOL).
   - **Both bots:** each hourly SOL root tops the keeper back up toward 2 SOL and the publisher toward 0.5 SOL. This is at most 0.05 SOL each per hour, from the rewards SOL, listed in the data file and capped by the watchdog. Closed reward roots also refund their rent to the publisher.
   - **Starting balances:** fund the keeper with ~2 SOL and the publisher with ~0.5 SOL at launch. The watchdog still alerts if either drops below `MIN_KEEPER_SOL` / `MIN_PUBLISHER_SOL`.
-- **Weekly game tokens / daily airdrop** (publisher, by hand on server B), once the game feeds are live (FEEDS.md):
+- **Daily airdrop** (automatic on server B). `tokenomics-daily.timer` runs `daily.ts` at :20 each hour. It pays every daily root whose 4h veto has passed (so wallets receive tokens within ~1h after the veto ends), and when the game website's signed connects feed has a new day (`CONNECTS_FEED_URL`, `CONNECTS_FEED_SIGNER` in `publisher.env`), it airdrops **100%** of the airdrop vault's free tokens to that day's connected holders. Until `CONNECTS_FEED_URL` is set it only pushes claims. Wallets can also self-claim with their proof; the on-chain bitmap prevents double payment.
+- **Weekly game tokens** (publisher, by hand on server B), only once the game's weekly payouts are built (FEEDS.md). Until then the tokens just accumulate in the rewards vault; nothing pays them out:
   ```bash
   tk-run publisher weekly.ts --game-feed https://<game backend>/feeds/game/latest --publish --auto-upload
   tk-run publisher push-claims.ts --file out/weekly-<epoch>.json     # after the 24h veto window

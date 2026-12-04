@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily airdrop: every hour at :20 (publishes once a day when a new connects feed is out; pushes claims ≤1h after each 4h veto window)
+
+[Timer]
+OnCalendar=*-*-* *:20:00
+RandomizedDelaySec=30
+Persistent=true
+
+[Install]
+WantedBy=timers.target

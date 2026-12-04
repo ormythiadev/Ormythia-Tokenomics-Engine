@@ -3,8 +3,8 @@
 // Connections must be proven with a signed message (Sign-In With Solana) so a
 // wallet can't be claimed by someone who doesn't own it. To blunt sybil farms
 // (thousands of empty wallets "connecting"), eligibility requires holding at
-// least `minHolding` tokens, and the budget is a small slice of the vault each
-// day so it drips for months instead of emptying on day one.
+// least `minHolding` tokens. Each day pays out 100% of the airdrop vault's free
+// tokens (everything routed to it since the last drop), so nothing sits idle.
 import type { Payout } from "./merkle.ts";
 
 export interface DailyConnect {
@@ -14,16 +14,16 @@ export interface DailyConnect {
 }
 
 export interface DailyParams {
-  budgetBps: number; // of the airdrop vault's FREE balance per day (333 ≈ 1/30)
+  budgetBps: number; // of the airdrop vault's FREE balance per day (10_000 = all of it)
   minHolding: bigint;
   streakBonusPerDay: number; // +10% per streak day …
   streakMaxDays: number; // … up to 7 days (= 1.7×)
-  maxPerWallet: bigint; // hard cap per wallet per day
+  maxPerWallet: bigint; // optional cap per wallet per day; the excess is re-spread over the others
   excluded: string[];
 }
 
 export const DEFAULT_DAILY: Omit<DailyParams, "minHolding" | "maxPerWallet" | "excluded"> = {
-  budgetBps: 333,
+  budgetBps: 10_000,
   streakBonusPerDay: 0.1,
   streakMaxDays: 7,
 };
@@ -46,12 +46,26 @@ export function dailyPayouts(connects: DailyConnect[], freeBalance: bigint, p: D
   const weights = eligible.map((c) =>
     BigInt(Math.round((1 + p.streakBonusPerDay * Math.min(c.streakDays, p.streakMaxDays)) * SCALE)),
   );
-  const sumW = weights.reduce((a, b) => a + b, 0n);
-  return eligible
-    .map((c, i) => {
-      let tokens = (budget * weights[i]) / sumW;
-      if (tokens > p.maxPerWallet) tokens = p.maxPerWallet;
-      return { claimant: c.wallet, sol: 0n, tokens };
-    })
-    .filter((x) => x.tokens > 0n);
+  // Water-filling: wallets that hit maxPerWallet are fixed at the cap and the rest of the budget is
+  // re-split among the others, so the whole budget goes out unless EVERY wallet is capped.
+  const amounts = new Array<bigint>(eligible.length).fill(0n);
+  const capped = new Array<boolean>(eligible.length).fill(false);
+  let left = budget;
+  for (;;) {
+    const sumW = weights.reduce((a, w, i) => (capped[i] ? a : a + w), 0n);
+    if (sumW === 0n) break;
+    let changed = false;
+    for (let i = 0; i < eligible.length; i++) {
+      if (capped[i]) continue;
+      amounts[i] = (left * weights[i]) / sumW;
+      if (amounts[i] >= p.maxPerWallet) {
+        amounts[i] = p.maxPerWallet;
+        capped[i] = true;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+    left = budget - amounts.reduce((a, x, i) => (capped[i] ? a + x : a), 0n);
+  }
+  return eligible.map((c, i) => ({ claimant: c.wallet, sol: 0n, tokens: amounts[i] })).filter((x) => x.tokens > 0n);
 }

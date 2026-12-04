@@ -162,8 +162,8 @@ test("whale cap redistributes excess", () => {
   assert.ok(Math.abs(s.reduce((a, b) => a + b, 0) - 1) < 1e-9);
 });
 
-test("daily airdrop: holders only, streak bonus, budget slice", () => {
-  const p = { ...DEFAULT_DAILY, minHolding: 100n, maxPerWallet: 1_000_000n, excluded: [] };
+test("daily airdrop: holders only, streak bonus, pays out the whole free balance", () => {
+  const p = { ...DEFAULT_DAILY, minHolding: 100n, maxPerWallet: 2n ** 63n, excluded: [] };
   const payouts = dailyPayouts(
     [
       { wallet: wallet(1), streakDays: 7, holding: 1_000n },
@@ -176,8 +176,24 @@ test("daily airdrop: holders only, streak bonus, budget slice", () => {
   );
   assert.equal(payouts.length, 2);
   const total = payouts.reduce((a, b) => a + b.tokens, 0n);
-  assert.ok(total <= 99_900n); // 3.33% of 3_000_000
-  assert.ok(payouts[0].tokens > payouts[1].tokens);
+  assert.ok(total <= 3_000_000n && total >= 3_000_000n - 2n, `100% of the free balance (dust only): ${total}`);
+  assert.ok(payouts[0].tokens > payouts[1].tokens); // 1.7x vs 1.1x
+});
+
+test("daily airdrop: per-wallet cap re-spreads the excess", () => {
+  const p = { ...DEFAULT_DAILY, minHolding: 1n, maxPerWallet: 400_000n, excluded: [] };
+  const conn = [
+    { wallet: wallet(1), streakDays: 7, holding: 1n },
+    { wallet: wallet(2), streakDays: 0, holding: 1n },
+    { wallet: wallet(3), streakDays: 0, holding: 1n },
+  ];
+  const a = dailyPayouts(conn, 1_000_000n, p);
+  const total = a.reduce((x, y) => x + y.tokens, 0n);
+  assert.equal(a.find((x) => x.claimant === wallet(1))!.tokens, 400_000n);
+  assert.ok(total >= 999_998n, `excess re-spread: ${total}`);
+  // every wallet capped → the remainder stays in the vault for the next day
+  const b = dailyPayouts(conn, 10_000_000n, p);
+  assert.equal(b.reduce((x, y) => x + y.tokens, 0n), 1_200_000n);
 });
 
 import { verifyDistribution } from "../src/verify-root.ts";

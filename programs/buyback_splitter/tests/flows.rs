@@ -51,7 +51,7 @@ fn default_params() -> Params {
         max_slippage_bps: 300,
         allow_pre_graduation_buyback: false,
         min_epoch_interval: [6 * DAY, 20 * 3600, 55 * 60],
-        challenge_period: [24 * 3600, 6 * 3600, 3600],
+        challenge_period: [24 * 3600, 4 * 3600, 3600],
         claim_window: [90 * DAY, 30 * DAY, 3 * DAY],
     }
 }
@@ -989,7 +989,7 @@ fn weekly_game_rewards_pay_tokens_only() {
 
     // Weekly is tokens only: any SOL is refused; tokens are capped at 50% of the free balance
     assert!(env.publish(KIND_WEEKLY, 1, 5, root, 1, total_tok).unwrap_err().contains("WrongPayoutAsset"));
-    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 0, 500_001).is_err(), "weekly token cap 50%");
+    assert!(env.publish(KIND_WEEKLY, 1, 5, root, 0, 500_001).unwrap_err().contains("PayoutCapExceeded"), "weekly token cap 50%");
     // Wrong epoch is rejected
     assert!(env.publish(KIND_WEEKLY, 2, 5, root, 0, total_tok).is_err());
     env.publish(KIND_WEEKLY, 1, 5, root, 0, total_tok).unwrap();
@@ -1084,9 +1084,9 @@ fn daily_airdrop_tokens_only_and_revocable() {
         .collect();
     let (root, proofs) = build_tree(&leaves);
 
-    // Daily cannot carry SOL, and is capped at 5% of the free airdrop balance (1_000_000 here)
+    // Daily cannot carry SOL, and may pay out up to 100% of the free airdrop balance (1_000_000 here)
     assert!(env.publish(KIND_DAILY, 1, 3, root, 1, 30_000).is_err());
-    assert!(env.publish(KIND_DAILY, 1, 3, root, 0, 50_001).is_err(), "daily cap 5%");
+    assert!(env.publish(KIND_DAILY, 1, 3, root, 0, 1_000_001).unwrap_err().contains("PayoutCapExceeded"), "daily cap = 100% of free tokens");
     env.publish(KIND_DAILY, 1, 3, root, 0, 30_000).unwrap();
 
     // Admin revokes a bad root during the challenge period
@@ -1107,7 +1107,7 @@ fn daily_airdrop_tokens_only_and_revocable() {
     assert!(env.svm.get_account(&dist).map(|a| a.lamports == 0).unwrap_or(true));
     assert_eq!(env.config().airdrop_token_committed, 0);
 
-    // Corrected root as epoch 2, claims work after the 1h challenge period
+    // Corrected root as epoch 2: claims refused inside the 4h veto window, open after it
     let leaves: Vec<[u8; 32]> = players
         .iter()
         .enumerate()
@@ -1116,7 +1116,9 @@ fn daily_airdrop_tokens_only_and_revocable() {
     let (root, proofs2) = build_tree(&leaves);
     drop(proofs);
     env.publish(KIND_DAILY, 2, 3, root, 0, 30_000).unwrap();
-    set_clock(&mut env.svm, T0 + 6 * 3600);
+    set_clock(&mut env.svm, T0 + 4 * 3600 - 1);
+    assert!(env.claim(KIND_DAILY, 2, 0, &players[0], 0, 10_000, proofs2[0].clone()).is_err(), "4h veto window");
+    set_clock(&mut env.svm, T0 + 4 * 3600);
     for i in 0..3 {
         env.claim(KIND_DAILY, 2, i as u32, &players[i], 0, 10_000, proofs2[i].clone()).unwrap();
         assert_eq!(env.token_balance(&ata(&players[i], &env.mint, &spl_token::ID)), 10_000);

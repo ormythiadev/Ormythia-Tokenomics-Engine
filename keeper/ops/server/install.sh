@@ -12,7 +12,7 @@
 #   * one locked-down system user per role: tk-keeper / tk-publisher / tk-watchdog
 #   * secrets in /etc/tokenomics (env files 0640, keypairs 0400 — readable only by that role)
 #   * state in /var/lib/tokenomics/<role>, logs in journald
-#   * systemd timers: pipeline every minute (keeper), snapshot every 10 min + hourly SOL rewards (publisher),
+#   * systemd timers: pipeline every minute (keeper), snapshot every 10 min + hourly SOL rewards + daily airdrop (publisher),
 #     watchdog every 5 min — enabled only once that role's env file and key are filled in
 set -euo pipefail
 
@@ -100,7 +100,7 @@ for role in "$@"; do
   [ -f "$key" ] && { chown "$user:$user" "$key"; chmod 0400 "$key"; }
   case "$role" in
     keeper) units=(pipeline) ;;
-    publisher) units=(snapshot hourly) ;;
+    publisher) units=(snapshot hourly daily) ;;
     watchdog) units=(watchdog) ;;
   esac
   for u in "${units[@]}"; do
@@ -121,6 +121,6 @@ Done. Useful commands:
   systemctl list-timers 'tokenomics-*'          # schedules
   journalctl -u tokenomics-pipeline -f          # live keeper log
   tk-run keeper pipeline.ts                     # one manual pipeline run
-  tk-run publisher weekly.ts --events data/events.jsonl ...   # weekly root (see LAUNCH.md)
+  tk-run publisher weekly.ts --game-feed <url> --publish --auto-upload   # weekly game-token root (once the game is live)
   sudo bash install.sh <roles>                  # update to the latest $BRANCH and restart
 EOF

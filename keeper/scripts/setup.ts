@@ -44,7 +44,7 @@ switch (positionals[0]) {
       minEpochInterval: [toBN(6 * DAY), toBN(20 * 3600), toBN(55 * 60)],
       challengePeriod: [
         toBN(Number(env("CHALLENGE_WEEKLY_SECS", String(24 * 3600)))),
-        toBN(Number(env("CHALLENGE_DAILY_SECS", String(6 * 3600)))),
+        toBN(Number(env("CHALLENGE_DAILY_SECS", String(4 * 3600)))),
         toBN(Number(env("CHALLENGE_HOURLY_SECS", String(3600)))),
       ],
       claimWindow: [toBN(90 * DAY), toBN(30 * DAY), toBN(3 * DAY)],

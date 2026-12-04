@@ -1,0 +1,32 @@
+[Unit]
+Description=Tokenomics daily airdrop (push due claims; publish a new day when the connects feed has one)
+Wants=network-online.target
+After=network-online.target
+OnFailure=tokenomics-alert@%n.service
+
+[Service]
+Type=oneshot
+User=tk-publisher
+Group=tk-publisher
+EnvironmentFile=/etc/tokenomics/publisher.env
+Environment=DATA_DIR=/var/lib/tokenomics/publisher/data
+WorkingDirectory=/var/lib/tokenomics/publisher
+ExecStart=/usr/bin/node /opt/tokenomics/keeper/scripts/daily.ts
+TimeoutStartSec=3000
+ReadWritePaths=/var/lib/tokenomics/publisher
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=1G

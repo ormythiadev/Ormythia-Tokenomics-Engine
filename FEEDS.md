@@ -5,7 +5,7 @@ Holder **SOL** is paid every hour from holdings alone (hourly TWAB × age bracke
 | Feed (`source`) | Produced by | Cadence | Records | Used by |
 |---|---|---|---|---|
 | `game` | game backend | weekly | `{ "wallet": "<address>", "points": 120 }` | weekly token rewards (`weekly.ts --game-feed`) |
-| `connects` | game website | daily | `{ "wallet": "<address>", "streakDays": 3 }` | daily airdrop (`daily.ts --connects`) |
+| `connects` | game website | daily | `{ "wallet": "<address>", "streakDays": 3 }` | daily airdrop (`daily.ts`, automatic: `CONNECTS_FEED_URL`) |
 
 **Weekly tokens follow the points.** Each player's share of the week's tokens = their points ÷ all players' points. Holding the token is not required, but a wallet only appears in the feed after the player linked it by signature (below). Until the game feed is live, no weekly token rewards are published; the tokens simply accumulate in the rewards vault.
 
@@ -74,12 +74,14 @@ The signature, not the transport, is what's trusted. A feed that arrives modifie
 
 ## 5. Publisher setup (when a feed goes live)
 
-Add to `/etc/tokenomics/publisher.env` (via the vault: `vault.ts set ENV_PUBLISHER_GAME_FEED_SIGNER`, `ENV_PUBLISHER_CONNECTS_FEED_SIGNER`, plus `ENV_PUBLISHER_FEED_HTTP_TOKEN` if used; then `server-push publisher`):
+Add to `/etc/tokenomics/publisher.env` (via the vault: `vault.ts set ENV_PUBLISHER_GAME_FEED_SIGNER`, `ENV_PUBLISHER_CONNECTS_FEED_SIGNER`, `ENV_PUBLISHER_CONNECTS_FEED_URL`, plus `ENV_PUBLISHER_FEED_HTTP_TOKEN` if used; then `server-push publisher`):
 ```
 GAME_FEED_SIGNER=<game feed public key>
 CONNECTS_FEED_SIGNER=<connects feed public key>
+CONNECTS_FEED_URL=https://<game website>/feeds/connects/latest   # serves the newest finished day
 FEED_HTTP_TOKEN=<bearer token, if the feeds are served over HTTPS>
 ```
 Weekly run: `tk-run publisher weekly.ts --game-feed <url|file> --publish --auto-upload`. The week is the feed's own `epochStart`–`epochEnd`. The exact signed feed and its SHA-256 are embedded in each published distribution file, so players can re-verify every point that influenced a payout.
+Daily airdrop: automatic once `CONNECTS_FEED_URL` is set. `tokenomics-daily.timer` checks the URL every hour and airdrops each new day once (a feed whose day was already paid is skipped).
 
-**Rotating a feed key:** generate a new key on the source server, update the pinned public key on the publisher, and retire the old key. A leaked game-feed key could redirect that week's token rewards (up to the 50% weekly cap) to wallets of the attacker's choosing; the 24h veto window, the watchdog and the published feed let you catch and revoke it. Rotate immediately if a key may have leaked.
+**Rotating a feed key:** generate a new key on the source server, update the pinned public key on the publisher, and retire the old key. A leaked game-feed key could redirect that week's token rewards (up to 100% of the free tokens) to wallets of the attacker's choosing; the 24h veto window, the watchdog and the published feed let you catch and revoke it. Rotate immediately if a key may have leaked.
