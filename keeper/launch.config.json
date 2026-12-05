@@ -14,7 +14,7 @@
   "coin": {
     "name": "Ormythia Coin",
     "symbol": "ORM",
-    "metadataUri": "<https://\u2026 metadata JSON (name, symbol, description, image)>"
+    "metadataUri": "https://ipfs.io/ipfs/QmWFNJB1XtBWBbccbbuburnVe1Hg1mYCq8V6a5po3pkGgb"
   },
   "bots": {
     "keeper": "CmFDQKBa4wi3ac3tScmFyDn88QecZdNJer2uvJwABwVL",

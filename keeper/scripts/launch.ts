@@ -552,7 +552,15 @@ switch (step) {
     }
     if (!placeholders) {
       try {
-        const meta = await (await fetch(cfg.coin.metadataUri.replace(/^ipfs:\/\//, "https://ipfs.io/ipfs/"), { signal: AbortSignal.timeout(15_000) })).json();
+        // try the link as given, then Pinata's gateway for the same CID (public gateways rate-limit)
+        const cid = cfg.coin.metadataUri.match(/(?:ipfs:\/\/|\/ipfs\/)([A-Za-z0-9]+)/)?.[1];
+        const urls = [cfg.coin.metadataUri.replace(/^ipfs:\/\//, "https://ipfs.io/ipfs/"), ...(cid ? [`https://gateway.pinata.cloud/ipfs/${cid}`] : [])];
+        let meta: any;
+        for (const u of urls) {
+          meta = await fetch(u, { signal: AbortSignal.timeout(15_000) }).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
+          if (meta) break;
+        }
+        if (!meta) throw new Error(`no gateway returned it (${urls.join(", ")})`);
         if (!meta.name || !meta.symbol || !meta.image) bad("coin metadata JSON is missing name/symbol/image");
         else okp(`coin metadata reachable (${meta.name} / ${meta.symbol})`);
       } catch (e) {
