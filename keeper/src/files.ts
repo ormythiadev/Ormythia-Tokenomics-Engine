@@ -1,12 +1,18 @@
 // Crash-safe local state for the publisher: atomic writes, one shared run lock, and
 // "pending" data files that only become real once their root is confirmed on-chain.
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import type { BalanceEvent } from "./scoring.ts";
 
 /** Write via a temp file + rename, so a crash never leaves a half-written file behind. */
 export function atomicWrite(path: string, data: string): void {
   const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, data);
+  const fd = openSync(tmp, "w", 0o600);
+  try {
+    writeSync(fd, data);
+    fsyncSync(fd); // on disk before it replaces the old file (power loss can't leave it empty)
+  } finally {
+    closeSync(fd);
+  }
   renameSync(tmp, path);
 }
 
@@ -24,32 +30,60 @@ export async function acquireLock(dir: string, name = "publisher.lock", waitSecs
   }
 }
 
-function tryLock(path: string): (() => void) | null {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(path, "wx");
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      const release = () => rmSync(path, { force: true });
-      process.on("exit", release);
-      return release;
-    } catch (e: any) {
-      if (e?.code !== "EEXIST") throw e;
-      const pid = Number(readFileSync(path, "utf8"));
-      let alive = false;
-      try {
-        if (pid > 0) {
-          process.kill(pid, 0);
-          alive = true;
-        }
-      } catch {
-        alive = false;
-      }
-      if (alive) return null;
-      rmSync(path, { force: true }); // stale lock from a crashed run
-    }
+const bootId = () => {
+  try {
+    return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  } catch {
+    return "unknown";
   }
-  return null;
+};
+
+function tryLock(path: string): (() => void) | null {
+  // The lock's content (pid + boot id) is complete before the lock exists: written to a private
+  // temp file, then hard-linked into place (link fails if the lock already exists).
+  const me = `${process.pid} ${bootId()}`;
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, me);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        linkSync(tmp, path);
+        const release = () => {
+          try {
+            if (readFileSync(path, "utf8") === me) rmSync(path, { force: true });
+          } catch {
+            /* already gone */
+          }
+        };
+        process.on("exit", release);
+        return release;
+      } catch (e: any) {
+        if (e?.code !== "EEXIST") throw e;
+        let holder = "";
+        try {
+          holder = readFileSync(path, "utf8");
+        } catch {
+          continue; // released meanwhile — try again
+        }
+        const [pidStr, boot] = holder.split(" ");
+        const pid = Number(pidStr);
+        let alive = false;
+        if (pid > 0 && boot === bootId()) {
+          try {
+            process.kill(pid, 0);
+            alive = true;
+          } catch (err: any) {
+            alive = err?.code === "EPERM"; // exists, just not ours to signal
+          }
+        }
+        if (alive) return null;
+        rmSync(path, { force: true }); // left by a crashed run or a previous boot
+      }
+    }
+    return null;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 /**
@@ -62,8 +96,10 @@ export async function settlePending(
   outDir: string,
   rootOnChain: (epoch: bigint) => Promise<string | null>,
   log: (m: string) => void = console.log,
-): Promise<void> {
-  if (!existsSync(outDir)) return;
+  graceSecs = 10 * 60,
+): Promise<number> {
+  let inFlight = 0;
+  if (!existsSync(outDir)) return 0;
   for (const f of readdirSync(outDir).filter((f) => f.endsWith(".json.pending"))) {
     const path = `${outDir}/${f}`;
     let d: any;
@@ -77,11 +113,15 @@ export async function settlePending(
     if (chainRoot && chainRoot === String(d.root).toLowerCase()) {
       renameSync(path, path.slice(0, -".pending".length));
       log(`recovered ${f.slice(0, -".pending".length)}: its root is on-chain`);
+    } else if (Date.now() - statSync(path).mtimeMs < graceSecs * 1000) {
+      inFlight++; // written moments ago: its publish may still be landing — decide next run
+      log(`${f}: publish may still be landing — not publishing again this run`);
     } else {
       rmSync(path, { force: true });
       log(`discarded ${f}: never published`);
     }
   }
+  return inFlight;
 }
 
 /** Reads events.jsonl, skipping a torn or malformed line instead of failing every later run. */

@@ -7,7 +7,7 @@
 //!     │                └─ 10% nft_reserve   (50 NFTs × 0.2% of rewards SOL)
 //!     ├─ 40% buyback ──┬─ 2/3 buyback_vault ── execute_buyback (keeper, Jupiter)
 //!     │                └─ 1/3 lp_vault (SOL)            │
-//!     ├─  5% governance treasury (token_locks 1-yr TimeLock)
+//!     ├─  5% governance treasury (token_locks TimeLock, unlocks 2028-01-01)
 //!     └─  5% dev_vault ── release_dev_sol on the 1st of each month
 //!                                                       ▼
 //!                                   bought tokens ── route_bought_tokens (permissionless)
@@ -16,8 +16,8 @@
 //!                                   └ ½ of the rest → airdrop_vault tokens (daily airdrop, merkle)
 //! ```
 //!
-//! Treasury 1-year lock and developer monthly vesting live in the separate
-//! `token_locks` program so that it can be made immutable independently.
+//! The treasury TimeLock (unlocks 2028-01-01) lives in the separate `token_locks` program, which
+//! stays upgradeable by the multisig so governance can be added later; dev SOL vests monthly here.
 
 use anchor_lang::prelude::*;
 
@@ -48,8 +48,14 @@ pub mod buyback_splitter {
         admin::initialize(ctx, params, keeper, publisher, guardian)
     }
 
-    pub fn set_roles(ctx: Context<AdminOnly>, keeper: Pubkey, publisher: Pubkey) -> Result<()> {
-        admin::set_roles(ctx, keeper, publisher)
+    pub fn set_roles(
+        ctx: Context<AdminOnly>,
+        expected_keeper: Pubkey,
+        keeper: Pubkey,
+        expected_publisher: Pubkey,
+        publisher: Pubkey,
+    ) -> Result<()> {
+        admin::set_roles(ctx, expected_keeper, keeper, expected_publisher, publisher)
     }
 
     pub fn set_guardian(ctx: Context<AdminOnly>, guardian: Pubkey) -> Result<()> {

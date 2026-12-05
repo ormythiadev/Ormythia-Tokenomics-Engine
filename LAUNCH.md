@@ -53,16 +53,18 @@ Squads charges no multisig creation fee (checked on mainnet).
 
 ## Step 0 — before launch day
 
-1. **Back up the deploy keypair** offline (a USB copy of `~/.config/solana/id.json`). It is also in your encrypted vault. Once the backup is confirmed, the plain file can be deleted; sign with `vault.ts launch` / `vault.ts solana`. Losing the key before step 6 means a different treasury address.
-2. Multisig = **2-of-3**: deploy `Evic8y…`, dev `DkUoDn…RXAFy` and the third wallet `CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR` (already set in `keeper/launch.config.json`). Keep ~0.05 SOL in each member wallet for fees.
-3. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The installer generates the **keeper** and **publisher** keys on their own servers; put the printed addresses in `launch.config.json` → `bots`.
-4. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
-5. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). Anchor uploads it on-chain with `anchor program deploy --security-metadata`.
-6. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on security.json placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
+1. **Back up the deploy keypair** offline (a USB copy of `~/.config/solana/id.json`). It is also in your encrypted vault. Once the backup is confirmed, the plain file can be deleted; sign with `vault.ts launch` / `vault.ts solana`. Losing the key before step 4 (`treasury`) means a different treasury address.
+2. **Start from a fresh state file**: move any old `keeper/launch-state.mainnet-beta.json` (e.g. from a rehearsal) out of the way. The launch steps refuse a multisig or vault that doesn't exist on the cluster, but a clean start avoids confusion.
+3. **Set your own Helius key for the launch laptop** (`vault.ts set HELIUS_LAUNCH_API_KEY`). Without it the launch role falls back to the keeper's key, which you IP-lock to the keeper server — then emergency guardian commands from the laptop would fail exactly when you need them. Rehearse one guardian proposal end to end (propose → approve in Squads → execute) before funding.
+4. Multisig = **2-of-3**: deploy `Evic8y…`, dev `DkUoDn…RXAFy` and the third wallet `CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR` (already set in `keeper/launch.config.json`). Keep ~0.05 SOL in each member wallet for fees.
+5. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The installer generates the **keeper** and **publisher** keys on their own servers; put the printed addresses in `launch.config.json` → `bots`.
+6. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
+7. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). Anchor uploads it on-chain with `anchor program deploy --security-metadata`.
+8. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on security.json placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
    ```bash
    export RPC_URL=<paid mainnet RPC> KEYPAIR=~/.config/solana/id.json
    ```
-7. Re-run the checks on the final build: `cargo test`, `npm test`, `scripts/dev/fork-test.ts`, `scripts/dev/fork-graduated-fees.ts`, and `scripts/verify-pumpswap.ts <any graduated mint>`. Get the audit done.
+9. Re-run the checks on the final build: `cargo test`, `npm test`, `scripts/dev/fork-test.ts`, `scripts/dev/fork-graduated-fees.ts`, and `scripts/verify-pumpswap.ts <any graduated mint>`. Get the audit done.
 
 ## Step 1 — deploy the programs (deploy wallet)
 
@@ -101,15 +103,15 @@ It prints the mint and `admin_revoked=true`. Trading is live from this transacti
 ```bash
 node scripts/launch.ts init --config launch.config.json        # program config, vault token accounts, dev wallet, fixed params, guardian
 node scripts/launch.ts program-authority --config launch.config.json  # buyback_splitter upgrade authority → vault (no hot key can upgrade it)
+node scripts/launch.ts locks-authority --config launch.config.json    # token_locks upgrade authority → vault (before any SOL reaches the lock)
 node scripts/launch.ts treasury --config launch.config.json    # lock: unlocks 2028-01-01, authority = vault (verified); registered as the 5% treasury
 node scripts/launch.ts handover-propose --config launch.config.json   # → approve in Squads
 node scripts/launch.ts handover-execute --config launch.config.json   # vault is now the program admin
-node scripts/launch.ts locks-authority --config launch.config.json    # token_locks upgrade authority → vault
 node scripts/launch.ts status --config launch.config.json
 ```
-Until `treasury` finishes, creator fees just accumulate safely in the revenue PDA; the split starts after that.
+The steps enforce this order (`locks-authority` refuses before `program-authority`, `treasury` before both). `init` prints the permanent parameters and refuses unusual ones (slippage above 3%, swaps above 5 SOL, leftover `CHALLENGE_*` variables). Until `treasury` finishes, creator fees just accumulate safely in the revenue PDA; the split starts after that. Until `handover-execute`, the deploy wallet is still the program admin — do these steps in one sitting.
 
-**Then turn on the 48-hour time lock** (every future action, including changes to the multisig itself, must wait 48h after approval, while the watchdog alerts):
+**Then, in the same sitting, turn on the 48-hour time lock** (every future action, including changes to the multisig itself, must wait 48h after approval, while the watchdog alerts):
 ```bash
 node scripts/launch.ts timelock-propose --config launch.config.json   # → approve in Squads
 node scripts/launch.ts timelock-execute --config launch.config.json
@@ -172,7 +174,7 @@ The keeper bot can't drain anything: its swaps are bounded and every destination
 
 1. **Per-root payout cap** — one hourly root may pay at most **75%** of the rewards vault's free SOL, one weekly root up to **100%** of its free tokens, and one daily root up to **100%** of the airdrop vault's free tokens (the project's choice: the weekly game rewards distribute every accumulated token, and everything routed to the airdrop vault goes out each day). A stolen publisher key could therefore aim a whole week's tokens or a whole day's airdrop at its own wallets, so the veto window and the watchdog are the guard; it can publish at most one weekly root per 6 days and one daily root per 20 hours.
 2. **Veto window + guardian** — every root waits at least **1 h** (hourly) / **24 h** (weekly) / **4 h** (daily) before anything is claimable. The **guardian** multisig (no time lock) revokes it in that window and switches the publisher key off — see "Emergency: a bad root" below.
-   - **Hourly SOL trade-off (your choice):** 75% per hour with a 1h veto means a stolen publisher key could commit up to 75% of the rewards vault's SOL, and two members must approve the guardian's revoke within the hour. The watchdog checks each hourly root every 5 minutes and alerts at once; keep the Discord alert webhook set up and your approving wallets at hand. If that ever feels too tight, `HOURLY_SOL_BPS` lowers what is paid per hour without a code change.
+   - **Hourly SOL trade-off (your choice):** 75% per hour with a 1h veto means a stolen publisher key could commit up to 75% of the rewards vault's SOL, and two members must approve the guardian's revoke within the hour. The watchdog checks each hourly root every 5 minutes and alerts at once; keep the Discord alert webhook set up and your approving wallets at hand. Note: `HOURLY_SOL_BPS` only changes what the *honest* bot pays; a stolen key is bounded by the on-chain 75% cap regardless (and a lower setting lets more SOL build up in the vault), so it is not a security control.
 3. **Independent verification** — on every run the watchdog downloads each open root's public data file and recomputes the root from the raw recipients and amounts. It alerts on any mismatch, total difference, duplicate recipient, or a wallet taking more than `MAX_LEAF_SHARE_BPS` (default 25%). It also checks that the payouts are *legitimate*: daily and weekly payouts are recomputed exactly from the game's signed feed embedded in the file (a stolen publisher key can't pay wallets that aren't in a feed signed by the game's own key); hourly carried-over amounts must chain from the previous root; and if several of the largest hourly claimants hold almost none of the balance they were paid for, it alerts. Each alert includes the revoke deadline. Tested: a file edited after publishing was flagged `ROOT MISMATCH` immediately. (In the first weeks with few holders, raise `MAX_LEAF_SHARE_BPS` to avoid false alarms.)
 4. **Rotation** — the guardian switches a stolen bot key off at once; a *new* key is set only by the main multisig (48h time lock, watchdog alerting). A lost bot key never strands funds.
 
@@ -180,14 +182,15 @@ The keeper bot can't drain anything: its swaps are bounded and every destination
 
 The watchdog alert names the root (`daily epoch 12`, …) and its deadline. From the launch machine:
 ```bash
-node scripts/launch.ts guardian-revoke --kind daily --epoch 12 --config launch.config.json   # proposal #N in the guardian
-node scripts/launch.ts guardian-disable --role publisher --config launch.config.json          # proposal #N+1
+node scripts/launch.ts guardian-revoke --kind daily --epoch 12 --config launch.config.json
 ```
-Each command proposes in the guardian multisig and casts the deploy wallet's vote; **one more member** approves it in app.squads.so (guardian multisig), then:
+That ONE guardian proposal first switches the publisher key off, then revokes the root — so a stolen publisher key can't republish the moment its root is revoked (on-chain, a revoke never resets the publish timer while the publisher is off). It casts the deploy wallet's vote; **one more member** approves it in app.squads.so (guardian multisig), then:
 ```bash
 node scripts/launch.ts guardian-execute --index <N> --config launch.config.json
 ```
-No time lock applies. Afterwards fix the cause and set a new publisher key through the main multisig (`set_roles`, 48h).
+No time lock applies. For a stolen keeper: `guardian-disable --role keeper`. For an honest mistake (bad data, key fine): add `--keep-publisher` to revoke only.
+
+Afterwards fix the cause and set new bot keys through the main multisig (48h): `launch.ts set-roles-propose --publisher <new key>` → approve → `set-roles-execute`. The proposal pins the current keys, so it fails instead of overriding a change the guardian makes meanwhile.
 
 Keep the publisher key on a different machine from the deploy key and from `DkUoDn…`, and keep only fee SOL in it.
 

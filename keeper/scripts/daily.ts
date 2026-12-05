@@ -40,8 +40,8 @@ const dir = values.dir!;
 const outDir = `${dir}/daily`;
 mkdirSync(outDir, { recursive: true });
 if (!(await acquireLock(dir, "publisher.lock", 10 * 60))) {
-  console.log("daily: another publisher job is running — skipping this run");
-  process.exit(0);
+  console.error("daily: another publisher job held the lock for 10 min — skipping this run (retried next hour)");
+  process.exit(1);
 }
 
 const ctx = connect();
@@ -55,7 +55,7 @@ const rootOnChain = async (epoch: bigint) => {
   const a: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_DAILY, epoch), "confirmed");
   return a ? Buffer.from(a.merkleRoot).toString("hex") : null;
 };
-await settlePending(outDir, rootOnChain);
+const inFlight = await settlePending(outDir, rootOnChain);
 const files = () =>
   readdirSync(outDir)
     .filter((f) => /^daily-\d+\.json$/.test(f))
@@ -68,11 +68,13 @@ if (!values["no-publish"]) {
   const last = Number(config.lastPublishedAt[KIND_DAILY]);
   const minGap = Number(config.params.minEpochInterval[KIND_DAILY]);
   const statePath = `${dir}/state.json`;
-  if (!values.connects) {
+  if (inFlight) {
+    console.log("daily: a publish from a previous run may still be landing — not publishing this run");
+  } else if (!values.connects) {
     console.log("daily: CONNECTS_FEED_URL not set — airdrop publishing is off (claims are still pushed)");
   } else if (now < last + minGap) {
     console.log(`daily: #${epoch - 1n} was published ${((now - last) / 3600).toFixed(1)}h ago; next allowed in ${((last + minGap - now) / 3600).toFixed(1)}h`);
-  } else if (!existsSync(statePath) || now - statSync(statePath).mtimeMs / 1000 > 20 * 60) {
+  } else if (!existsSync(statePath) || now - statSync(statePath).mtimeMs / 1000 > 30 * 60) {
     throw new Error(`holder snapshot is missing or older than 20 min (${statePath}) — is tokenomics-snapshot.timer running?`);
   } else {
     const raw: any = await loadFeed(values.connects, process.env.FEED_HTTP_TOKEN);
@@ -103,7 +105,8 @@ if (!values["no-publish"]) {
         ? usd.usdToRaw(Number(process.env.DAILY_MIN_HOLDING_USD))
         : process.env.DAILY_MIN_HOLDING && !process.env.DAILY_MIN_HOLDING_TOKENS
           ? BigInt(process.env.DAILY_MIN_HOLDING)
-          : BigInt(Math.round(Number(process.env.DAILY_MIN_HOLDING_TOKENS ?? "1000") * 10 ** decimals));
+          : BigInt(Math.round(Number(process.env.DAILY_MIN_HOLDING_TOKENS || "1000") * 10 ** decimals));
+      if (minHolding <= 0n) throw new Error("the daily minimum holding must be > 0 (DAILY_MIN_HOLDING_TOKENS) — it is the airdrop's sybil floor");
       const params = {
         ...DEFAULT_DAILY,
         minHolding,

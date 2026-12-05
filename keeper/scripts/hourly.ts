@@ -41,8 +41,8 @@ mkdirSync(outDir, { recursive: true });
 const carryPath = `${dir}/hourly-carry.json`;
 const carryPending = `${carryPath}.pending`;
 if (!(await acquireLock(dir, "publisher.lock", 25 * 60))) {
-  console.log("hourly: another publisher job is running — skipping this run");
-  process.exit(0);
+  console.error("hourly: another publisher job held the lock for 25 min — this hour is NOT published (check for a stuck job)");
+  process.exit(1); // non-zero → OnFailure alert
 }
 
 const ctx = connect();
@@ -58,11 +58,11 @@ const rootOnChain = async (epoch: bigint) => {
 };
 
 // ── crash recovery: data files and carry written for a publish that may or may not have landed ──
-await settlePending(outDir, rootOnChain);
+const inFlight = await settlePending(outDir, rootOnChain);
 // carry: what each wallet is owed; accrued / emptyHours: what built up in hours that paid nobody since
 // the last root (the next root lists them so the watchdog can bound them)
 type CarryState = { hourEnd: number; epoch?: string; root?: string; carry: Record<string, string>; accrued?: Record<string, string>; emptyHours?: number };
-if (existsSync(carryPending)) {
+if (existsSync(carryPending) && !inFlight) {
   const p: CarryState = JSON.parse(readFileSync(carryPending, "utf8"));
   if (p.epoch && p.root && (await rootOnChain(BigInt(p.epoch))) === p.root) {
     renameSync(carryPending, carryPath);
@@ -76,17 +76,34 @@ const loadCarry = (): CarryState => {
 };
 
 // ── 1. publish the hour that just ended ──
-if (!values["no-publish"]) {
+if (!values["no-publish"] && inFlight) {
+  console.log("hourly: a publish from a previous run may still be landing — not publishing this run");
+} else if (!values["no-publish"]) {
   const end = Math.floor(now / 3600) * 3600;
-  const config: any = await (tokenomics.account as any).config.fetch(P.config, "confirmed");
+  let config: any = await (tokenomics.account as any).config.fetch(P.config, "confirmed");
+  // A late root last hour (e.g. after waiting for the lock) can make the on-chain 55-min cadence
+  // block this hour's publish. Wait it out (≤ 30 min) instead of silently skipping the hour.
+  {
+    const ready = Number(config.lastPublishedAt[KIND_HOURLY]) + Number(config.params.minEpochInterval[KIND_HOURLY]) + 5;
+    const wait = ready - Math.floor(Date.now() / 1000);
+    if (wait > 0 && loadCarry().hourEnd < end) {
+      if (wait > 30 * 60) throw new Error(`hourly: the on-chain cadence blocks publishing for another ${Math.round(wait / 60)} min — this hour can't be published`);
+      console.log(`hourly: waiting ${wait}s for the on-chain cadence (last root was late)`);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      config = await (tokenomics.account as any).config.fetch(P.config, "confirmed");
+    }
+  }
+  const nowP = Math.floor(Date.now() / 1000);
   const epoch = BigInt(config.lastEpoch[KIND_HOURLY].toString()) + 1n;
   const last = Number(config.lastPublishedAt[KIND_HOURLY]);
   const minGap = Number(config.params.minEpochInterval[KIND_HOURLY]);
   const statePath = `${dir}/state.json`;
   const carryState = loadCarry();
-  if (now < last + minGap || carryState.hourEnd >= end) {
+  if (carryState.hourEnd >= end) {
     console.log(`hourly: this hour was already processed (last root #${epoch - 1n})`);
-  } else if (!existsSync(statePath) || now - statSync(statePath).mtimeMs / 1000 > 20 * 60) {
+  } else if (nowP < last + minGap) {
+    throw new Error(`hourly: on-chain cadence still blocks publishing (last root ${nowP - last}s ago) — this hour is NOT published`);
+  } else if (!existsSync(statePath) || nowP - statSync(statePath).mtimeMs / 1000 > 30 * 60) {
     // TWAB needs fresh balances: snapshot.ts runs every 10 minutes
     throw new Error(`holder snapshot is missing or older than 20 min (${statePath}) — is tokenomics-snapshot.timer running?`);
   } else {
@@ -114,7 +131,7 @@ if (!values["no-publish"]) {
       const prev: any = JSON.parse(readFileSync(`${outDir}/${f}`, "utf8"));
       if (Number(prev.epoch) < Number(epoch) - 3 || !prev.params?.botTopUps) continue;
       const a: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_HOURLY, BigInt(prev.epoch)), "confirmed");
-      if (!a || Number(a.claimsOpenAt) <= now) continue; // revoked/closed, or claimable (pushed in step 2)
+      if (!a || Number(a.claimsOpenAt) <= nowP) continue; // revoked/closed, or claimable (pushed in step 2)
       for (const [w, v] of Object.entries(prev.params.botTopUps as Record<string, string>)) pendingTop.set(w, (pendingTop.get(w) ?? 0n) + BigInt(v));
     }
     const topUps: { claimant: string; sol: bigint; tokens: bigint }[] = [];

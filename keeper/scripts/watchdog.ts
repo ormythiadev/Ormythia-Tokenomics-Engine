@@ -161,6 +161,37 @@ if (process.env.MULTISIG) {
   const dists: any[] = await (tokenomics.account as any).distribution.all();
   const { KIND_NAMES, KIND_HOURLY } = await import("../src/chain.ts");
   const cfgW: any = await (tokenomics.account as any).config.fetch(P.config);
+  // data files come from a publisher-chosen URI: only ipfs:// / ar:// / https://, and never more
+  // than MAX_DATA_FILE_BYTES (a huge file must not be able to crash the watchdog before it alerts)
+  const MAX_FILE = Number(process.env.MAX_DATA_FILE_BYTES ?? String(64 * 1024 * 1024));
+  const fetchData = async (u: string): Promise<any> => {
+    // plain http only for a local test server
+    if (!/^(ipfs:\/\/|ar:\/\/|https:\/\/|http:\/\/(127\.0\.0\.1|localhost)[:/])/.test(u)) throw new Error(`data URI scheme not allowed: ${u.slice(0, 40)}`);
+    const r = await fetch(gatewayUrl(u), { signal: AbortSignal.timeout(20_000) });
+    if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+    if (Number(r.headers.get("content-length") ?? 0) > MAX_FILE) throw new Error("data file too large");
+    const chunks: Uint8Array[] = [];
+    let n = 0;
+    for await (const c of r.body as any) {
+      n += c.length;
+      if (n > MAX_FILE) throw new Error("data file too large");
+      chunks.push(c);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  };
+  // pins the watchdog owns (never read from the publisher's file)
+  const { rewardExclusions, tokenProgramOf: tpo } = await import("../src/chain.ts");
+  const tpW = await tpo(connection, mint);
+  if (!process.env.SQUADS_VAULT && process.env.EXPECTED_MULTISIG) process.env.SQUADS_VAULT = process.env.EXPECTED_MULTISIG;
+  const requiredExcluded = rewardExclusions(P, mint, tpW, undefined);
+  const decimals = (await connection.getTokenSupply(mint, "confirmed")).value.decimals;
+  const minHoldingRaw = BigInt(Math.round(Number(process.env.DAILY_MIN_HOLDING_TOKENS || "1000") * 10 ** decimals));
+  const minSolPayout = BigInt(Math.round(Number(process.env.HOURLY_MIN_SOL || "0.001") * 1e9));
+  const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+  const heldNow = async (w: string) => {
+    const b = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(mint, new PublicKey(w), true, tpW)).catch(() => null);
+    return b ? BigInt(b.value.amount) : 0n;
+  };
   for (const { publicKey, account: d } of dists) {
     if (Number(d.claimDeadline) < nowTs) continue;
     const label = `${KIND_NAMES[d.kind] ?? `kind ${d.kind}`} epoch ${d.epoch}`;
@@ -171,7 +202,7 @@ if (process.env.MULTISIG) {
     const uri = Buffer.from(d.dataUri).toString("utf8").replace(/\0+$/, "");
     let issues: string[];
     try {
-      const file = await (await fetch(gatewayUrl(uri), { signal: AbortSignal.timeout(20_000) })).json();
+      const file = await fetchData(uri);
       issues = verifyDistribution(
         {
           kind: d.kind, epoch: BigInt(d.epoch.toString()), root: Buffer.from(d.merkleRoot).toString("hex"),
@@ -186,39 +217,64 @@ if (process.env.MULTISIG) {
       );
       const { recomputeDaily, recomputeWeekly, checkCarryChain } = await import("../src/recompute.ts");
       const { KIND_DAILY, KIND_WEEKLY } = await import("../src/chain.ts");
-      // daily / weekly: the payouts must follow exactly from the signed feed embedded in the file
-      if (d.kind === KIND_DAILY && process.env.CONNECTS_FEED_SIGNER) issues.push(...recomputeDaily(file, process.env.CONNECTS_FEED_SIGNER));
-      if (d.kind === KIND_WEEKLY && process.env.GAME_FEED_SIGNER) issues.push(...recomputeWeekly(file, process.env.GAME_FEED_SIGNER));
-      // hourly SOL is for holders: carried-over amounts must chain from the previous root, and the
-      // 10 largest claimants must really hold a meaningful part of the balance they were paid for
-      if (d.kind === KIND_HOURLY) {
-        const from = file.params?.carriedFromEpoch;
-        let previous: any = null;
-        if (from != null) {
-          const pd: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_HOURLY, BigInt(from)), "confirmed");
-          if (pd) previous = await (await fetch(gatewayUrl(Buffer.from(pd.dataUri).toString("utf8").replace(/\0+$/, "")), { signal: AbortSignal.timeout(20_000) })).json();
-        }
-        issues.push(...checkCarryChain(file, previous));
-        const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
-        const tp = (await connection.getAccountInfo(mint))!.owner;
-        const carried: Record<string, string> = file.params?.carriedIn ?? {};
-        const twab = new Map<string, bigint>((file.params?.scores ?? []).map((x: any) => [x.wallet, BigInt(x.twab)]));
-        const top = [...file.leaves].sort((a: any, b: any) => Number(BigInt(b.sol) - BigInt(a.sol))).slice(0, 10);
-        const botKeys = new Set([cfgW.keeper.toBase58(), cfgW.publisher.toBase58()]);
+      const pins = { minHoldingRaw, requiredExcluded };
+      const total = file.leaves.reduce((a: bigint, l: any) => a + BigInt(d.kind === KIND_HOURLY ? l.sol : l.tokens), 0n);
+      // A payee who now holds almost none of the balance it was paid for: honest holders may sell
+      // afterwards, so one or two are fine; a payout aimed at fake wallets shows up as several, or as
+      // one big one.
+      const thinCheck = async (claimed: Map<string, bigint>, leaves: any[], amountOf: (l: any) => bigint) => {
+        const top = [...leaves].sort((a, b) => (amountOf(b) > amountOf(a) ? 1 : -1)).slice(0, 10);
         let thin = 0;
         for (const l of top) {
-          if (botKeys.has(l.claimant) || BigInt(l.sol) <= BigInt(carried[l.claimant] ?? "0")) continue;
-          if (!twab.has(l.claimant)) {
-            issues.push(`top claimant ${l.claimant} was paid for this hour but has no score in the file`);
+          const c = claimed.get(l.claimant);
+          if (c === undefined) {
+            issues.push(`payee ${l.claimant} has no recorded balance in the file`);
             continue;
           }
-          const bal = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(mint, new PublicKey(l.claimant), true, tp)).catch(() => null);
-          const held = bal ? BigInt(bal.value.amount) : 0n;
-          // honest holders may sell after the hour, so one or two thin wallets are fine; a payout
-          // spread across fake wallets shows up as several holding (almost) nothing
-          if (held * 100n < twab.get(l.claimant)!) thin++;
+          if ((await heldNow(l.claimant)) * 10n < c) {
+            thin++;
+            if (total > 0n && amountOf(l) * 10n >= total) issues.push(`payee ${l.claimant} takes ≥10% of this root but holds <10% of the balance it was paid for`);
+          }
         }
-        if (thin >= 3) issues.push(`${thin} of the 10 largest claimants hold <1% of the balance they were paid for`);
+        if (thin >= 3) issues.push(`${thin} of the 10 largest payees hold <10% of the balance they were paid for`);
+      };
+      if (d.kind === KIND_WEEKLY) {
+        // weekly game tokens: only with the game's feed configured; recomputed exactly from it
+        if (!process.env.GAME_FEED_SIGNER) issues.push("a weekly root was published but GAME_FEED_SIGNER isn't set — the game's weekly payouts aren't live, so no weekly root is expected");
+        else issues.push(...recomputeWeekly(file, process.env.GAME_FEED_SIGNER, pins));
+      }
+      if (d.kind === KIND_DAILY) {
+        if (!process.env.CONNECTS_FEED_SIGNER) issues.push("a daily root was published but CONNECTS_FEED_SIGNER isn't set on the watchdog — it can't verify the airdrop");
+        else {
+          issues.push(...recomputeDaily(file, process.env.CONNECTS_FEED_SIGNER, pins));
+          const h: Record<string, any> = file.params?.holdings ?? {};
+          await thinCheck(new Map(Object.entries(h).map(([w, v]) => [w, BigInt(v.holding ?? "0")])), file.leaves, (l) => BigInt(l.tokens));
+        }
+      }
+      if (d.kind === KIND_HOURLY) {
+        // carry-over must chain from the previous root (epoch − 1)
+        const epoch = BigInt(d.epoch.toString());
+        let previous: any = null;
+        if (epoch > 1n) {
+          const pd: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_HOURLY, epoch - 1n), "confirmed");
+          if (pd) previous = await fetchData(Buffer.from(pd.dataUri).toString("utf8").replace(/\0+$/, ""));
+        }
+        issues.push(...checkCarryChain(file, previous, { epoch, minSolPayout }));
+        const botKeys = new Set([cfgW.keeper.toBase58(), cfgW.publisher.toBase58()]);
+        const carried: Record<string, string> = file.params?.carriedIn ?? {};
+        // the SOL paid for THIS hour (beyond verified carry-over) must go to wallets that hold
+        const fresh = file.leaves.filter((l: any) => !botKeys.has(l.claimant) && BigInt(l.sol) > BigInt(carried[l.claimant] ?? "0"));
+        await thinCheck(new Map((file.params?.scores ?? []).map((x: any) => [x.wallet, BigInt(x.twab)])), fresh, (l) => BigInt(l.sol));
+        // a sudden switch to different wallets: most of this hour's SOL to wallets that earned
+        // nothing in the previous hour (the scored set barely changes hour to hour)
+        if (previous) {
+          const prevScored = new Set<string>((previous.params?.scores ?? []).map((x: any) => x.wallet));
+          if (prevScored.size >= 5) {
+            const freshSol = fresh.reduce((a: bigint, l: any) => a + BigInt(l.sol), 0n);
+            const newSol = fresh.filter((l: any) => !prevScored.has(l.claimant)).reduce((a: bigint, l: any) => a + BigInt(l.sol), 0n);
+            if (freshSol > 0n && newSol * 2n > freshSol) issues.push(`${(Number((newSol * 1000n) / freshSol) / 10).toFixed(1)}% of this hour's SOL goes to wallets that were not scored the previous hour`);
+          }
+        }
       }
     } catch (e) {
       issues = [`could not fetch/parse data file ${uri}: ${(e as Error).message}`];
@@ -308,19 +364,33 @@ let buybackTokNow: string | undefined;
 }
 
 // ── report ──
-mkdirSync(dirname(values.state!), { recursive: true });
-writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, revenue: revenueNow, buybackTokens: buybackTokNow, checkedAt: new Date().toISOString() }, null, 2));
 for (const o of ok) console.log(`OK     ${o}`);
 for (const a of alerts) console.log(`ALERT  ${a}`);
+let delivered = alerts.length === 0 || !process.env.ALERT_WEBHOOK_URL;
 if (alerts.length && process.env.ALERT_WEBHOOK_URL) {
-  await fetch(process.env.ALERT_WEBHOOK_URL, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ content: `🚨 tokenomics watchdog:\n${alerts.map((a) => `• ${a}`).join("\n")}` }),
-  })
-    .then((r) => {
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    })
-    .catch((e) => console.error(`ALERT WEBHOOK FAILED: ${(e as Error).message} — alerts above were NOT delivered`));
+  // Discord messages are capped at 2000 characters: send in chunks
+  const lines = alerts.map((a) => `• ${a.slice(0, 1800)}`);
+  const chunks: string[] = [];
+  for (const l of lines) {
+    if (!chunks.length || chunks[chunks.length - 1].length + l.length > 1900) chunks.push("🚨 tokenomics watchdog:");
+    chunks[chunks.length - 1] += `\n${l}`;
+  }
+  delivered = true;
+  for (const content of chunks) {
+    await fetch(process.env.ALERT_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content }), signal: AbortSignal.timeout(15_000) })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      })
+      .catch((e) => {
+        delivered = false;
+        console.error(`ALERT WEBHOOK FAILED: ${(e as Error).message} — alerts above were NOT delivered`);
+      });
+  }
+}
+// Advance the baseline (program slots/authorities, buyback totals) only once the alerts reached
+// someone; otherwise the next run sees the same change and alerts again.
+if (delivered) {
+  mkdirSync(dirname(values.state!), { recursive: true });
+  writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, revenue: revenueNow, buybackTokens: buybackTokNow, checkedAt: new Date().toISOString() }, null, 2));
 }
 process.exit(alerts.length ? 1 : 0);

@@ -339,7 +339,7 @@ test("crash-safe publisher state: torn event lines are skipped, pending files se
   assert.equal(readEvents(`${d}/events.jsonl`, () => {}).length, 1);
   writeFileSync(`${d}/daily-1.json.pending`, JSON.stringify({ epoch: "1", root: "aa" }));
   writeFileSync(`${d}/daily-2.json.pending`, JSON.stringify({ epoch: "2", root: "bb" }));
-  await settlePending(d, async (e) => (e === 1n ? "aa" : null), () => {});
+  await settlePending(d, async (e) => (e === 1n ? "aa" : null), () => {}, 0);
   assert.ok(existsSync(`${d}/daily-1.json`), "landed on-chain → kept");
   assert.ok(!existsSync(`${d}/daily-2.json`) && !existsSync(`${d}/daily-2.json.pending`), "never published → dropped");
   const release = await acquireLock(d);
@@ -378,4 +378,41 @@ test("root verifier: bot gas top-ups are allowed up to their cap, alerted above 
   assert.ok(verifyDistribution(chain, d, { maxLeafShareBps: 2500 }).some((i) => i.includes(bot)));
   assert.deepEqual(verifyDistribution(chain, d, { maxLeafShareBps: 2500, capped: new Map([[bot, 50_000_000n]]) }), []);
   assert.ok(verifyDistribution(chain, d, { maxLeafShareBps: 2500, capped: new Map([[bot, 10_000_000n]]) }).some((i) => /gas top-up cap/.test(i)));
+});
+
+test("watchdog recompute: honest daily root passes; lowered minimum / dropped exclusions / foreign wallets fail", async () => {
+  const { Keypair } = await import("@solana/web3.js");
+  const { signFeed } = await import("../src/feeds.ts");
+  const { recomputeDaily } = await import("../src/recompute.ts");
+  const kp = Keypair.generate();
+  const w = () => Keypair.generate().publicKey.toBase58();
+  const [a, b, attacker] = [w(), w(), w()];
+  const end = 1_800_000_000;
+  const env = signFeed({ v: 1, source: "connects", epochStart: end - 86_400, epochEnd: end, generatedAt: "x", records: [{ wallet: a, streakDays: 3 }, { wallet: b, streakDays: 0 }] }, kp.secretKey);
+  const vaultPda = w();
+  const params = { ...DEFAULT_DAILY, minHolding: 1_000n, maxPerWallet: 2n ** 63n, excluded: [vaultPda] };
+  const holdings = { [a]: { holding: "5000", dayTwab: "5000" }, [b]: { holding: "2000", dayTwab: "2000" } };
+  const connects = [{ wallet: a, streakDays: 3, holding: 5000n, dayTwab: 5000n }, { wallet: b, streakDays: 0, holding: 2000n, dayTwab: 2000n }];
+  const mk = (payouts: any[], p: any) => buildDistribution(1, 1n, payouts, { ...p, minHolding: String(p.minHolding), maxPerWallet: String(p.maxPerWallet), freeBalance: "100000", holdings, connectsFeed: { envelope: env } });
+  const honest = mk(dailyPayouts(connects, 100_000n, params), params);
+  const pins = { minHoldingRaw: 1_000n, requiredExcluded: [vaultPda] };
+  assert.deepEqual(recomputeDaily(honest, kp.publicKey.toBase58(), pins), [], "honest root, judged long after its feed, raises nothing");
+  const lowMin = mk(dailyPayouts(connects, 100_000n, { ...params, minHolding: 0n }), { ...params, minHolding: 0n });
+  assert.ok(recomputeDaily(lowMin, kp.publicKey.toBase58(), pins).some((i) => /minimum holding/.test(i)));
+  const noEx = mk(dailyPayouts(connects, 100_000n, { ...params, excluded: [] }), { ...params, excluded: [] });
+  assert.ok(recomputeDaily(noEx, kp.publicKey.toBase58(), pins).some((i) => /exclusion list drops/.test(i)));
+  const foreign = mk([{ claimant: attacker, sol: 0n, tokens: 99_000n }], params);
+  assert.ok(recomputeDaily(foreign, kp.publicKey.toBase58(), pins).some((i) => /not in the signed connects feed/.test(i)));
+});
+
+test("watchdog carry chain: must chain from epoch − 1; accrual bounded by the watchdog's own minimum", async () => {
+  const { checkCarryChain } = await import("../src/recompute.ts");
+  const prev = buildDistribution(2, 4n, [{ claimant: wallet(9), sol: 5_000_000n, tokens: 0n }], { epochEnd: 7200, carriedOut: { [wallet(1)]: "400000" } });
+  const ok = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1_400_000n, tokens: 0n }], { epochStart: 7200, carriedFromEpoch: "4", carriedIn: { [wallet(1)]: "400000" }, emptyHours: 0 });
+  assert.deepEqual(checkCarryChain(ok, prev, { epoch: 5n, minSolPayout: 1_000_000n }), []);
+  const unchained = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1n, tokens: 0n }], { epochStart: 7200, carriedFromEpoch: null, carriedIn: { [wallet(2)]: "9000000" } });
+  assert.ok(checkCarryChain(unchained, prev, { epoch: 5n, minSolPayout: 1_000_000n }).length >= 2);
+  const inflated = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1n, tokens: 0n }], { epochStart: 7200 + 3 * 3600, carriedFromEpoch: "4", carriedIn: { [wallet(1)]: "9000000" }, accruedSinceLastRoot: { [wallet(1)]: "8600000" }, emptyHours: 3 });
+  assert.ok(checkCarryChain(inflated, prev, { epoch: 5n, minSolPayout: 1_000_000n }).some((i) => /accrued/.test(i)), "accrual above min × empty hours is flagged");
+  assert.ok(checkCarryChain(buildDistribution(2, 5n, [{ claimant: wallet(3), sol: 1n, tokens: 0n }], { epochStart: 7200, carriedFromEpoch: "4", emptyHours: 50 }), prev, { epoch: 5n, minSolPayout: 1n }).some((i) => /empty hours/.test(i)));
 });

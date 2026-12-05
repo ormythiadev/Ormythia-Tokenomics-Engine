@@ -135,7 +135,9 @@ function roleEnv(s: Secrets, role: string): Record<string, string> {
   const key = { keeper: s.HELIUS_KEEPER_API_KEY, publisher: s.HELIUS_PUBLISHER_API_KEY, launch: s.HELIUS_LAUNCH_API_KEY || s.HELIUS_KEEPER_API_KEY }[role];
   if (role === "watchdog") { if (s.WATCHDOG_RPC_URL) e.RPC_URL = s.WATCHDOG_RPC_URL; }
   else if (key) e.RPC_URL = HELIUS(key);
-  if (s.ALERT_WEBHOOK_URL) e.ALERT_WEBHOOK_URL = s.ALERT_WEBHOOK_URL;
+  // only the watchdog (and local launch runs) post alerts; the bots' own failures go through
+  // alert.env (root-only), so a compromised bot can't spam or hijack the alert channel
+  if (s.ALERT_WEBHOOK_URL && (role === "watchdog" || role === "launch")) e.ALERT_WEBHOOK_URL = s.ALERT_WEBHOOK_URL;
   // ENV_FOO → FOO on every server; ENV_PUBLISHER_FOO → FOO on the publisher only (same for the
   // other roles) — use the role-scoped form for secrets one server needs, e.g. ENV_PUBLISHER_PINATA_JWT
   const ROLES = ["KEEPER", "PUBLISHER", "WATCHDOG", "LAUNCH"];

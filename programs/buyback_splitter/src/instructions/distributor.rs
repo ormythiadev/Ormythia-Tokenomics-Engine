@@ -360,8 +360,16 @@ pub fn revoke_distribution(ctx: Context<RevokeDistribution>) -> Result<()> {
     let d = &ctx.accounts.distribution;
     require!(now < d.claims_open_at, TokenomicsError::CannotRevoke);
     release_commitment(&mut ctx.accounts.config, d);
-    // Let the publisher post a corrected root without waiting a full interval.
-    ctx.accounts.config.last_published_at[d.kind as usize] = 0;
+    // Let the publisher post a corrected root without waiting a full interval — but only when
+    // the revoked root is the latest one, and only if the publisher is still enabled (a guardian
+    // emergency revoke normally switches the publisher off in the same proposal, so a stolen
+    // publisher key gets no fast retry).
+    let k = d.kind as usize;
+    if d.epoch == ctx.accounts.config.last_epoch[k]
+        && ctx.accounts.config.publisher != Pubkey::default()
+    {
+        ctx.accounts.config.last_published_at[k] = 0;
+    }
     emit!(DistributionRevoked {
         kind: d.kind,
         epoch: d.epoch,

@@ -1968,7 +1968,9 @@ fn guardian_revokes_roots_and_disables_bot_keys() {
 
     // the guardian can't set bot keys or rotate itself — only the admin can
     let set_roles = buyback_splitter::instruction::SetRoles {
+        expected_keeper: Pubkey::default(),
         keeper: guardian.pubkey(),
+        expected_publisher: Pubkey::default(),
         publisher: guardian.pubkey(),
     }
     .data();
@@ -1986,8 +1988,22 @@ fn guardian_revokes_roots_and_disables_bot_keys() {
         )
         .is_err());
     let admin = env.admin.insecure_clone();
-    let restore = buyback_splitter::instruction::SetRoles {
+    // a proposal made before the guardian acted (it expects the old keys) can no longer apply
+    let stale = buyback_splitter::instruction::SetRoles {
+        expected_keeper: keeper.pubkey(),
         keeper: keeper.pubkey(),
+        expected_publisher: pubk,
+        publisher: pubk,
+    }
+    .data();
+    let e = env
+        .send(&[admin_ix(&admin.pubkey(), stale)], &[&admin])
+        .unwrap_err();
+    assert!(e.contains("RoleChanged"), "{e}");
+    let restore = buyback_splitter::instruction::SetRoles {
+        expected_keeper: Pubkey::default(),
+        keeper: keeper.pubkey(),
+        expected_publisher: Pubkey::default(),
         publisher: pubk,
     }
     .data();
@@ -2005,5 +2021,40 @@ fn guardian_revokes_roots_and_disables_bot_keys() {
         env.send(&[admin_ix(&admin.pubkey(), zero)], &[&admin])
             .is_err(),
         "guardian can't be unset"
+    );
+}
+
+/// Emergency order: the guardian switches the publisher off, then revokes. The revoke must not
+/// reset the publish timer, so even if the key is restored by mistake there is no instant retry.
+#[test]
+fn revoke_after_disabling_publisher_keeps_the_cadence() {
+    let mut env = Env::new();
+    env.initialize();
+    env.buy_and_route(4_000_000);
+    let players: Vec<Pubkey> = (0..3).map(|_| Keypair::new().pubkey()).collect();
+    let leaves: Vec<[u8; 32]> = players
+        .iter()
+        .enumerate()
+        .map(|(i, p)| math::leaf_hash(KIND_DAILY, 1, i as u32, p, 0, 10_000))
+        .collect();
+    let (root, _) = build_tree(&leaves);
+    env.publish(KIND_DAILY, 1, 3, root, 0, 30_000).unwrap();
+    let published_at = env.config().last_published_at[KIND_DAILY as usize];
+    assert!(published_at > 0);
+    let (guardian, pubk) = (env.guardian.insecure_clone(), env.publisher.pubkey());
+    env.send(
+        &[
+            guardian_ix(&guardian.pubkey(), 1),
+            revoke_ix(&guardian.pubkey(), KIND_DAILY, 1, &pubk),
+        ],
+        &[&guardian],
+    )
+    .unwrap();
+    assert_eq!(env.config().publisher, Pubkey::default());
+    assert_eq!(env.config().airdrop_token_committed, 0);
+    assert_eq!(
+        env.config().last_published_at[KIND_DAILY as usize],
+        published_at,
+        "no fast retry after an emergency revoke"
     );
 }

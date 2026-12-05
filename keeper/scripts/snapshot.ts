@@ -58,6 +58,11 @@ for (const wallet of new Set([...Object.keys(prev), ...Object.keys(now)])) {
   if ((prev[wallet] ?? "0") !== balance) lines.push(JSON.stringify({ wallet, ts, balance }));
 }
 const changed = lines.length;
-if (changed) appendFileSync(eventsPath, lines.join("\n") + "\n"); // one write per snapshot
+// one write per snapshot; if a crash left a torn last line, start on a fresh line so no event is lost
+const needsNl = existsSync(eventsPath) && (() => {
+  const b = readFileSync(eventsPath);
+  return b.length > 0 && b[b.length - 1] !== 0x0a;
+})();
+if (changed) appendFileSync(eventsPath, (needsNl ? "\n" : "") + lines.join("\n") + "\n");
 atomicWrite(statePath, JSON.stringify(now));
 console.log(`snapshot ${new Date(ts * 1000).toISOString()}: ${Object.keys(now).length} holders, ${changed} changed`);

@@ -153,8 +153,22 @@ pub struct AdminOnly<'info> {
     pub admin: Signer<'info>,
 }
 
-pub fn set_roles(ctx: Context<AdminOnly>, keeper: Pubkey, publisher: Pubkey) -> Result<()> {
+/// Sets the bot keys. `expected_*` must equal the current keys: a proposal queued behind the 48h
+/// time lock then fails instead of silently re-enabling a key the guardian switched off meanwhile.
+pub fn set_roles(
+    ctx: Context<AdminOnly>,
+    expected_keeper: Pubkey,
+    keeper: Pubkey,
+    expected_publisher: Pubkey,
+    publisher: Pubkey,
+) -> Result<()> {
     let c = &mut ctx.accounts.config;
+    require_keys_eq!(c.keeper, expected_keeper, TokenomicsError::RoleChanged);
+    require_keys_eq!(
+        c.publisher,
+        expected_publisher,
+        TokenomicsError::RoleChanged
+    );
     c.keeper = keeper;
     c.publisher = publisher;
     emit!(RolesUpdated { keeper, publisher });

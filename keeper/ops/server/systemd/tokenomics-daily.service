@@ -32,6 +32,8 @@ ProtectKernelLogs=yes
 RemoveIPC=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+# a syscall outside the filter fails with EPERM instead of killing node with SIGSYS
+SystemCallErrorNumber=EPERM
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 UMask=0077

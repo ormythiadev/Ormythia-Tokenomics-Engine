@@ -88,4 +88,6 @@ pub enum TokenomicsError {
     OracleDeviation,
     #[msg("Price already recorded within the last minute")]
     OracleTooSoon,
+    #[msg("A bot key changed since this proposal was made (e.g. the guardian disabled it) — re-propose with the current keys")]
+    RoleChanged,
 }

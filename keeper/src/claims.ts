@@ -25,8 +25,28 @@ export async function pushClaims(
   if (!info) return { paid: 0, failed: 0, unclaimed: 0, missing: true }; // revoked or closed
   const bitmap: Uint8Array = info.data.subarray(BITMAP_OFFSET);
   const claimed = (i: number) => (bitmap[i >> 3] & (1 << (i & 7))) !== 0;
-  const queue = dist.leaves.filter((l) => !claimed(l.index));
-  const unclaimed = queue.length;
+  const pending = dist.leaves.filter((l) => !claimed(l.index));
+  const unclaimed = pending.length;
+  // Skip pushes that can't succeed or cost more than they pay (holders can still self-claim):
+  //  * SOL below the rent-exempt minimum to a wallet with 0 SOL always fails the runtime rent check
+  //  * a SOL-only leaf to a wallet without a token account makes the publisher pay ~0.002 SOL rent
+  const rentMin = BigInt(await ctx.connection.getMinimumBalanceForRentExemption(0));
+  const ataRent = BigInt(await ctx.connection.getMinimumBalanceForRentExemption(165));
+  const queue: typeof pending = [];
+  let skipped = 0;
+  for (let i = 0; i < pending.length; i += 100) {
+    const chunk = pending.slice(i, i + 100);
+    const owners = await ctx.connection.getMultipleAccountsInfo(chunk.map((l) => new PublicKey(l.claimant)), "confirmed");
+    const atas = await ctx.connection.getMultipleAccountsInfo(chunk.map((l) => ata(new PublicKey(l.claimant), mint, tokenProgram)), "confirmed");
+    chunk.forEach((l, k) => {
+      const sol = BigInt(l.sol);
+      const tokens = BigInt(l.tokens);
+      if (sol > 0n && !owners[k] && sol < rentMin) skipped++;
+      else if (tokens === 0n && !atas[k] && sol < ataRent * 5n) skipped++;
+      else queue.push(l);
+    });
+  }
+  if (skipped) log(`${skipped} leaf(s) not pushed (amount below the rent a push would cost or need) — they can self-claim`);
   let paid = 0;
   let failed = 0;
   await Promise.all(

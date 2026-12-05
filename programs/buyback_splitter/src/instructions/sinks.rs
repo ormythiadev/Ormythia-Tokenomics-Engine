@@ -1,7 +1,7 @@
 //! The 5% governance-treasury and 5% developer SOL sinks.
 //!
 //! * Treasury: SOL goes straight into a `token_locks` TimeLock account, so it is
-//!   locked for the same year as the treasury tokens and later governed the same way.
+//!   locked until 2028-01-01 00:00 UTC and later governed by the lock's authority (the multisig).
 //! * Dev: paid to `DEV_WALLET` (set at initialize). SOL received during a calendar month (UTC) becomes releasable at
 //!   00:00 UTC on the 1st of the next month. `release_dev_sol` is permissionless.
 

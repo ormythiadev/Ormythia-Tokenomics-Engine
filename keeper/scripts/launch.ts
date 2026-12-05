@@ -27,10 +27,14 @@
 //   guardian-revoke --kind hourly|daily|weekly --epoch <n>   propose a veto of a published root
 //   guardian-disable --role keeper|publisher                 propose switching a bot key off
 //   guardian-execute --index <n>    execute an approved guardian proposal (no time lock)
+//   set-roles-propose [--keeper <pubkey>] [--publisher <pubkey>] / set-roles-execute
+//                   main multisig: set new bot keys (48h). The proposal pins the CURRENT keys, so it
+//                   fails if the guardian changes them meanwhile
 //   locks-upgrade-propose --buffer <addr> / locks-upgrade-execute   later: upgrade token_locks
 //                   through the multisig (write the buffer with `solana program write-buffer`,
 //                   then `solana program set-buffer-authority <buffer> --new-buffer-authority <vault>`)
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -52,6 +56,9 @@ const { positionals, values } = parseArgs({
     epoch: { type: "string" },
     role: { type: "string" },
     index: { type: "string" },
+    keeper: { type: "string" },
+    publisher: { type: "string" },
+    "keep-publisher": { type: "boolean", default: false },
     "i-understand-this-is-permanent": { type: "boolean", default: false },
   },
 });
@@ -88,6 +95,32 @@ async function createGuardian(voters: PublicKey[]) {
   log(`guardian vault    ${state.guardian}  (${cfg.squads.threshold}-of-${voters.length}, no time lock: can only veto roots / switch bot keys off)`);
 }
 
+/** Runs the solana CLI with the RPC URL in a private temp config file, never on the command line
+ * (where `ps` and shell history would show the API key). */
+function solanaCli(args: string[]): string {
+  const dir = mkdtempSync(`${tmpdir()}/sol-`);
+  try {
+    writeFileSync(`${dir}/config.yml`, `json_rpc_url: "${connection.rpcEndpoint}"\nkeypair_path: "${process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`}"\ncommitment: confirmed\n`, { mode: 0o600 });
+    return execFileSync("solana", [...args, "-C", `${dir}/config.yml`], { encoding: "utf8" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The state file's multisig / vault must exist on THIS cluster (guards against a stale state file
+ * from a rehearsal handing authority to an address nobody controls). */
+async function assertVault() {
+  const ms = await connection.getAccountInfo(new PublicKey(need("multisig")), "confirmed");
+  if (!ms || ms.owner.toBase58() !== "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf")
+    throw new Error(`multisig ${state.multisig} from ${statePath} does not exist on this cluster — stale state file?`);
+  const i = await sq.inspect(connection, new PublicKey(state.multisig));
+  const want = new Set(cfg.squads.voters as string[]);
+  if (i.members.filter((m) => m.vote).length !== want.size || !i.members.filter((m) => m.vote).every((m) => want.has(m.key)))
+    throw new Error(`multisig ${state.multisig} voters don't match launch.config.json`);
+  const v = await connection.getAccountInfo(new PublicKey(need("vault")), "confirmed");
+  if (!v) throw new Error(`vault ${state.vault} has no balance on this cluster — stale state file?`);
+}
+
 switch (step) {
   case "multisig": {
     if (state.multisig) throw new Error(`multisig already created: ${state.multisig}`);
@@ -116,7 +149,7 @@ switch (step) {
   case "guardian-disable": {
     const gms = new PublicKey(need("guardianMultisig"));
     const gv = new PublicKey(need("guardian"));
-    let ix: TransactionInstruction;
+    let ixs: TransactionInstruction[];
     let memo: string;
     if (step === "guardian-revoke") {
       const kinds: Record<string, number> = { weekly: 0, daily: 1, hourly: 2 };
@@ -124,19 +157,48 @@ switch (step) {
       if (kind === undefined || !values.epoch) throw new Error("--kind hourly|daily|weekly --epoch <n> required");
       const dist = P.distribution(kind, BigInt(values.epoch));
       const d: any = await (tokenomics.account as any).distribution.fetch(dist, "confirmed");
-      ix = await (tokenomics.methods as any).revokeDistribution().accountsPartial({ authority: gv, distribution: dist, rentPayer: d.rentPayer }).instruction();
-      memo = `Guardian: revoke ${values.kind} #${values.epoch}`;
+      const revoke = await (tokenomics.methods as any).revokeDistribution().accountsPartial({ authority: gv, distribution: dist, rentPayer: d.rentPayer }).instruction();
+      // switch the publisher off FIRST, in the same proposal: a stolen publisher key then can't
+      // republish the moment the root is revoked (--keep-publisher for an honest-mistake revoke)
+      const off = await (tokenomics.methods as any).disableRole(1).accountsPartial({ authority: gv }).instruction();
+      ixs = values["keep-publisher"] ? [revoke] : [off, revoke];
+      memo = `Guardian: ${values["keep-publisher"] ? "" : "disable publisher + "}revoke ${values.kind} #${values.epoch}`;
     } else {
       const roles: Record<string, number> = { keeper: 0, publisher: 1 };
       const role = roles[values.role ?? ""];
       if (role === undefined) throw new Error("--role keeper|publisher required");
-      ix = await (tokenomics.methods as any).disableRole(role).accountsPartial({ authority: gv }).instruction();
+      ixs = [await (tokenomics.methods as any).disableRole(role).accountsPartial({ authority: gv }).instruction()];
       memo = `Guardian: disable ${values.role} key`;
     }
-    const index = await sq.proposeVaultTx(connection, launcher, gms, [ix], { memo });
+    const index = await sq.proposeVaultTx(connection, launcher, gms, ixs, { memo });
     // the deploy wallet is one of the guardian's voters: cast its vote now, so one more is enough
     const voted = await sq.approve(connection, launcher, gms, index).then(() => true, () => false);
     log(`guardian proposal #${index}: ${memo}${voted ? " — deploy wallet approved;" : ""} → ${voted ? "one more voter approves" : "voters approve"} in app.squads.so (guardian multisig ${gms.toBase58()}), then: launch.ts guardian-execute --index ${index}`);
+    break;
+  }
+
+  case "set-roles-propose": {
+    const c: any = await (tokenomics.account as any).config.fetch(P.config, "confirmed");
+    const keeper = values.keeper ? new PublicKey(values.keeper) : c.keeper;
+    const publisher = values.publisher ? new PublicKey(values.publisher) : c.publisher;
+    if (keeper.equals(PublicKey.default) || publisher.equals(PublicKey.default)) throw new Error("--keeper / --publisher required for a disabled role");
+    const ix: TransactionInstruction = await (tokenomics.methods as any)
+      .setRoles(c.keeper, keeper, c.publisher, publisher)
+      .accountsPartial({ admin: new PublicKey(need("vault")) })
+      .instruction();
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "Set bot keys" });
+    state.setRolesTx = index.toString();
+    save();
+    log(`proposal #${index}: keeper ${keeper.toBase58()}, publisher ${publisher.toBase58()} → approve, wait the time lock, then launch.ts set-roles-execute`);
+    break;
+  }
+
+  case "set-roles-execute": {
+    const multisigPda = new PublicKey(need("multisig"));
+    const index = BigInt(need("setRolesTx"));
+    const status = await sq.proposalStatus(connection, multisigPda, index);
+    if (status !== "Approved") throw new Error(`proposal #${index} is ${status}`);
+    log(`bot keys set: ${await sq.execute(connection, launcher, multisigPda, index)}`);
     break;
   }
 
@@ -153,7 +215,8 @@ switch (step) {
     // buyback_splitter stays upgradeable during the bake-in, but ONLY by the multisig vault (time-locked)
     const vault = need("vault");
     if (!state.initialized) throw new Error("run init first (initialize needs the deploy wallet as upgrade authority)");
-    const out = execFileSync("solana", ["program", "set-upgrade-authority", tokenomics.programId.toBase58(), "--new-upgrade-authority", vault, "--skip-new-upgrade-authority-signer-check", "-u", connection.rpcEndpoint, "-k", process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`], { encoding: "utf8" });
+    await assertVault();
+    const out = solanaCli(["program", "set-upgrade-authority", tokenomics.programId.toBase58(), "--new-upgrade-authority", vault, "--skip-new-upgrade-authority-signer-check"]);
     log(out.trim());
     state.programAuthority = vault;
     save();
@@ -211,7 +274,7 @@ switch (step) {
   case "approve": {
     const multisigPda = new PublicKey(need("multisig"));
     // default: the NEWEST launch proposal (coin → handover → time lock), never a stale one
-    const latest = ["locksUpgradeTx", "timelockTx", "handoverTx", "coinTx"]
+    const latest = ["finalizeTx", "setRolesTx", "locksUpgradeTx", "timelockTx", "handoverTx", "coinTx"]
       .map((k) => state[k]).filter(Boolean).map(BigInt).sort((a, b) => (a > b ? -1 : 1))[0];
     if (!positionals[1] && !latest) throw new Error("no proposal yet - run a *-propose step first");
     const index = BigInt(positionals[1] ?? latest);
@@ -242,6 +305,8 @@ switch (step) {
     const fees: any = new Program(idl("pump_fees"), provider);
     const sc = await fees.account.sharingConfig.fetch(sharingConfigOf(new PublicKey(need("mint"))), "confirmed");
     log(`fee sharing: ${sc.shareholders.map((s: any) => `${s.address.toBase58()}:${s.shareBps}`).join(", ")}  admin_revoked=${sc.adminRevoked}`);
+    if (sc.shareholders.length !== 1 || !sc.shareholders[0].address.equals(P.revenue) || sc.shareholders[0].shareBps !== 10_000 || sc.adminRevoked !== true)
+      throw new Error("FEE SHARING IS NOT 100% → revenue PDA and locked — stop and investigate before continuing");
     break;
   }
 
@@ -252,9 +317,11 @@ switch (step) {
       const mintKey = new PublicKey(need("mint"));
       const mi = await connection.getAccountInfo(mintKey, "confirmed");
       if (!mi) throw new Error("mint not found");
+      const parsed = unpackMint(mintKey, mi, mi.owner);
+      if (parsed.freezeAuthority) throw new Error(`mint has a freeze authority (${parsed.freezeAuthority.toBase58()}) — it could freeze the vaults`);
       if (mi.owner.equals(TOKEN_2022_PROGRAM_ID)) {
-        const types = getExtensionTypes(unpackMint(mintKey, mi, TOKEN_2022_PROGRAM_ID).tlvData);
-        const banned = types.filter((t) => [ExtensionType.TransferHook, ExtensionType.PermanentDelegate, ExtensionType.TransferFeeConfig, ExtensionType.NonTransferable, ExtensionType.DefaultAccountState].includes(t));
+        const types = getExtensionTypes(parsed.tlvData);
+        const banned = types.filter((t) => [ExtensionType.TransferHook, ExtensionType.PermanentDelegate, ExtensionType.TransferFeeConfig, ExtensionType.NonTransferable, ExtensionType.DefaultAccountState, ExtensionType.PausableConfig, ExtensionType.ConfidentialTransferMint].includes(t));
         if (banned.length) throw new Error(`mint has Token-2022 extensions that would break or endanger the vaults: ${banned.map((t) => ExtensionType[t]).join(", ")}`);
         log(`mint extensions OK: ${types.map((t) => ExtensionType[t]).join(", ") || "none"}`);
       }
@@ -267,6 +334,8 @@ switch (step) {
   }
 
   case "treasury": {
+    if (!state.programAuthority || !state.locksAuthority) throw new Error("run program-authority and locks-authority first (no hot key may hold an upgrade authority once SOL flows)");
+    await assertVault();
     const out = run(["scripts/setup.ts", "treasury", "--authority", need("vault")], { TOKEN_MINT: need("mint") });
     log(out.split("\n").filter(Boolean).join("\n   "));
     state.treasury = true;
@@ -319,7 +388,9 @@ switch (step) {
   case "locks-authority": {
     // token_locks stays upgradeable, but ONLY by the multisig vault (48h time lock, watchdog alerts)
     const vault = need("vault");
-    const out = execFileSync("solana", ["program", "set-upgrade-authority", LOCKS_PROGRAM, "--new-upgrade-authority", vault, "--skip-new-upgrade-authority-signer-check", "-u", connection.rpcEndpoint, "-k", process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`], { encoding: "utf8" });
+    if (!state.programAuthority) throw new Error("run program-authority first (launch order: init → program-authority → locks-authority → treasury)");
+    await assertVault();
+    const out = solanaCli(["program", "set-upgrade-authority", LOCKS_PROGRAM, "--new-upgrade-authority", vault, "--skip-new-upgrade-authority-signer-check"]);
     log(out.trim());
     state.locksAuthority = vault;
     save();

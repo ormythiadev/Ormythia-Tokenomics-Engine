@@ -49,6 +49,14 @@ switch (positionals[0]) {
       ],
       claimWindow: [toBN(90 * DAY), toBN(30 * DAY), toBN(3 * DAY)],
     };
+    // These are fixed FOREVER at initialize. Show them, and refuse unusual values unless asked.
+    console.log("permanent params:", JSON.stringify({ maxSwapLamports: params.maxSwapLamports.toString(), maxSlippageBps: params.maxSlippageBps, allowPreGraduationBuyback: params.allowPreGraduationBuyback, minEpochInterval: params.minEpochInterval.map(String), challengePeriod: params.challengePeriod.map(String), claimWindow: params.claimWindow.map(String) }));
+    if (process.env.ALLOW_CUSTOM_PARAMS !== "1") {
+      if (params.maxSlippageBps > 300) throw new Error(`MAX_SLIPPAGE_BPS=${params.maxSlippageBps} > 300 is permanent and widens what a stolen keeper can extract — unset it (or ALLOW_CUSTOM_PARAMS=1)`);
+      if (BigInt(params.maxSwapLamports.toString()) > 5_000_000_000n) throw new Error("MAX_SWAP_LAMPORTS above 5 SOL — unset it (or ALLOW_CUSTOM_PARAMS=1)");
+      for (const k of ["CHALLENGE_WEEKLY_SECS", "CHALLENGE_DAILY_SECS", "CHALLENGE_HOURLY_SECS", "ALLOW_PRE_GRAD_BUYBACK"])
+        if (process.env[k] !== undefined) throw new Error(`${k} is set in the environment — leftover from a rehearsal? unset it (or ALLOW_CUSTOM_PARAMS=1)`);
+    }
     const [programData] = PublicKey.findProgramAddressSync(
       [tokenomics.programId.toBuffer()],
       new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111"),

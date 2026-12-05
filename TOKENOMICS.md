@@ -47,7 +47,7 @@ Sinks (hard-coded in `constants.rs`, so anyone can verify them):
 | 5% treasury (unlocks 2028-01-01; authority = Squads vault) | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` — the `token_locks` TimeLock PDA `["timelock", Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D, 1]` |
 | 5% dev SOL | `DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy` |
 
-`set_treasury` accepts only that exact address, only if it is a real TimeLock locked for ≥ 1 year, and only once. The dev wallet is set automatically at `initialize`; afterwards only the dev can change it (`rotate_dev_beneficiary`). `split_revenue` refuses to run until the treasury is registered. Because the treasury address is derived from the creator wallet, **mainnet setup must be run from `Evic8y…Zb9D`**.
+`set_treasury` accepts only that exact address, only if it is a real TimeLock that unlocks at exactly 2028-01-01 00:00 UTC, and only once. The dev wallet is set automatically at `initialize`; afterwards only the dev can change it (`rotate_dev_beneficiary`). `split_revenue` refuses to run until the treasury is registered. Because the treasury address is derived from the creator wallet, **mainnet setup must be run from `Evic8y…Zb9D`**.
 
 ## Devnet deployment (rehearsal)
 
@@ -92,7 +92,7 @@ Scoring happens off-chain (holder history and game data live off-chain), so the 
 - **Cadence floor** — hourly ≥ 55 minutes apart, weekly ≥ 6 days, daily ≥ 20 hours.
 - **One asset per kind** — hourly roots pay SOL only; weekly and daily roots pay tokens only.
 - **Payout cap** — one root may pay at most 75% (hourly SOL) / 100% (weekly tokens) / 100% (daily tokens) of the vault's free balance (hard-coded).
-- **Challenge period** — at least 1 h (hourly) / 24 h (weekly) / 4 h (daily) after publish, during which the admin multisig can revoke a bad root before any claim. The watchdog re-derives every root from its public data file and alerts in time.
+- **Challenge period** — at least 1 h (hourly) / 24 h (weekly) / 4 h (daily) after publish, during which the **guardian** multisig (no time lock) can revoke a bad root before any claim (the admin multisig can too, but its 48h time lock is longer than every window). The watchdog re-derives every root from its public data file and alerts in time.
 - **Audit trail** — every root carries a `data_uri` pointing to the full leaf set + scoring inputs. Anyone can recompute it.
 - **Exactly-once, to the right wallet** — the bitmap stops double claims; payouts go only to the wallet inside the leaf, so the keeper can push payments (it pays the fees) and holders can also claim themselves.
 - Unclaimed amounts return to the pool when a distribution expires (3 days hourly / 90 days weekly / 30 days daily); the keeper crank closes expired ones and refunds their rent.
@@ -107,9 +107,9 @@ export RPC_URL=<paid mainnet RPC> TOKEN_MINT=<mint>
 | When | Command | Signer |
 |---|---|---|
 | Once | `KEEPER=.. PUBLISHER=.. node scripts/setup.ts init` | upgrade authority |
-| Once | `node scripts/setup.ts treasury [--amount <raw tokens>] [--authority <multisig>]` (creates the canonical 1-year lock and pins it as the 5% SOL treasury) | `Evic8y…Zb9D` |
+| Once | `launch.ts treasury` (creates the canonical lock — unlocks 2028-01-01, authority = the multisig vault, verified — and pins it as the 5% SOL treasury) | `Evic8y…Zb9D` |
 | Once | `node scripts/setup.ts handover --multisig <squads>` then `accept_admin` from Squads | admin |
-| Once | `launch.ts finalize` (`buyback_splitter` → `--final`) and `launch.ts locks-authority` (`token_locks` upgrade authority → Squads vault) | deploy wallet |
+| Once | `launch.ts program-authority` + `locks-authority` right after `init` (both upgrade authorities → Squads vault); later `finalize-propose` / `finalize-execute` freeze `buyback_splitter` through the multisig | deploy wallet proposes, multisig approves |
 | Every 10 min | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
 | Hourly | `node scripts/hourly.ts` (pushes due hourly SOL claims, publishes the last hour; uploads its data file via `PINATA_JWT`) | publisher |
 | every minute | `node scripts/pipeline.ts` → crank step (collects Pump creator fees, splits, routes ALL tokens out of the buyback vault, releases dev SOL from the 1st) | keeper |
@@ -155,11 +155,11 @@ Re-run: `node keeper/scripts/dev/verify-devnet.ts` (devnet) and `keeper/scripts/
 
 Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionless, lockable route:
 
-1. **Create a Squads multisig** (v4) — it becomes the `buyback_splitter` admin (minimal powers, see "Permissions after launch"), the treasury lock's authority (withdraws only from 2028-01-01), `token_locks`' upgrade authority, and the coin's creator (fees locked to the revenue PDA). It is **never** `buyback_splitter`'s upgrade authority.
-2. **Create the coin** with `create_v2`, signed by a funded launch hot wallet (pays rent and any initial buy), with the `creator` argument = the **Squads vault**. No tokens are reserved for treasury or dev.
+1. **Create a Squads multisig** (v4) — it becomes the `buyback_splitter` admin (minimal powers, see "Permissions after launch"), the treasury lock's authority (withdraws only from 2028-01-01), `token_locks`' upgrade authority, and the coin's creator (fees locked to the revenue PDA). It also holds `buyback_splitter`'s upgrade authority during the bake-in, until it freezes the program. A second **guardian** multisig (same members, no time lock) can only veto reward roots and switch bot keys off.
+2. **Create the coin** with `create_v2` from the **Squads vault** itself (one multisig proposal that mints, sets fee sharing 100% → revenue PDA and locks it), so the vault is the creator from the first trade. No tokens are reserved for treasury or dev.
 3. **From Squads, in one proposal:** `create_fee_sharing_config` (makes PDA ["sharing-config", mint] the coin's creator for both the bonding curve and, after graduation, `pool.coin_creator`) then `update_fee_shares_v2([{ address: 7MNSsXvw7ptJJUVcfHKupjhoKxkFuE6sGvoJfyCkN1cs, share_bps: 10000 }])`. That call **sets `admin_revoked = true`** — it can only be used once, so 100% of creator fees are pinned to the revenue PDA and nobody on the team can change it.
 4. **Automate the payout** (all permissionless — add to `crank.ts`): `sweep_creator_fee` → (after graduation) `transfer_creator_fees_to_pump_v2` → `distribute_creator_fees_v2`, which pays SOL straight into the revenue PDA, then `split_revenue`.
-5. **Freeze:** `setup.ts handover --multisig <squads>` → `accept_admin` from Squads; then `launch.ts finalize` freezes `buyback_splitter` and `launch.ts locks-authority` gives `token_locks`' upgrade authority to the Squads vault.
+5. **Hand over and freeze:** `launch.ts handover-propose/-execute` makes the vault the admin; `program-authority` and `locks-authority` (right after `init`) give both upgrade authorities to the vault; after the bake-in, `finalize-propose/-execute` freezes `buyback_splitter` through the multisig.
 
 **Verified on a mainnet fork** (`keeper/scripts/dev/fork-fee-sharing.ts`, real Pump programs): a fresh `create_v2` coin, fee sharing set to the **revenue PDA as sole 100% shareholder** and locked (`admin_revoked = true`), 6 SOL of bonding-curve trading, then sweep + `distribute_creator_fees_v2` cranked by an unrelated wallet → **+0.0178 SOL (0.30% of volume) landed in the revenue PDA** and `split_revenue` routed it onward. The creator was refused (`SharingConfigAdminRevoked`) and so was an outsider (`NotAuthorized`). `crank.ts` now runs sweep + distribute automatically.
 
@@ -177,7 +177,7 @@ Undocumented details the forks exposed (all handled in code):
 |---|---|---|
 | **Squads multisig** (`buyback_splitter` admin) | rotate the keeper / publisher bot keys; veto a bad reward root during its challenge window; register the 50 alpha NFTs once (`finalize_nfts` then locks them); hand these same powers to a new multisig/DAO | change any ratio, schedule, parameter, router, pool, destination or address; pause anything; move any vault funds |
 | **Squads multisig** (treasury-lock authority) | from 2028-01-01 00:00 UTC, withdraw treasury SOL; nominate a new authority such as a future DAO (accepted by it no sooner than 7 days later) | withdraw before 2028-01-01 under the current code |
-| **Squads multisig** (`token_locks` upgrade authority) | upgrade `token_locks` (each upgrade waits the 48h time lock; the watchdog alerts) — e.g. to add governance; freeze it later | upgrade `buyback_splitter` |
+| **Squads multisig** (`token_locks` upgrade authority) | upgrade `token_locks` (each upgrade waits the 48h time lock; the watchdog alerts) — e.g. to add governance; freeze it later; upgrade `buyback_splitter` only until it is frozen | upgrade `buyback_splitter` once frozen |
 | **Dev wallet** `DkUoDn…RXAFy` | receive the 5% SOL monthly (paid by anyone's crank on/after the 1st); rotate its own payout wallet | change the 5%, the monthly schedule, or take more than has accrued |
 | **Keeper / publisher bots** | trigger swaps (bounded: whitelisted routers only, 5 SOL cap, min-out, 3% price guard, LP surplus cap), publish reward roots (fully-funded, cadence-limited, vetoable) | send funds anywhere but the fixed vaults/holders |
 | **Anyone** | crank fee collection, splits, routing, claims, dev release, graduation detection | — |
@@ -221,7 +221,7 @@ No contract you deploy can constrain another program's upgrade authority. Using 
 3. **Revenue source**: creator fees reach the revenue PDA via Pump fee sharing locked at 100% (see above).
 4. **No token allocations**: treasury and dev receive SOL only (5% each of revenue); nothing is reserved from supply.
 5. **Key management**: Squads multisig = admin + treasury-lock authority + `token_locks` upgrade authority + coin creator; keeper and publisher are separate hot keys with small SOL balances.
-6. **Finalize `buyback_splitter`** after verifying the deployed builds (`solana-verify` / `anchor verify`): `launch.ts finalize`. Irreversible: do it only after the fork tests, an audit and, if you want a bake-in, a successful first week. `token_locks` goes to the multisig (`launch.ts locks-authority`), not frozen.
+6. **Finalize `buyback_splitter`** after verifying the deployed builds (`solana-verify` / `anchor verify`): `launch.ts finalize-propose` → approve → `finalize-execute` (after the time lock). Irreversible: do it only after the fork tests, an audit and, if you want a bake-in, a successful first week. `token_locks` goes to the multisig (`launch.ts locks-authority`), not frozen.
 7. **Exclusion list** for scoring: CEX wallets, team wallets, and any market-maker wallets (`--exclude`). Program vaults, the pool and the bonding curve are excluded automatically.
 8. **Independent audit** of both programs before significant funds flow through them.
 9. **Legal** — paying holders SOL pro-rata to holdings can look like a security in some jurisdictions. Get counsel to review before launch.

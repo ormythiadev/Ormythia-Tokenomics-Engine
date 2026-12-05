@@ -175,6 +175,7 @@ pub fn deposit_lp_and_burn<'info>(
     let pre_base = a.lp_token.amount;
     let pre_quote = a.lp_wsol.amount;
     let pre_lp = a.lp_pool_tokens.amount;
+    let pre_lamports = vault_ai.lamports();
 
     // ── PumpSwap `deposit` CPI ──
     // data: [disc:8][lp_token_amount_out:u64][max_base_amount_in:u64][max_quote_amount_in:u64]
@@ -241,8 +242,31 @@ pub fn deposit_lp_and_burn<'info>(
     a.lp_token.reload()?;
     a.lp_wsol.reload()?;
     a.lp_pool_tokens.reload()?;
+    // Same post-CPI guarantees as the router swap path: the vault's token accounts stay the
+    // vault's (no owner change, delegate or close authority), it spends at most the stated
+    // maxima, and its own SOL balance can't be drained through accounts the keeper appended.
+    for ta in [
+        a.lp_token.as_ref(),
+        a.lp_wsol.as_ref(),
+        a.lp_pool_tokens.as_ref(),
+    ] {
+        require_keys_eq!(ta.owner, vault_ai.key(), TokenomicsError::RouterMisbehaved);
+        require!(ta.delegate.is_none(), TokenomicsError::RouterMisbehaved);
+        require!(
+            ta.close_authority.is_none(),
+            TokenomicsError::RouterMisbehaved
+        );
+    }
+    require!(
+        vault_ai.lamports().saturating_add(MAX_ROUTER_LAMPORT_SPEND) >= pre_lamports,
+        TokenomicsError::RouterMisbehaved
+    );
     let base_spent = pre_base.saturating_sub(a.lp_token.amount);
     let quote_spent = pre_quote.saturating_sub(a.lp_wsol.amount);
+    require!(
+        base_spent <= max_base && quote_spent <= max_quote,
+        TokenomicsError::RouterMisbehaved
+    );
     let lp_minted = a.lp_pool_tokens.amount.saturating_sub(pre_lp);
     require!(lp_minted > 0, TokenomicsError::NoLpTokensMinted);
 

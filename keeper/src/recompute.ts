@@ -1,7 +1,7 @@
 // Recomputes a published distribution's payouts from the inputs embedded in its own data file,
 // so the watchdog checks not just "the root matches the file" but "the file's payouts follow from
-// signed data". A stolen publisher key can no longer pay arbitrary wallets in a daily / weekly
-// root without also holding the game's feed signing key. Pure (no network) — unit-tested.
+// signed data and from rules the watchdog pins itself". Pure (no network) — unit-tested. The
+// watchdog adds the on-chain balance checks (scripts/watchdog.ts).
 import { verifyFeed, type ConnectRecord, type PointsRecord } from "./feeds.ts";
 import { dailyPayouts, DEFAULT_DAILY } from "./daily.ts";
 import { gamePayouts } from "./scoring.ts";
@@ -20,21 +20,38 @@ const samePayouts = (file: DistributionFile, want: { claimant: string; sol: bigi
   return issues;
 };
 
+/** Rules the watchdog pins itself (from its own env / chain), never read from the publisher's file. */
+export interface Pins {
+  minHoldingRaw?: bigint; // daily: the file's minHolding may not be lower than this
+  requiredExcluded?: string[]; // program vaults, pool, bonding curve, treasury lock, multisig vault
+}
+
+const missingExclusions = (p: any, pins: Pins): string[] => {
+  const ex = new Set<string>(p.excluded ?? []);
+  const missing = (pins.requiredExcluded ?? []).filter((w) => !ex.has(w));
+  return missing.length ? [`the file's exclusion list drops ${missing.length} required wallet(s), e.g. ${missing[0]}`] : [];
+};
+
 /** Daily airdrop: feed signed by the pinned connects key; payouts = dailyPayouts(feed, holdings, freeBalance). */
-export function recomputeDaily(file: DistributionFile, connectsSigner: string, now?: number): string[] {
+export function recomputeDaily(file: DistributionFile, connectsSigner: string, pins: Pins = {}): string[] {
   const p: any = (file as any).params ?? {};
   const cf = p.connectsFeed;
   if (!cf?.envelope) return ["no embedded connects feed"];
   let records: ConnectRecord[];
   try {
-    records = verifyFeed(cf.envelope, { source: "connects", expectedSigner: connectsSigner, maxAgeSecs: 10 * 86_400, now }).payload.records as ConnectRecord[];
+    // judged as of the moment it was used (an old root's feed is naturally old today)
+    records = verifyFeed(cf.envelope, { source: "connects", expectedSigner: connectsSigner, now: Number(cf.envelope.epochEnd) + 1 }).payload.records as ConnectRecord[];
   } catch (e) {
     return [`connects feed: ${(e as Error).message}`];
   }
   const feedWallets = new Set(records.map((r) => r.wallet));
   const outsiders = file.leaves.filter((l) => !feedWallets.has(l.claimant)).map((l) => l.claimant);
   if (outsiders.length) return [`${outsiders.length} paid wallet(s) are not in the signed connects feed, e.g. ${outsiders[0]}`];
-  if (!p.holdings || p.freeBalance === undefined) return []; // older file format: membership check only
+  const issues = missingExclusions(p, pins);
+  if (pins.minHoldingRaw !== undefined && BigInt(p.minHolding ?? "0") < pins.minHoldingRaw)
+    issues.push(`the file lowers the minimum holding to ${p.minHolding} (watchdog requires ≥ ${pins.minHoldingRaw})`);
+  if (Number(p.budgetBps ?? DEFAULT_DAILY.budgetBps) > 10_000) issues.push(`budgetBps ${p.budgetBps} > 100%`);
+  if (!p.holdings || p.freeBalance === undefined) return [...issues, "file has no holdings / freeBalance to recompute from"];
   const connects = records.map((r) => ({
     wallet: r.wallet,
     streakDays: r.streakDays,
@@ -48,48 +65,68 @@ export function recomputeDaily(file: DistributionFile, connectsSigner: string, n
     maxPerWallet: BigInt(p.maxPerWallet),
     excluded: p.excluded ?? [],
   });
-  return samePayouts(file, want);
+  return [...issues, ...samePayouts(file, want)];
 }
 
 /** Weekly game tokens: feed signed by the pinned game key; payouts = gamePayouts(points, budget). */
-export function recomputeWeekly(file: DistributionFile, gameSigner: string, now?: number): string[] {
+export function recomputeWeekly(file: DistributionFile, gameSigner: string, pins: Pins = {}): string[] {
   const p: any = (file as any).params ?? {};
   const g = p.feeds?.game;
   if (!g?.envelope) return ["no embedded game feed"];
   let records: PointsRecord[];
   try {
-    records = verifyFeed(g.envelope, { source: "game", expectedSigner: gameSigner, maxAgeSecs: 30 * 86_400, now }).payload.records as PointsRecord[];
+    records = verifyFeed(g.envelope, { source: "game", expectedSigner: gameSigner, now: Number(g.envelope.epochEnd) + 1 }).payload.records as PointsRecord[];
   } catch (e) {
     return [`game feed: ${(e as Error).message}`];
   }
   const feedWallets = new Set(records.map((r) => r.wallet));
   const outsiders = file.leaves.filter((l) => !feedWallets.has(l.claimant)).map((l) => l.claimant);
   if (outsiders.length) return [`${outsiders.length} paid wallet(s) are not in the signed game feed, e.g. ${outsiders[0]}`];
-  if (p.totalTokensAvailable === undefined) return [];
+  const issues = missingExclusions(p, pins);
+  if (p.totalTokensAvailable === undefined) return [...issues, "file has no totalTokensAvailable to recompute from"];
+  if (Number(p.tokenBps ?? 10_000) > 10_000) issues.push(`tokenBps ${p.tokenBps} > 100%`);
   const total = (BigInt(p.totalTokensAvailable) * BigInt(p.tokenBps ?? 10_000)) / 10_000n;
-  return samePayouts(file, gamePayouts(records, total, p.excluded ?? [], Number(p.maxShareBps ?? 10_000)));
+  return [...issues, ...samePayouts(file, gamePayouts(records, total, p.excluded ?? [], Number(p.maxShareBps ?? 10_000)))];
+}
+
+export interface CarryOptions {
+  epoch: bigint; // this root's epoch
+  minSolPayout: bigint; // from the watchdog's env, not the file
 }
 
 /**
- * Hourly: the carry-over a root starts from must be what the previous root carried out, plus what
- * accrued in hours that paid nobody. Such an hour only happens when every share is below the
- * minimum payout, so a wallet can accrue less than `minSolPayout` per empty hour.
+ * Hourly: the carry-over a root starts from must be what the previous root (epoch − 1) carried
+ * out, plus what accrued in hours that paid nobody in between. Such an hour only happens when every
+ * share is below the minimum payout, so a wallet accrues less than `minSolPayout` per empty hour,
+ * and the number of empty hours is bounded by the time between the two roots.
  */
-export function checkCarryChain(file: DistributionFile, previous: DistributionFile | null): string[] {
+export function checkCarryChain(file: DistributionFile, previous: DistributionFile | null, o: CarryOptions): string[] {
   const p: any = (file as any).params ?? {};
   const carriedIn: Record<string, string> = p.carriedIn ?? {};
-  if (p.carriedFromEpoch == null) return Object.keys(carriedIn).length && previous ? ["claims carried-over amounts without naming the root they came from"] : [];
-  if (!previous) return []; // the earlier root's account is already closed — nothing left to compare
-  const out: Record<string, string> = (previous as any).params?.carriedOut ?? {};
   const accrued: Record<string, string> = p.accruedSinceLastRoot ?? {};
-  const maxAccrual = BigInt(p.minSolPayout ?? "0") * BigInt(Number(p.emptyHours ?? 0));
   const issues: string[] = [];
+  let out: Record<string, string> = {};
+  let maxEmpty: number;
+  if (o.epoch > 1n) {
+    if (p.carriedFromEpoch == null || BigInt(p.carriedFromEpoch) !== o.epoch - 1n) issues.push(`carry-over must chain from root #${o.epoch - 1n}, file says ${p.carriedFromEpoch ?? "none"}`);
+    if (!previous) {
+      if (Object.keys(carriedIn).length) issues.push(`previous root #${o.epoch - 1n} is not available to check ${Object.keys(carriedIn).length} carried-over amount(s)`);
+      return issues;
+    }
+    out = (previous as any).params?.carriedOut ?? {};
+    maxEmpty = Math.max(0, Math.round((Number(p.epochStart) - Number((previous as any).params?.epochEnd)) / 3600));
+  } else {
+    maxEmpty = 24; // the first root: hours before it could only accrue below-minimum amounts
+  }
+  if (Number(p.emptyHours ?? 0) > maxEmpty) issues.push(`claims ${p.emptyHours} empty hours, at most ${maxEmpty} fit between the roots`);
+  const maxAccrual = o.minSolPayout * BigInt(Math.min(Number(p.emptyHours ?? 0), maxEmpty));
   for (const [w, v] of Object.entries(accrued)) {
-    if (BigInt(v) > maxAccrual) issues.push(`${w} accrued ${v} in ${p.emptyHours ?? 0} empty hour(s) — more than the minimum payout allows`);
+    if (BigInt(v) > maxAccrual) issues.push(`${w} accrued ${v} in empty hours — more than the minimum payout allows`);
+    if (issues.length > 5) return issues;
   }
   for (const [w, v] of Object.entries(carriedIn)) {
     const allowed = BigInt(out[w] ?? "0") + BigInt(accrued[w] ?? "0");
-    if (BigInt(v) > allowed) issues.push(`${w} carried in ${v} but root #${p.carriedFromEpoch} carried out ${out[w] ?? "0"} (+${accrued[w] ?? "0"} accrued)`);
+    if (BigInt(v) > allowed) issues.push(`${w} carried in ${v} but root #${o.epoch - 1n} carried out ${out[w] ?? "0"} (+${accrued[w] ?? "0"} accrued)`);
     if (issues.length > 5) break;
   }
   return issues;

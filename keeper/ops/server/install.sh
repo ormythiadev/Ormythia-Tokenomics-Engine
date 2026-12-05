@@ -52,7 +52,9 @@ ufw status | head -3
 
 echo "== code → $APP ($BRANCH)"
 if [ -d "$APP/.git" ]; then
-  git -C "$APP" fetch -q origin "$BRANCH" && git -C "$APP" checkout -q "$BRANCH" && git -C "$APP" reset -q --hard "origin/$BRANCH"
+  git -C "$APP" fetch -q origin "$BRANCH" || { echo "git fetch failed — not deploying stale code"; exit 1; }
+  git -C "$APP" checkout -q "$BRANCH" || exit 1
+  git -C "$APP" reset -q --hard "origin/$BRANCH" || exit 1
 else
   git clone -q --branch "$BRANCH" "$REPO" "$APP"
 fi
@@ -86,7 +88,7 @@ exec systemd-run --quiet --pty --wait --collect --uid="tk-$role" --gid="tk-$role
   -p ProtectProc=invisible -p ProcSubset=pid -p ProtectKernelTunables=yes -p ProtectKernelModules=yes \
   -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes \
   -p "ReadWritePaths=/var/lib/tokenomics/$role" -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
-  -p SystemCallArchitectures=native -p SystemCallFilter=@system-service -p CapabilityBoundingSet= -p UMask=0077 \
+  -p SystemCallArchitectures=native -p SystemCallFilter=@system-service -p SystemCallErrorNumber=EPERM -p CapabilityBoundingSet= -p UMask=0077 \
   --property=EnvironmentFile=/etc/tokenomics/$role.env --setenv=DATA_DIR=/var/lib/tokenomics/$role/data \
   --working-directory=/var/lib/tokenomics/$role /usr/bin/node "/opt/tokenomics/keeper/scripts/$script" "$@"
 RUN
@@ -108,14 +110,14 @@ for role in "$@"; do
   key="$ETC/keys/$role.json"
   if [ "$role" != watchdog ] && [ ! -f "$key" ]; then
     # generate the bot key ON this server (it never travels); back it up offline afterwards
-    (cd "$APP/keeper" && node -e 'const {Keypair}=require("@solana/web3.js");process.stdout.write(JSON.stringify([...Keypair.generate().secretKey]))') > "$key"
+    (cd "$APP/keeper" && node -e 'const {Keypair}=require("@solana/web3.js");process.stdout.write(JSON.stringify([...Keypair.generate().secretKey]))') | (umask 077; cat > "$key")
     chown "$user:$user" "$key"; chmod 0400 "$key"
     echo "   generated $role key: $(cd "$APP/keeper" && node -e 'const {Keypair}=require("@solana/web3.js");const fs=require("fs");console.log(Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(process.argv[1],"utf8")))).publicKey.toBase58())' "$key")"
     echo "   → put this address in keeper/launch.config.json (bots.$role), fund it, and back up $key offline"
   fi
   if [ "$role" = watchdog ] && [ ! -f "$ETC/keys/watchdog-readonly.json" ]; then
     # the scripts load a keypair even when they never sign: give the watchdog a throwaway one
-    (cd "$APP/keeper" && node -e 'const {Keypair}=require("@solana/web3.js");process.stdout.write(JSON.stringify([...Keypair.generate().secretKey]))') > "$ETC/keys/watchdog-readonly.json"
+    (cd "$APP/keeper" && node -e 'const {Keypair}=require("@solana/web3.js");process.stdout.write(JSON.stringify([...Keypair.generate().secretKey]))') | (umask 077; cat > "$ETC/keys/watchdog-readonly.json")
     chown "$user:$user" "$ETC/keys/watchdog-readonly.json"; chmod 0400 "$ETC/keys/watchdog-readonly.json"
   fi
   [ -f "$key" ] && { chown "$user:$user" "$key"; chmod 0400 "$key"; }

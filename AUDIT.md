@@ -174,3 +174,29 @@ Three independent reviews (on-chain program, off-chain bots/ops, adversarial eco
 | `claim_nft_drip` with index ≥ 50 panicked | Info | Bounds-checked lookup |
 
 Accepted (documented, not changed): a stolen keeper can extract value within the price-guard slack until the guardian switches it off; anyone can donate SOL to the LP vault (griefing only — it becomes burned liquidity); pool data-layout changes by Pump (keep the bake-in before freezing); the dev wallet alone controls the dev payout address (by design).
+
+## Second independent AI review (2026-12-05) and fixes
+
+Three new reviews ran on the public commit `c85a220` (fresh clone of GitHub `main`): on-chain (no Critical/High/Medium), bots/ops, and adversarial/launch (verdict "no-go as it stands, all blockers off-chain"). Plus a free dependency scan of all 563 locked versions against OSV.dev. Every finding was checked against the code; the confirmed ones are fixed:
+
+| Finding | Severity | Fix |
+|---|---|---|
+| Watchdog blind to a stolen-publisher root: single-leaf roots, any weekly root before the game is live, hourly scores taken from the file | High | Weekly/daily roots alert when their feed signer isn't configured; payees (hourly and daily) are checked against their **on-chain** balance — one payee taking ≥10% while holding <10% of its paid-for balance, or ≥3 thin among the top 10, alerts; most of an hour's SOL going to wallets not scored the previous hour alerts |
+| Daily recompute trusted the publisher's own parameters | High | The watchdog pins the minimum holding (`DAILY_MIN_HOLDING_TOKENS`) and the required exclusions (program vaults, pool, bonding curve, treasury lock, multisig vault) itself |
+| Hourly carry chain bypassable (null/odd `carriedFromEpoch`, limits read from the file) | High | Must chain from exactly epoch − 1; a missing previous root with carry-over alerts; the minimum payout comes from the watchdog's env and empty hours are bounded by the time between roots |
+| Emergency runbook revoked first; a stolen publisher could republish at once (revoke reset the timer) | High | `guardian-revoke` disables the publisher and revokes in ONE proposal; on-chain, a revoke resets the publish timer only for the latest root and only while the publisher is enabled. Test: `revoke_after_disabling_publisher_keeps_the_cadence` |
+| A queued `set_roles` could re-enable a key the guardian disabled | Low (on-chain) | `set_roles` takes the expected current keys and fails with `RoleChanged` if they changed; `launch.ts set-roles-propose/-execute` |
+| `deposit_lp_and_burn` had no post-CPI checks | Low (on-chain) | Same guarantees as the swap path: vault token accounts keep owner, no delegate / close authority; lamport spend ≤ `MAX_ROUTER_LAMPORT_SPEND`; spent ≤ the maxima |
+| Watchdog false alarms on older daily/weekly roots ("feed is stale") | Medium | Feeds are judged as of their own day |
+| Hourly could silently skip an hour (cadence vs late root) | Medium | Waits out the cadence (≤30 min) or exits non-zero (alert); lock timeouts exit non-zero too |
+| Lock races (empty pid read, EPERM, pid reuse after reboot) | Medium | pid + boot id written before the lock exists (hard link); EPERM = alive; previous-boot locks are stale |
+| Watchdog: unbounded data-file download; one-shot alerts if the webhook failed | Medium | Only ipfs/ar/https URIs, 64 MB cap, streamed; the baseline advances only once alerts were delivered; long alerts are chunked for Discord |
+| `install.sh`: failed `git fetch` deployed stale code; generated keys briefly world-readable | Medium | Fetch failure aborts; keys written under `umask 077`. HOSTING installs are pinned with `REF=<commit>` |
+| Launch order windows (deploy key admin / `token_locks` authority while SOL flows); stale state file could hand authority to a rehearsal address | Medium | Enforced order init → program-authority → locks-authority → treasury; every authority step checks the multisig and vault exist on this cluster with the configured voters; runbook: one sitting, fresh state file |
+| `HOURLY_SOL_BPS` presented as a security control | High (docs) | Corrected: it only binds the honest bot |
+| Emergency commands could fail from the laptop (keeper key IP-locked) | Medium | Runbook: set `HELIUS_LAUNCH_API_KEY` and rehearse a guardian proposal before funding |
+| SOL-only pushes to wallets without a token account / 0-SOL wallets | Medium/Low | The push bot skips leaves below the rent they'd need or cost (holders can still self-claim) |
+| Small items | Low | blank `DAILY_MIN_HOLDING_TOKENS` refused; snapshot staleness 30 min; torn event line can't swallow the next event; fsync'd atomic writes; pending files get a 10-min grace before being discarded; freeze authority / Pausable / ConfidentialTransfer mints refused; RPC URL passed to the solana CLI via a private config file; webhook only on the watchdog; `SystemCallErrorNumber=EPERM`; `init` shows and guards the permanent params; `coin-execute` fails unless fee sharing is 100% → revenue PDA and locked; stale docs (TOKENOMICS, lib.rs, sinks.rs, buyback.ts) |
+| OSV.dev advisories | Info | None reach the deployed program: `curve25519-dalek` is only built off-chain (x86 AVX-512 bug); `crypto-bigint` / `ctutils` are test-side. npm: `bigint-buffer`, `stream-json`, `toml`, `uuid` inside the Solana client libraries (hostile-input parsing; fixes are major-version jumps) — monitored |
+
+Accepted (unchanged): `MAX_ROUTER_LAMPORT_SPEND` stays 0.01 SOL per swap (no route is known to need less; a stolen keeper is switched off by the guardian); `claim` still creates the claimant's token account for SOL-only leaves (the push bot now skips uneconomic ones); the $200/wallet daily cap gives very large holders a reason to split wallets (your choice); hourly rewards to program-owned wallets (smart-contract wallets) are paid like any holder.

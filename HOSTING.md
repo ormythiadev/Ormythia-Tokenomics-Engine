@@ -73,9 +73,11 @@ The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. Th
    Test with `ssh ormythia-keeper` (answer `yes` to the first fingerprint question) and type `exit`.
 4. **Install** the bots' software on each server. It's read first, then run:
    ```bash
-   ssh ormythia-keeper 'curl -fsSLO https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh && bash install.sh keeper'
-   ssh ormythia-publisher 'curl -fsSLO https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/main/keeper/ops/server/install.sh && bash install.sh publisher watchdog'
+   REF=<full commit hash you reviewed, e.g. from `git rev-parse HEAD`>
+   ssh ormythia-keeper "curl -fsSL https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/$REF/keeper/ops/server/install.sh -o install.sh && REF=$REF bash install.sh keeper"
+   ssh ormythia-publisher "curl -fsSL https://raw.githubusercontent.com/ormythiadev/Ormythia-Tokenomics-Engine/$REF/keeper/ops/server/install.sh -o install.sh && REF=$REF bash install.sh publisher watchdog"
    ```
+   `REF` pins both the installer and the code to exactly the commit you reviewed.
    It turns on security updates, sets a firewall that allows SSH only (the bots only connect outward), and installs Node 26 and the code at `/opt/tokenomics`. It creates the locked-down users `tk-keeper` / `tk-publisher` / `tk-watchdog` and sandboxed systemd timers. The timers stay **off** until the settings are filled in.
 5. **Send each bot its key and settings from your vault.** They go straight through SSH: nothing is written to this computer or shown on screen.
    ```bash
@@ -109,9 +111,9 @@ Fill in the launch values from this computer, then re-run the installer. It enab
 ```bash
 cd keeper
 node scripts/vault.ts server-push keeper ormythia-keeper --set TOKEN_MINT=<mint>
-node scripts/vault.ts server-push publisher ormythia-publisher --set TOKEN_MINT=<mint>
-node scripts/vault.ts server-push watchdog ormythia-publisher --set TOKEN_MINT=<mint> --set EXPECTED_MULTISIG=<vault> --set MULTISIG=<multisig>
-ssh ormythia-keeper 'bash install.sh keeper' && ssh ormythia-publisher 'bash install.sh publisher watchdog'
+node scripts/vault.ts server-push publisher ormythia-publisher --set TOKEN_MINT=<mint> --set SQUADS_VAULT=<vault>
+node scripts/vault.ts server-push watchdog ormythia-publisher --set TOKEN_MINT=<mint> --set EXPECTED_MULTISIG=<vault> --set MULTISIG=<multisig> --set GUARDIAN_MULTISIG=<guardian multisig> --set EXPECTED_GUARDIAN=<guardian vault>
+ssh ormythia-keeper "REF=$REF bash install.sh keeper" && ssh ormythia-publisher "REF=$REF bash install.sh publisher watchdog"
 ssh ormythia-keeper "systemctl list-timers 'tokenomics-*'"
 ssh ormythia-keeper journalctl -u tokenomics-pipeline -f     # watch the first few minutes (Ctrl-C to stop)
 ```

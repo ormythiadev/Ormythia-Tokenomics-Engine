@@ -2740,7 +2740,15 @@
       ],
       "args": [
         {
+          "name": "expected_keeper",
+          "type": "pubkey"
+        },
+        {
           "name": "keeper",
+          "type": "pubkey"
+        },
+        {
+          "name": "expected_publisher",
           "type": "pubkey"
         },
         {
@@ -3536,6 +3544,11 @@
       "code": 6042,
       "name": "OracleTooSoon",
       "msg": "Price already recorded within the last minute"
+    },
+    {
+      "code": 6043,
+      "name": "RoleChanged",
+      "msg": "A bot key changed since this proposal was made (e.g. the guardian disabled it) — re-propose with the current keys"
     }
   ],
   "types": [

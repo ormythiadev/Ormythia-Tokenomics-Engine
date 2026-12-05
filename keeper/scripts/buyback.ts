@@ -5,7 +5,7 @@
 //   RPC_URL=... KEYPAIR=keeper.json TOKEN_MINT=... node scripts/buyback.ts [--lamports N] [--slippage-bps 100] [--via jupiter|pumpswap]
 //
 //   --via pumpswap (post-graduation): routes straight into the canonical PumpSwap pool.
-//     Requires the admin to have run set_router(PumpSwap).
+//     PumpSwap and Jupiter are both on the program's hard-coded router whitelist.
 //     min-out comes from simulating the exact tx (PumpSwap pricing isn't raw-reserve CP).
 //
 // ⚠ Send through a private / MEV-protected path (Jito bundle or a protected RPC)
