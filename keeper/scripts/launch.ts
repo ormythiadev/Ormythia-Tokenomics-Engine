@@ -28,6 +28,10 @@
 //   guardian-disable --role keeper|publisher                 propose switching a bot key off
 //   guardian-execute --index <n>    execute an approved guardian proposal (no time lock)
 //   guardian-test   harmless memo-only guardian proposal: rehearse the emergency path end to end
+//   eggs-init [--price <whole ORM>]   set up the egg shop (default 100,000 ORM per egg; admin = vault)
+//   eggs-authority  hand the egg shop's upgrade authority to the vault
+//   eggs-price-propose --price <whole ORM> | eggs-pause-propose --paused true|false   multisig proposals
+//   eggs-execute    execute the approved egg-shop proposal (after the time lock)
 //   set-roles-propose [--keeper <pubkey>] [--publisher <pubkey>] / set-roles-execute
 //                   main multisig: set new bot keys (48h). The proposal pins the CURRENT keys, so it
 //                   fails if the guardian changes them meanwhile
@@ -60,6 +64,8 @@ const { positionals, values } = parseArgs({
     keeper: { type: "string" },
     publisher: { type: "string" },
     "keep-publisher": { type: "boolean", default: false },
+    price: { type: "string" },
+    paused: { type: "string" },
     "i-understand-this-is-permanent": { type: "boolean", default: false },
   },
 });
@@ -205,6 +211,70 @@ switch (step) {
     break;
   }
 
+  case "eggs-init": {
+    const { shopPda } = await import("../src/eggs.ts");
+    const E: any = new Program(idl("egg_shop"), provider); // signs and pays with the deploy wallet
+    const mint = new PublicKey(need("mint"));
+    const mi = (await connection.getAccountInfo(mint, "confirmed"))!;
+    const whole = BigInt(values.price ?? "100000");
+    const price = whole * 10n ** BigInt(mi.data[44]);
+    const vault = new PublicKey(need("vault"));
+    await assertVault();
+    const programData = PublicKey.findProgramAddressSync([E.programId.toBuffer()], BPF_UPGRADEABLE)[0];
+    const sig = await E.methods
+      .initialize(new BN(price.toString()), vault)
+      .accountsPartial({ authority: launcher.publicKey, shop: shopPda(), mint, tokenProgram: mi.owner, program: E.programId, programData })
+      .rpc();
+    log(`egg shop initialized: ${whole.toLocaleString()} ORM per egg, admin = vault ${vault.toBase58()}: ${sig}`);
+    state.eggsInit = true;
+    save();
+    break;
+  }
+
+  case "eggs-authority": {
+    if (!state.eggsInit) throw new Error("run eggs-init first (initialize needs the deploy wallet as upgrade authority)");
+    await assertVault();
+    const out = solanaCli(["program", "set-upgrade-authority", "2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB", "--new-upgrade-authority", need("vault"), "--skip-new-upgrade-authority-signer-check"]);
+    log(out.trim());
+    state.eggsAuthority = need("vault");
+    save();
+    break;
+  }
+
+  case "eggs-price-propose":
+  case "eggs-pause-propose": {
+    const { eggProgram, shopPda } = await import("../src/eggs.ts");
+    const E = eggProgram(connection);
+    const vault = new PublicKey(need("vault"));
+    let ix: TransactionInstruction;
+    let memo: string;
+    if (step === "eggs-price-propose") {
+      if (!values.price) throw new Error("--price <whole ORM per egg> required");
+      const s: any = await E.account.shop.fetch(shopPda());
+      const dec = (await connection.getAccountInfo(s.mint))!.data[44];
+      ix = await E.methods.setPrice(new BN((BigInt(values.price) * 10n ** BigInt(dec)).toString())).accountsPartial({ shop: shopPda(), admin: vault }).instruction();
+      memo = `Egg price → ${values.price} ORM`;
+    } else {
+      if (values.paused !== "true" && values.paused !== "false") throw new Error("--paused true|false required");
+      ix = await E.methods.setPaused(values.paused === "true").accountsPartial({ shop: shopPda(), admin: vault }).instruction();
+      memo = `Egg sale ${values.paused === "true" ? "paused" : "resumed"}`;
+    }
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo });
+    state.eggsTx = index.toString();
+    save();
+    log(`proposal #${index}: ${memo} → approve in Squads, wait the time lock, then launch.ts eggs-execute`);
+    break;
+  }
+
+  case "eggs-execute": {
+    const multisigPda = new PublicKey(need("multisig"));
+    const index = BigInt(need("eggsTx"));
+    const status = await sq.proposalStatus(connection, multisigPda, index);
+    if (status !== "Approved") throw new Error(`proposal #${index} is ${status}`);
+    log(`executed: ${await sq.execute(connection, launcher, multisigPda, index)}`);
+    break;
+  }
+
   case "guardian-test": {
     // harmless rehearsal of the emergency path: a memo-only guardian proposal (changes nothing)
     const gms = new PublicKey(need("guardianMultisig"));
@@ -294,7 +364,7 @@ switch (step) {
   case "approve": {
     const multisigPda = new PublicKey(need("multisig"));
     // default: the NEWEST launch proposal (coin → handover → time lock), never a stale one
-    const latest = ["finalizeTx", "setRolesTx", "locksUpgradeTx", "timelockTx", "handoverTx", "coinTx"]
+    const latest = ["eggsTx", "finalizeTx", "setRolesTx", "locksUpgradeTx", "timelockTx", "handoverTx", "coinTx"]
       .map((k) => state[k]).filter(Boolean).map(BigInt).sort((a, b) => (a > b ? -1 : 1))[0];
     if (!positionals[1] && !latest) throw new Error("no proposal yet - run a *-propose step first");
     const index = BigInt(positionals[1] ?? latest);

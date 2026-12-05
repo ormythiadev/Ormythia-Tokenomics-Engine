@@ -9,6 +9,7 @@ skip-lint = false
 [programs.localnet]
 buyback_splitter = "3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT"
 token_locks = "3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"
+egg_shop = "2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB"
 
 [provider]
 cluster = "localnet"

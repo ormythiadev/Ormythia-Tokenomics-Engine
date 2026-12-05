@@ -100,6 +100,22 @@ expect(
   `token_locks upgrade authority is ${locks.authority}${multisigVault ? `, expected the multisig vault ${multisigVault}` : ""}`,
 );
 now.token_locks = locks;
+// Egg shop (if deployed): upgradeable only by the multisig vault (or frozen), shop admin = vault
+{
+  const EGG = new PublicKey("2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB");
+  if (await connection.getAccountInfo(EGG)) {
+    const eggs = await programInfo(EGG);
+    expect(eggs.authority === "none (immutable)" || (!!multisigVault && eggs.authority === multisigVault), `egg_shop: upgradeable only by the multisig vault (${eggs.authority})`, `egg_shop upgrade authority is ${eggs.authority}${multisigVault ? `, expected the multisig vault ${multisigVault}` : ""}`);
+    const shop = await connection.getAccountInfo(PublicKey.findProgramAddressSync([Buffer.from("shop")], EGG)[0]);
+    if (shop && multisigVault) {
+      const admin = new PublicKey(shop.data.subarray(8, 40)).toBase58();
+      expect(admin === multisigVault, "egg shop admin = multisig vault", `EGG SHOP ADMIN is ${admin}, expected the multisig vault`);
+    }
+    const was = prev.programs?.egg_shop;
+    if (was) expect(was.slot === eggs.slot, "egg_shop: not upgraded", `egg_shop WAS UPGRADED (slot ${was.slot} → ${eggs.slot})`);
+    now.egg_shop = eggs;
+  }
+}
 {
   const was = prev.programs?.token_locks;
   if (was) expect(was.slot === locks.slot, "token_locks: not upgraded", `token_locks WAS UPGRADED (slot ${was.slot} → ${locks.slot}) — check the treasury rules and the multisig proposal that did it`);

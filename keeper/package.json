@@ -6,7 +6,7 @@
   "scripts": {
     "test": "node --test test/",
     "typecheck": "tsc --noEmit",
-    "sync-idl": "cp ../target/idl/buyback_splitter.json ../target/idl/token_locks.json ../idls/",
+    "sync-idl": "cp ../target/idl/buyback_splitter.json ../target/idl/token_locks.json ../target/idl/egg_shop.json ../idls/",
     "setup": "node scripts/setup.ts",
     "crank": "node scripts/crank.ts",
     "weekly": "node scripts/weekly.ts",
