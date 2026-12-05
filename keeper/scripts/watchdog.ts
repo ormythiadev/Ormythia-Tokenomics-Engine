@@ -221,7 +221,10 @@ try {
   const tpW = await tpo(connection, mint);
   if (!process.env.SQUADS_VAULT && process.env.EXPECTED_MULTISIG) process.env.SQUADS_VAULT = process.env.EXPECTED_MULTISIG;
   const requiredExcluded = [...rewardExclusions(P, mint, tpW, undefined), ...(process.env.REQUIRED_EXCLUDED ?? "").split(",").map((x) => x.trim()).filter(Boolean)];
-  const supplyInfo = (await connection.getTokenSupply(mint, "confirmed")).value;
+  // read supply/decimals from the mint account itself (getTokenSupply is an "indexed" call some
+  // free RPCs refuse); same layout in SPL Token and Token-2022: supply u64 @36, decimals u8 @44
+  const mintData = (await connection.getAccountInfo(mint, "confirmed"))!.data;
+  const supplyInfo = { amount: mintData.readBigUInt64LE(36).toString(), decimals: mintData[44] };
   const supply = BigInt(supplyInfo.amount);
   const minHoldingRaw = BigInt(Math.round(Number(process.env.DAILY_MIN_HOLDING_TOKENS || "1000") * 10 ** supplyInfo.decimals));
   const minSolPayout = BigInt(Math.round(Number(process.env.HOURLY_MIN_SOL || "0.001") * 1e9));
