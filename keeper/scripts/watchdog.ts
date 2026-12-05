@@ -166,8 +166,23 @@ try {
   const { recomputeDaily, recomputeWeekly, recomputeHourly, checkCarryChain } = await import("../src/recompute.ts");
   const { KIND_NAMES, KIND_HOURLY, KIND_DAILY, KIND_WEEKLY, rewardExclusions, tokenProgramOf: tpo } = await import("../src/chain.ts");
   const nowTs = Math.floor(Date.now() / 1000);
-  const dists: any[] = await (tokenomics.account as any).distribution.all();
   const cfgW: any = await (tokenomics.account as any).config.fetch(P.config);
+  // Look up recent roots directly by address (no "list all accounts" call, which many RPC
+  // providers' free tiers refuse): the last epochs of each kind that can still be open.
+  const RECENT = [14, 35, 4]; // weekly (90-day window ≈ 13 roots), daily (30-day window), hourly (veto window only)
+  const want: { kind: number; epoch: bigint; pda: PublicKey }[] = [];
+  for (let k = 0; k < 3; k++) {
+    const last = BigInt(cfgW.lastEpoch[k].toString());
+    for (let e = last; e >= 1n && e > last - BigInt(RECENT[k]); e--) want.push({ kind: k, epoch: e, pda: P.distribution(k, e) });
+  }
+  const dists: any[] = [];
+  for (let i = 0; i < want.length; i += 100) {
+    const chunk = want.slice(i, i + 100);
+    const infos = await connection.getMultipleAccountsInfo(chunk.map((w) => w.pda), "confirmed");
+    infos.forEach((info, j) => {
+      if (info) dists.push({ publicKey: chunk[j].pda, account: (tokenomics.coder.accounts as any).decode("distribution", info.data) });
+    });
+  }
   const challenge = (k: number) => Number(cfgW.params.challengePeriod[k]);
   // data files come from a publisher-chosen URI: only ipfs:// / ar:// / https:// (plain http only for
   // a local test chain), no redirects, at most MAX_DATA_FILE_BYTES, retried on transient errors

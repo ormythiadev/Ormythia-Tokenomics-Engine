@@ -101,8 +101,10 @@ async function createGuardian(voters: PublicKey[]) {
 function solanaCli(args: string[]): string {
   const dir = mkdtempSync(`${tmpdir()}/sol-`);
   try {
-    writeFileSync(`${dir}/config.yml`, `json_rpc_url: "${connection.rpcEndpoint}"\nkeypair_path: "${process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`}"\ncommitment: confirmed\n`, { mode: 0o600 });
-    return execFileSync("solana", [...args, "-C", `${dir}/config.yml`], { encoding: "utf8" });
+    // the CLI only reads keypair_path from a complete config file, so pass the signer with -k too
+    const kp = process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`;
+    writeFileSync(`${dir}/config.yml`, `---\njson_rpc_url: "${connection.rpcEndpoint}"\nwebsocket_url: ""\nkeypair_path: "${kp}"\naddress_labels: {}\ncommitment: confirmed\n`, { mode: 0o600 });
+    return execFileSync("solana", [...args, "-C", `${dir}/config.yml`, "-k", kp], { encoding: "utf8" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

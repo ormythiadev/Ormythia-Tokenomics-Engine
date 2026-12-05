@@ -58,9 +58,23 @@ export async function nextTransactionIndex(connection: Connection, multisigPda: 
 
 /** Creates an address lookup table holding `keys` (needed when a vault tx touches many accounts). */
 export async function createLookupTable(connection: Connection, payer: Keypair, keys: PublicKey[]): Promise<AddressLookupTableAccount> {
-  const slot = await connection.getSlot("finalized");
-  const [createIx, table] = AddressLookupTableProgram.createLookupTable({ authority: payer.publicKey, payer: payer.publicKey, recentSlot: slot });
-  await sendV0(connection, payer, [createIx]);
+  // The table's "recent slot" must be one every RPC node already knows (load-balanced RPCs can
+  // report a slot another node hasn't seen yet): use a slot a little behind finalized, and retry
+  // with a fresh one if the network still says "not a recent slot".
+  let table: PublicKey | undefined;
+  for (let attempt = 0; ; attempt++) {
+    const slot = (await connection.getSlot("finalized")) - 20;
+    const [createIx, t] = AddressLookupTableProgram.createLookupTable({ authority: payer.publicKey, payer: payer.publicKey, recentSlot: slot });
+    try {
+      await sendV0(connection, payer, [createIx]);
+      table = t;
+      break;
+    } catch (e) {
+      const msg = String((e as Error).message) + JSON.stringify((e as any)?.transactionLogs ?? (e as any)?.logs ?? "");
+      if (attempt >= 4 || !/not a recent slot|InvalidInstructionData|Blockhash not found/i.test(msg)) throw e;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
   for (let i = 0; i < keys.length; i += 25) {
     await sendV0(connection, payer, [
       AddressLookupTableProgram.extendLookupTable({ lookupTable: table, authority: payer.publicKey, payer: payer.publicKey, addresses: keys.slice(i, i + 25) }),
