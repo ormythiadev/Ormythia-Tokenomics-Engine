@@ -12,8 +12,5 @@
   ],
   "source_code": "https://github.com/ormythiadev/Ormythia-Tokenomics-Engine",
   "source_release": "v1.0.0",
-  "source_revision": "<git commit hash of the audited + deployed build>",
-  "auditors": [
-    "<audit firm name, once audited — otherwise remove this field>"
-  ]
+  "source_revision": "16ed610a95508647895e77388060e2d8daa2de8d"
 }
