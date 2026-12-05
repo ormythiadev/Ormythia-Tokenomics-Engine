@@ -438,8 +438,9 @@ test("watchdog recompute: hourly payouts must follow exactly from the scores in 
       carriedIn: { [wallet(3)]: "400000" },
       scores: sc.map((s) => ({ ...s, twab: s.twab.toString(), endBalance: s.endBalance.toString() })),
     });
-  const o = { minSolPayout: p.minSolPayout, botTopUpMax: 50_000_000n };
+  const o = { minSolPayout: p.minSolPayout, botTopUpMax: 50_000_000n, botKeys: [wallet(50)] };
   assert.deepEqual(recomputeHourly(file(payouts), o), [], "the honest root recomputes exactly");
+  assert.ok(recomputeHourly(file(payouts), { ...o, botKeys: [wallet(51)] }).some((i) => /not the on-chain keeper or publisher/.test(i)), "top-ups only to the real bots");
   // an extra wallet that isn't scored, or a shifted amount, is caught
   assert.ok(recomputeHourly(file([...payouts, { claimant: wallet(9), sol: 1_000_000n, tokens: 0n }]), o).length > 0);
   const shifted = payouts.map((x, i) => (i === 0 ? { ...x, sol: x.sol + 1000n } : i === 1 ? { ...x, sol: x.sol - 1000n } : x));

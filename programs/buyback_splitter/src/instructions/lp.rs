@@ -265,6 +265,10 @@ pub fn deposit_lp_and_burn<'info>(
         vault_ai.lamports() >= Rent::get()?.minimum_balance(vault_ai.data_len()),
         TokenomicsError::RouterMisbehaved
     );
+    require!(
+        *vault_ai.owner == anchor_lang::system_program::ID && vault_ai.data_len() == 0,
+        TokenomicsError::RouterMisbehaved
+    );
     let base_spent = pre_base.saturating_sub(a.lp_token.amount);
     let quote_spent = pre_quote.saturating_sub(a.lp_wsol.amount);
     require!(

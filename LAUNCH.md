@@ -55,24 +55,26 @@ Squads charges no multisig creation fee (checked on mainnet).
 
 1. **Back up the deploy keypair** offline (a USB copy of `~/.config/solana/id.json`). It is also in your encrypted vault. Once the backup is confirmed, the plain file can be deleted; sign with `vault.ts launch` / `vault.ts solana`. Losing the key before step 4 (`treasury`) means a different treasury address.
 2. **Start from a fresh state file**: move any old `keeper/launch-state.mainnet-beta.json` (e.g. from a rehearsal) out of the way. The launch steps refuse a multisig or vault that doesn't exist on the cluster, but a clean start avoids confusion.
-3. **Set your own Helius key for the launch laptop** (`vault.ts set HELIUS_LAUNCH_API_KEY`). Without it the launch role falls back to the keeper's key, which you IP-lock to the keeper server — then emergency guardian commands from the laptop would fail exactly when you need them. Rehearse one guardian proposal end to end (propose → approve in Squads → execute) before funding.
+3. **Set your own Helius key for the launch laptop** (`vault.ts set HELIUS_LAUNCH_API_KEY`). Without it the launch role falls back to the keeper's key, which you IP-lock to the keeper server — then emergency guardian commands from the laptop would fail exactly when you need them. Then rehearse the emergency path: do Step 2 (`multisig`, which also creates the guardian) the day before launch and run `guardian-test` (see "Emergency" below).
 4. Multisig = **2-of-3**: deploy `Evic8y…`, dev `DkUoDn…RXAFy` and the third wallet `CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR` (already set in `keeper/launch.config.json`). Keep ~0.05 SOL in each member wallet for fees.
-5. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The bot keys come from your **vault**: `vault.ts bootstrap` creates `KEYPAIR_KEEPER` / `KEYPAIR_PUBLISHER` once and prints their addresses, and `server-push` installs exactly those keys on the servers. Put the printed addresses in `launch.config.json` → `bots` (preflight, run through the vault, checks they match). (Any key the installer generated on a server before `server-push` is replaced.) on their own servers; put the printed addresses in `launch.config.json` → `bots`.
+5. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The bot keys come from your **vault**: `vault.ts bootstrap` creates `KEYPAIR_KEEPER` / `KEYPAIR_PUBLISHER` once and prints their addresses, and `server-push` installs exactly those keys on the servers. Put the printed addresses in `launch.config.json` → `bots` (preflight, run through the vault, checks they match). (Any key the installer generated on a server before `server-push` is replaced.)
 6. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
-7. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). Anchor uploads it on-chain with `anchor program deploy --security-metadata`.
-8. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on security.json placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
+7. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). It is not uploaded by the plain `solana program deploy` in Step 1; publish it with the repo (and, if you want it on-chain too, deploy with `anchor program deploy --security-metadata` instead).
+8. Fill the placeholders in `keeper/launch.config.json` (coin name / symbol / metadataUri, bot addresses), then run preflight **through the vault** (it needs the vault's bot keys and your launch RPC key):
    ```bash
-   export RPC_URL=<paid mainnet RPC> KEYPAIR=~/.config/solana/id.json
+   node scripts/vault.ts run --role launch --keypair DEPLOY -- node scripts/launch.ts preflight --config launch.config.json
    ```
+   It refuses on placeholders, a `security.json` with placeholders, bot addresses that differ from the vault's keys, a missing `HELIUS_LAUNCH_API_KEY`, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Every `launch.ts` step below runs the same way (`vault.ts run --role launch --keypair DEPLOY -- node scripts/launch.ts <step> …`).
 9. Re-run the checks on the final build: `cargo test`, `npm test`, `scripts/dev/fork-test.ts`, `scripts/dev/fork-graduated-fees.ts`, and `scripts/verify-pumpswap.ts <any graduated mint>`. Get the audit done.
 
 ## Step 1 — deploy the programs (deploy wallet)
 
 ```bash
 anchor build --verifiable
-solana program deploy -u mainnet-beta --program-id target/deploy/token_locks-keypair.json target/deploy/token_locks.so
-solana program deploy -u mainnet-beta --program-id target/deploy/buyback_splitter-keypair.json target/deploy/buyback_splitter.so
+node scripts/vault.ts solana program deploy --program-id target/deploy/token_locks-keypair.json target/deploy/token_locks.so
+node scripts/vault.ts solana program deploy --program-id target/deploy/buyback_splitter-keypair.json target/deploy/buyback_splitter.so
 ```
+(`vault.ts solana` signs with the vault's deploy key and uses your launch Helius RPC — don't add `-u mainnet-beta`, which would switch to the slow public RPC.) Deploy on launch day and continue straight through Step 4: until `program-authority` the deploy key alone can upgrade the programs, and until `handover-execute` it is the program admin.
 Program IDs stay `3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE` and `3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT`; the revenue PDA is `7MNSsXvw7ptJJUVcfHKupjhoKxkFuE6sGvoJfyCkN1cs`.
 
 ## Step 2 — create the multisig
@@ -194,7 +196,7 @@ No time lock applies. For a stolen keeper: `guardian-disable --role keeper`. For
 
 Afterwards fix the cause and set new bot keys through the main multisig (48h): `launch.ts set-roles-propose --publisher <new key>` → approve → `set-roles-execute`. Note: after an hourly root is revoked, the next hourly root's carry-over can't be chained to it (the account is gone), so the watchdog may flag that one root's carry-over — expected after a revoke; check the amounts by hand.
 
-**Rehearse this before launch day's funding:** right after `launch.ts multisig`, run `launch.ts guardian-test` (a memo-only guardian proposal that changes nothing), approve it from a **hardware-wallet** member in app.squads.so, and `guardian-execute` it. That proves the laptop's RPC key, the guardian and the approval path all work before anything is at stake. The proposal pins the current keys, so it fails instead of overriding a change the guardian makes meanwhile.
+**Rehearse this before launch day's funding:** right after `launch.ts multisig`, run `launch.ts guardian-test` (a memo-only guardian proposal that changes nothing), approve it from a **hardware-wallet** member in app.squads.so, and `guardian-execute` it. That proves the laptop's RPC key, the guardian and the approval path all work before anything is at stake.
 
 Keep the publisher key on a different machine from the deploy key and from `DkUoDn…`, and keep only fee SOL in it.
 

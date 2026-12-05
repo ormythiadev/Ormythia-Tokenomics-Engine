@@ -89,14 +89,15 @@ The bots use Helius's `getPriorityFeeEstimate` automatically on a Helius URL. Th
    ```
    Then re-run the installer on each server. It gives each key to its bot's user, and the installer's own key generation is skipped because a key is now present.
    ```bash
-   ssh ormythia-keeper 'bash install.sh keeper'
-   ssh ormythia-publisher 'bash install.sh publisher watchdog'
+   ssh ormythia-keeper "REF=$REF bash install.sh keeper"
+   ssh ormythia-publisher "REF=$REF bash install.sh publisher"
+   ssh <watchdog host> "REF=$REF bash install.sh watchdog"     # separate server recommended (row C above)
    ```
 6. **Lock the Helius keys:** in the Helius dashboard, set the *keeper* key's **Allowed IPs** to the keeper server's IP and the *publisher* key's to the publisher server's IP. The *launch* key stays usable from your own computer.
 
 ## 3. Fund
 
-Your bot addresses are in `node scripts/vault.ts list`, and already in `launch.config.json`. Fund the keeper with ≥ 2 SOL and the publisher with ≥ 0.5 SOL before launch; `launch.ts preflight` checks this. Watchdog alerts are optional for now. Later, run `node scripts/vault.ts set ALERT_WEBHOOK_URL`, then repeat step 5.
+Your bot addresses are in `node scripts/vault.ts list`, and already in `launch.config.json`. Fund the keeper with ≥ 2 SOL and the publisher with ≥ 0.5 SOL before launch; `launch.ts preflight` checks this. The watchdog needs its alert webhook (`ALERT_WEBHOOK_URL`, its timer stays off without it); also create a free healthchecks.io check and set `HEARTBEAT_URL`, so you're told if the watchdog itself stops. Later, run `node scripts/vault.ts set ALERT_WEBHOOK_URL`, then repeat step 5.
 
 ## 4. Check before turning on
 

@@ -240,6 +240,8 @@ switch (step) {
   }
 
   case "coin-propose": {
+    // one coin only: a second proposal would mint a DIFFERENT coin and could be approved by mistake
+    if (state.coinTx) throw new Error(`a coin proposal already exists (#${state.coinTx}, mint ${state.mint}) — approve and execute that one`);
     const multisigPda = new PublicKey(need("multisig"));
     const vault = new PublicKey(need("vault"));
     const index = await sq.nextTransactionIndex(connection, multisigPda);
@@ -315,9 +317,12 @@ switch (step) {
     const multisigPda = new PublicKey(need("multisig"));
     const index = BigInt(need("coinTx"));
     const status = await sq.proposalStatus(connection, multisigPda, index);
-    if (status !== "Approved") throw new Error(`proposal #${index} is ${status}; needs approval first`);
-    const sig = await sq.execute(connection, launcher, multisigPda, index);
-    log(`coin minted + fee lock set: ${sig}`);
+    // safe to re-run: if it already executed (e.g. the check below failed on an RPC error), just verify
+    if (status === "Executed") log(`proposal #${index} already executed — verifying`);
+    else {
+      if (status !== "Approved") throw new Error(`proposal #${index} is ${status}; needs approval first`);
+      log(`coin minted + fee lock set: ${await sq.execute(connection, launcher, multisigPda, index)}`);
+    }
     const fees: any = new Program(idl("pump_fees"), provider);
     const sc = await fees.account.sharingConfig.fetch(sharingConfigOf(new PublicKey(need("mint"))), "confirmed");
     log(`fee sharing: ${sc.shareholders.map((s: any) => `${s.address.toBase58()}:${s.shareBps}`).join(", ")}  admin_revoked=${sc.adminRevoked}`);

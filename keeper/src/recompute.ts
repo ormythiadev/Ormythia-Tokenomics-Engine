@@ -140,7 +140,7 @@ export function checkCarryChain(file: DistributionFile, previous: DistributionFi
  * bracket, capped shares, carry-over paid first, minimum payout). The scores themselves are then
  * checked against on-chain balances by the watchdog, so a payout to a wallet needs a real holding.
  */
-export function recomputeHourly(file: DistributionFile, o: { minSolPayout: bigint; botTopUpMax: bigint }): string[] {
+export function recomputeHourly(file: DistributionFile, o: { minSolPayout: bigint; botTopUpMax: bigint; botKeys: string[] }): string[] {
   const p: any = (file as any).params ?? {};
   const scores: any[] = p.scores ?? [];
   const issues: string[] = [];
@@ -155,7 +155,10 @@ export function recomputeHourly(file: DistributionFile, o: { minSolPayout: bigin
   if (shares.some((s, i) => Math.abs(s - Number(scores[i].share)) > 1e-9)) return ["scores' shares don't match their weights"];
   const tops: Record<string, string> = p.botTopUps ?? {};
   const topSum = Object.values(tops).reduce((a, v) => a + BigInt(v), 0n);
-  for (const [w, v] of Object.entries(tops)) if (BigInt(v) > o.botTopUpMax) issues.push(`bot top-up to ${w} is ${v}, above the ${o.botTopUpMax} cap`);
+  for (const [w, v] of Object.entries(tops)) {
+    if (!o.botKeys.includes(w)) issues.push(`"bot top-up" to ${w}, which is not the on-chain keeper or publisher`);
+    if (BigInt(v) > o.botTopUpMax) issues.push(`bot top-up to ${w} is ${v}, above the ${o.botTopUpMax} cap`);
+  }
   const carryIn = new Map<string, bigint>(Object.entries(p.carriedIn ?? {}).map(([k, v]) => [k, BigInt(v as string)]));
   const budget = BigInt(p.budget ?? "0") - topSum;
   const { payouts } = payoutsFromShares(scores.map((x, i) => ({ wallet: x.wallet, share: shares[i] })), budget, carryIn, o.minSolPayout);

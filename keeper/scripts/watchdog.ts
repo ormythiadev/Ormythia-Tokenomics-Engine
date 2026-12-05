@@ -296,7 +296,24 @@ if (process.env.MULTISIG) {
         }
         issues.push(...checkCarryChain(file, previous, { epoch, minSolPayout }));
         // the holder payouts must follow exactly from the scores (then the scores are checked on-chain)
-        issues.push(...recomputeHourly(file, { minSolPayout, botTopUpMax: BigInt(Math.round(Number(process.env.BOT_TOPUP_MAX_SOL ?? "0.05") * 1e9)) }));
+        issues.push(...recomputeHourly(file, { minSolPayout, botTopUpMax: BigInt(Math.round(Number(process.env.BOT_TOPUP_MAX_SOL ?? "0.05") * 1e9)), botKeys: [cfgW.keeper.toBase58(), cfgW.publisher.toBase58()] }));
+        // the scores' balances must match the chain: a top payee's end-of-hour balance can't be far
+        // above what it holds now, and its hour-average can't exceed twice its balance (a wallet
+        // can't average more than it ever held; small slack for buys/sells right at the edges)
+        {
+          const sc: any[] = file.params?.scores ?? [];
+          const bySol = [...file.leaves].filter((l: any) => sc.some((x) => x.wallet === l.claimant)).sort((a: any, b: any) => (BigInt(b.sol) > BigInt(a.sol) ? 1 : -1)).slice(0, 10);
+          let inflated = 0;
+          for (const l of bySol) {
+            const x = sc.find((y) => y.wallet === l.claimant);
+            const held = await heldNow(l.claimant);
+            if (held === undefined) continue;
+            const end = BigInt(x.endBalance);
+            const top = end > held ? end : held;
+            if (BigInt(x.twab) > top * 2n || end > held * 10n + 1n) inflated++;
+          }
+          if (inflated >= 2) issues.push(`${inflated} of the top payees have scored balances that don't match what they hold on-chain`);
+        }
         const botKeys = new Set([cfgW.keeper.toBase58(), cfgW.publisher.toBase58()]);
         const carried: Record<string, string> = file.params?.carriedIn ?? {};
         // the SOL paid for THIS hour (beyond verified carry-over) must go to wallets that hold
@@ -306,6 +323,9 @@ if (process.env.MULTISIG) {
         // nothing in the previous hour (the scored set barely changes hour to hour)
         if (previous) {
           const prevScored = new Set<string>((previous.params?.scores ?? []).map((x: any) => x.wallet));
+          // honest holders silently left out: the scored set can't collapse from one hour to the next
+          const nowScored = (file.params?.scores ?? []).length;
+          if (prevScored.size >= 10 && nowScored * 2 < prevScored.size) issues.push(`only ${nowScored} wallets scored this hour vs ${prevScored.size} the previous hour — holders may have been left out`);
           if (prevScored.size >= 30) {
             const freshSol = fresh.reduce((a: bigint, l: any) => a + BigInt(l.sol), 0n);
             const newSol = fresh.filter((l: any) => !prevScored.has(l.claimant)).reduce((a: bigint, l: any) => a + BigInt(l.sol), 0n);
@@ -434,6 +454,10 @@ if (alerts.length && process.env.ALERT_WEBHOOK_URL) {
       });
   }
 }
+// External dead-man's switch (e.g. a free healthchecks.io check): pinged every run, with /fail
+// when there are alerts. If pings stop — server down, timer broken — that service alerts you.
+if (process.env.HEARTBEAT_URL)
+  await fetch(`${process.env.HEARTBEAT_URL.replace(/\/$/, "")}${alerts.length ? "/fail" : ""}`, { signal: AbortSignal.timeout(10_000) }).catch(() => {});
 // Advance the baseline (program slots/authorities, buyback totals) only once the alerts reached
 // someone; otherwise the next run sees the same change and alerts again.
 if (delivered) {

@@ -36,7 +36,9 @@ if (!config.graduated && !config.params.allowPreGraduationBuyback) {
 }
 const available = (await spendableLamports(connection, P.buyback)) + BigInt((await connection.getTokenAccountBalance(wsolAta(P.buyback)).catch(() => ({ value: { amount: "0" } }))).value.amount);
 const cap = BigInt(config.params.maxSwapLamports.toString());
-let amount = values.lamports ? BigInt(values.lamports) : available;
+// keep 0.01 SOL of headroom in the vault, in case a route needs the vault to pay for an account
+const HEADROOM = 10_000_000n;
+let amount = values.lamports ? BigInt(values.lamports) : available > HEADROOM ? available - HEADROOM : 0n;
 if (amount > cap) amount = cap;
 if (amount > available) amount = available;
 if (config.graduated) {

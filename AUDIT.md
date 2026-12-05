@@ -228,3 +228,20 @@ Three reviews of the public commit `4029b62` plus all fork tests (Fork A incl. t
 | A router/deposit could leave a vault below rent-exemption | Low (on-chain) | Post-CPI check: vault ≥ rent minimum |
 | `set_roles` checked both keys even when only one changes | Info (on-chain) | Only a changing key must match its expected value. Test: `set_roles_checks_only_the_changing_key` |
 | Small items | Low | `AlreadyClaimed` races aren't failures; lost carry file still chains from epoch − 1; mint authority, MintCloseAuthority and InterestBearing mints refused; burn address excluded; localhost http only on a local RPC; error text truncated; NFT-reserve power disclosed; revoke → next-root carry note documented; stale doc lines fixed |
+
+## Fourth independent AI review (2026-12-05) and fixes
+
+Reviews of the public commit `f6038fe`: on-chain verdict **"Go — no fund-moving or bricking bugs"**; launch go/no-go "no-go today, go once three items are done (each under an hour)". (The bots/watchdog review was cut short by a usage limit and is re-run separately.) All fork tests passed on `f6038fe` (Fork A with the rent-floor check, the 2-of-3 multisig, Fork B's real fee path and exact split).
+
+| Finding | Severity | Fix |
+|---|---|---|
+| Hourly check could still be fooled: arbitrary wallets listed as "bot top-ups"; inflated TWAB on real wallets; honest holders silently left out | High | Top-ups only to the on-chain keeper / publisher; top payees' scored end balance and TWAB must match what they hold on-chain (≥ 2 mismatches alert); a scored set that halves from one hour to the next alerts |
+| Watchdog next to the publisher key; a missing heartbeat noticed only after a day | High | External dead-man's switch (`HEARTBEAT_URL`, e.g. a free healthchecks.io check pinged every run, `/fail` on alerts); runbook installs the watchdog on its own host (row C) |
+| `coin-execute` not re-runnable after a failed check; `coin-propose` could create a second coin | Medium | `coin-execute` verifies an already-executed proposal; `coin-propose` refuses when one exists |
+| Watchdog template re-enabled the 25 % share cap | Medium | Template sets `MAX_LEAF_SHARE_BPS=10000` |
+| `init` accepted leftover in-range `MAX_SWAP_LAMPORTS` / `MAX_SLIPPAGE_BPS` | Medium | Any of the permanent-param variables set in the environment is refused (unless `ALLOW_CUSTOM_PARAMS=1`) |
+| A router path could assign/allocate the vault while keeping its lamports | Low (on-chain) | Post-CPI: the vault must still be a system-owned, zero-data account (swap and LP paths) |
+| Keeper swapped the vault down to exactly rent | Low | 0.01 SOL headroom |
+| Runbook: preflight not via the vault; `-u mainnet-beta` bypassing the Helius key; `security.json` upload claim; rehearsal ordering; installs without `REF`; "alerts optional" | Low (docs) | Corrected |
+
+Accepted: `max_slippage_bps` is permanent — the launch uses 300 bps (PumpSwap's fee is ~1.25 %); if Pump ever raised its fee above that margin, buybacks would pause and the SOL would stay safely in the vaults.
