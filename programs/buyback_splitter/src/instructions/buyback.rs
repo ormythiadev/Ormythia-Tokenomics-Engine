@@ -314,6 +314,11 @@ pub fn guarded_router_swap<'info>(
         vault_ai.lamports() + MAX_ROUTER_LAMPORT_SPEND >= pre_lamports,
         TokenomicsError::RouterMisbehaved
     );
+    // and never below rent-exemption (a deallocated vault would make later splits fail)
+    require!(
+        vault_ai.lamports() >= Rent::get()?.minimum_balance(vault_ai.data_len()),
+        TokenomicsError::RouterMisbehaved
+    );
     let sol_spent = pre_wsol
         .checked_sub(wsol_acc.amount)
         .ok_or(TokenomicsError::RouterMisbehaved)?;

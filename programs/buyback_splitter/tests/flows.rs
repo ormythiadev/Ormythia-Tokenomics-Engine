@@ -2058,3 +2058,39 @@ fn revoke_after_disabling_publisher_keeps_the_cadence() {
         "no fast retry after an emergency revoke"
     );
 }
+
+/// set_roles only checks the key that changes: rotating the keeper still works after the guardian
+/// disabled the publisher, but re-enabling the publisher from a stale proposal does not.
+#[test]
+fn set_roles_checks_only_the_changing_key() {
+    let mut env = Env::new();
+    env.initialize();
+    let (guardian, admin) = (env.guardian.insecure_clone(), env.admin.insecure_clone());
+    let (k, p) = (env.keeper.pubkey(), env.publisher.pubkey());
+    env.send(&[guardian_ix(&guardian.pubkey(), 1)], &[&guardian])
+        .unwrap();
+    let new_keeper = Keypair::new().pubkey();
+    // publisher stays disabled (default → default): not checked; keeper changes with the right expectation
+    let rotate = buyback_splitter::instruction::SetRoles {
+        expected_keeper: k,
+        keeper: new_keeper,
+        expected_publisher: p,
+        publisher: Pubkey::default(),
+    }
+    .data();
+    env.send(&[admin_ix(&admin.pubkey(), rotate)], &[&admin])
+        .unwrap();
+    assert_eq!(env.config().keeper, new_keeper);
+    // a stale proposal that would turn the disabled publisher back on is refused
+    let stale = buyback_splitter::instruction::SetRoles {
+        expected_keeper: new_keeper,
+        keeper: new_keeper,
+        expected_publisher: p,
+        publisher: p,
+    }
+    .data();
+    let e = env
+        .send(&[admin_ix(&admin.pubkey(), stale)], &[&admin])
+        .unwrap_err();
+    assert!(e.contains("RoleChanged"), "{e}");
+}

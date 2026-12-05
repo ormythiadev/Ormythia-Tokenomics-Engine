@@ -12,7 +12,7 @@ EnvironmentFile=/etc/tokenomics/publisher.env
 Environment=DATA_DIR=/var/lib/tokenomics/publisher/data
 WorkingDirectory=/var/lib/tokenomics/publisher
 ExecStart=/usr/bin/node /opt/tokenomics/keeper/scripts/hourly.ts
-TimeoutStartSec=3000
+TimeoutStartSec=5400
 ReadWritePaths=/var/lib/tokenomics/publisher
 NoNewPrivileges=yes
 ProtectSystem=strict

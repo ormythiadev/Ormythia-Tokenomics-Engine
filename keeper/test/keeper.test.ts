@@ -416,3 +416,35 @@ test("watchdog carry chain: must chain from epoch − 1; accrual bounded by the 
   assert.ok(checkCarryChain(inflated, prev, { epoch: 5n, minSolPayout: 1_000_000n }).some((i) => /accrued/.test(i)), "accrual above min × empty hours is flagged");
   assert.ok(checkCarryChain(buildDistribution(2, 5n, [{ claimant: wallet(3), sol: 1n, tokens: 0n }], { epochStart: 7200, carriedFromEpoch: "4", emptyHours: 50 }), prev, { epoch: 5n, minSolPayout: 1n }).some((i) => /empty hours/.test(i)));
 });
+
+test("watchdog recompute: hourly payouts must follow exactly from the scores in the file", async () => {
+  const { recomputeHourly } = await import("../src/recompute.ts");
+  const end = 2_000_000_000;
+  const events = [
+    { wallet: wallet(1), ts: end - 200 * 86_400, balance: 5_000_000n },
+    { wallet: wallet(2), ts: end - 40 * 86_400, balance: 3_000_000n },
+    { wallet: wallet(3), ts: end - 86_400, balance: 2_000_000n },
+  ];
+  const p: HourlyParams = { ...DEFAULT_HOURLY, epochStart: end - 3600, epochEnd: end, minTwab: 0n, excluded: [] };
+  const budget = 3_000_000_000n;
+  const top = 50_000_000n;
+  const carryIn = new Map([[wallet(3), 400_000n]]);
+  const { scored, payouts } = hourlyPayouts(events, p, budget - top, carryIn);
+  const file = (pay: { claimant: string; sol: bigint; tokens: bigint }[], sc = scored) =>
+    buildDistribution(2, 7n, [{ claimant: wallet(50), sol: top, tokens: 0n }, ...pay], {
+      maxShareBps: p.maxShareBps,
+      budget: budget.toString(),
+      botTopUps: { [wallet(50)]: top.toString() },
+      carriedIn: { [wallet(3)]: "400000" },
+      scores: sc.map((s) => ({ ...s, twab: s.twab.toString(), endBalance: s.endBalance.toString() })),
+    });
+  const o = { minSolPayout: p.minSolPayout, botTopUpMax: 50_000_000n };
+  assert.deepEqual(recomputeHourly(file(payouts), o), [], "the honest root recomputes exactly");
+  // an extra wallet that isn't scored, or a shifted amount, is caught
+  assert.ok(recomputeHourly(file([...payouts, { claimant: wallet(9), sol: 1_000_000n, tokens: 0n }]), o).length > 0);
+  const shifted = payouts.map((x, i) => (i === 0 ? { ...x, sol: x.sol + 1000n } : i === 1 ? { ...x, sol: x.sol - 1000n } : x));
+  assert.ok(recomputeHourly(file(shifted), o).some((i) => /recomputation gives/.test(i)));
+  // inflating a score's weight without its TWAB is caught
+  const fake = scored.map((s, i) => (i === 2 ? { ...s, weight: s.weight * 10 } : s));
+  assert.ok(recomputeHourly(file(payouts, fake), o).some((i) => /weight/.test(i)));
+});

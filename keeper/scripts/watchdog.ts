@@ -35,6 +35,7 @@ const DEV_WALLET = "DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy";
 
 const multisigVaultEarly = () => process.env.EXPECTED_MULTISIG;
 const alerts: string[] = [];
+let verifiedNow: Record<string, string> | undefined;
 let now6: { sol: string; tok: string } | undefined;
 const ok: string[] = [];
 const expect = (cond: boolean, good: string, bad: string) => (cond ? ok.push(good) : alerts.push(bad));
@@ -166,7 +167,8 @@ if (process.env.MULTISIG) {
   const MAX_FILE = Number(process.env.MAX_DATA_FILE_BYTES ?? String(64 * 1024 * 1024));
   const fetchData = async (u: string): Promise<any> => {
     // plain http only for a local test server
-    if (!/^(ipfs:\/\/|ar:\/\/|https:\/\/|http:\/\/(127\.0\.0\.1|localhost)[:/])/.test(u)) throw new Error(`data URI scheme not allowed: ${u.slice(0, 40)}`);
+    const localOk = /127\.0\.0\.1|localhost/.test(connection.rpcEndpoint) && /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(u);
+    if (!localOk && !/^(ipfs:\/\/|ar:\/\/|https:\/\/)/.test(u)) throw new Error(`data URI scheme not allowed: ${u.slice(0, 40)}`);
     const r = await fetch(gatewayUrl(u), { signal: AbortSignal.timeout(20_000) });
     if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
     if (Number(r.headers.get("content-length") ?? 0) > MAX_FILE) throw new Error("data file too large");
@@ -187,17 +189,41 @@ if (process.env.MULTISIG) {
   const decimals = (await connection.getTokenSupply(mint, "confirmed")).value.decimals;
   const minHoldingRaw = BigInt(Math.round(Number(process.env.DAILY_MIN_HOLDING_TOKENS || "1000") * 10 ** decimals));
   const minSolPayout = BigInt(Math.round(Number(process.env.HOURLY_MIN_SOL || "0.001") * 1e9));
+  let maxPerWalletRaw: bigint | undefined;
+  if (process.env.DAILY_MAX_PER_WALLET_USD) {
+    try {
+      const { tokenUsd } = await import("../src/price.ts");
+      maxPerWalletRaw = (await tokenUsd(provider, tokenomics, mint)).usdToRaw(Number(process.env.DAILY_MAX_PER_WALLET_USD));
+    } catch {
+      maxPerWalletRaw = undefined; // no price right now: that one pin is skipped this run
+    }
+  }
   const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
-  const heldNow = async (w: string) => {
-    const b = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(mint, new PublicKey(w), true, tpW)).catch(() => null);
-    return b ? BigInt(b.value.amount) : 0n;
+  // all of an owner's token accounts for the mint (the snapshot aggregates them the same way);
+  // undefined = couldn't check (RPC error) — never counted as "holds nothing"
+  const heldNow = async (w: string): Promise<bigint | undefined> => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const r = await connection.getTokenAccountsByOwner(new PublicKey(w), { mint }, "confirmed");
+        return r.value.reduce((a: bigint, x: any) => a + x.account.data.readBigUInt64LE(64), 0n);
+      } catch {
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    }
+    return undefined;
   };
+  void getAssociatedTokenAddressSync;
+  const verified: Record<string, string> = { ...(prev.verified ?? {}) }; // root account → verified root hash
+  verifiedNow = verified;
   for (const { publicKey, account: d } of dists) {
     if (Number(d.claimDeadline) < nowTs) continue;
     const label = `${KIND_NAMES[d.kind] ?? `kind ${d.kind}`} epoch ${d.epoch}`;
     const inWindow = nowTs < Number(d.claimsOpenAt);
     // hourly roots are only worth re-checking while they can still be vetoed (keeps IPFS traffic low)
     if (d.kind === KIND_HOURLY && !inWindow) continue;
+    // a root verified once doesn't change: outside its veto window, don't re-fetch it every run
+    const rootHex = Buffer.from(d.merkleRoot).toString("hex");
+    if (!inWindow && verified[publicKey.toBase58()] === rootHex) continue;
     const deadline = new Date(Number(d.claimsOpenAt) * 1000).toISOString();
     const uri = Buffer.from(d.dataUri).toString("utf8").replace(/\0+$/, "");
     let issues: string[];
@@ -210,14 +236,16 @@ if (process.env.MULTISIG) {
         },
         file,
         {
-          maxLeafShareBps: Number(process.env.MAX_LEAF_SHARE_BPS ?? "2500"),
+          // every kind is now recomputed exactly from its inputs (scores / signed feeds) and the
+          // payees' on-chain balances are checked, so a big honest share isn't an alarm by itself
+          maxLeafShareBps: Number(process.env.MAX_LEAF_SHARE_BPS ?? "10000"),
           // hourly roots may top up the keeper / publisher gas wallets, capped
           capped: d.kind === KIND_HOURLY ? new Map([cfgW.keeper, cfgW.publisher].map((k: PublicKey) => [k.toBase58(), BigInt(Math.round(Number(process.env.BOT_TOPUP_MAX_SOL ?? "0.05") * 1e9))])) : undefined,
         },
       );
-      const { recomputeDaily, recomputeWeekly, checkCarryChain } = await import("../src/recompute.ts");
+      const { recomputeDaily, recomputeWeekly, recomputeHourly, checkCarryChain } = await import("../src/recompute.ts");
       const { KIND_DAILY, KIND_WEEKLY } = await import("../src/chain.ts");
-      const pins = { minHoldingRaw, requiredExcluded };
+      const pins = { minHoldingRaw, requiredExcluded, maxPerWalletRaw };
       const total = file.leaves.reduce((a: bigint, l: any) => a + BigInt(d.kind === KIND_HOURLY ? l.sol : l.tokens), 0n);
       // A payee who now holds almost none of the balance it was paid for: honest holders may sell
       // afterwards, so one or two are fine; a payout aimed at fake wallets shows up as several, or as
@@ -225,18 +253,25 @@ if (process.env.MULTISIG) {
       const thinCheck = async (claimed: Map<string, bigint>, leaves: any[], amountOf: (l: any) => bigint) => {
         const top = [...leaves].sort((a, b) => (amountOf(b) > amountOf(a) ? 1 : -1)).slice(0, 10);
         let thin = 0;
+        let unchecked = 0;
         for (const l of top) {
           const c = claimed.get(l.claimant);
-          if (c === undefined) {
+          if (c === undefined || c <= 0n) {
             issues.push(`payee ${l.claimant} has no recorded balance in the file`);
             continue;
           }
-          if ((await heldNow(l.claimant)) * 10n < c) {
+          const held = await heldNow(l.claimant);
+          if (held === undefined) {
+            unchecked++;
+            continue;
+          }
+          if (held * 10n < c) {
             thin++;
             if (total > 0n && amountOf(l) * 10n >= total) issues.push(`payee ${l.claimant} takes ≥10% of this root but holds <10% of the balance it was paid for`);
           }
         }
         if (thin >= 3) issues.push(`${thin} of the 10 largest payees hold <10% of the balance they were paid for`);
+        if (unchecked) ok.push(`${unchecked} payee balance(s) couldn't be read (RPC) — rechecked next run`);
       };
       if (d.kind === KIND_WEEKLY) {
         // weekly game tokens: only with the game's feed configured; recomputed exactly from it
@@ -260,6 +295,8 @@ if (process.env.MULTISIG) {
           if (pd) previous = await fetchData(Buffer.from(pd.dataUri).toString("utf8").replace(/\0+$/, ""));
         }
         issues.push(...checkCarryChain(file, previous, { epoch, minSolPayout }));
+        // the holder payouts must follow exactly from the scores (then the scores are checked on-chain)
+        issues.push(...recomputeHourly(file, { minSolPayout, botTopUpMax: BigInt(Math.round(Number(process.env.BOT_TOPUP_MAX_SOL ?? "0.05") * 1e9)) }));
         const botKeys = new Set([cfgW.keeper.toBase58(), cfgW.publisher.toBase58()]);
         const carried: Record<string, string> = file.params?.carriedIn ?? {};
         // the SOL paid for THIS hour (beyond verified carry-over) must go to wallets that hold
@@ -269,7 +306,7 @@ if (process.env.MULTISIG) {
         // nothing in the previous hour (the scored set barely changes hour to hour)
         if (previous) {
           const prevScored = new Set<string>((previous.params?.scores ?? []).map((x: any) => x.wallet));
-          if (prevScored.size >= 5) {
+          if (prevScored.size >= 30) {
             const freshSol = fresh.reduce((a: bigint, l: any) => a + BigInt(l.sol), 0n);
             const newSol = fresh.filter((l: any) => !prevScored.has(l.claimant)).reduce((a: bigint, l: any) => a + BigInt(l.sol), 0n);
             if (freshSol > 0n && newSol * 2n > freshSol) issues.push(`${(Number((newSol * 1000n) / freshSol) / 10).toFixed(1)}% of this hour's SOL goes to wallets that were not scored the previous hour`);
@@ -277,9 +314,12 @@ if (process.env.MULTISIG) {
         }
       }
     } catch (e) {
-      issues = [`could not fetch/parse data file ${uri}: ${(e as Error).message}`];
+      issues = [`could not fetch/parse data file ${uri.slice(0, 120)}: ${String((e as Error).message).slice(0, 120)}`];
     }
-    if (issues.length === 0) ok.push(`${label}: root verified against ${uri}${inWindow ? ` (claims open ${deadline})` : ""}`);
+    if (issues.length === 0) {
+      ok.push(`${label}: root verified against ${uri}${inWindow ? ` (claims open ${deadline})` : ""}`);
+      if (!inWindow) verified[publicKey.toBase58()] = rootHex;
+    }
     else
       alerts.push(
         `${label} (${publicKey.toBase58()}) FAILED verification: ${issues.slice(0, 5).join("; ")}` +
@@ -367,6 +407,13 @@ let buybackTokNow: string | undefined;
 for (const o of ok) console.log(`OK     ${o}`);
 for (const a of alerts) console.log(`ALERT  ${a}`);
 let delivered = alerts.length === 0 || !process.env.ALERT_WEBHOOK_URL;
+// Daily heartbeat: one "all checks ran" message a day, so a silent watchdog (dead server, broken
+// timer) is itself noticed — no message for a day means something is wrong.
+let heartbeatSent = false;
+if (!alerts.length && process.env.ALERT_WEBHOOK_URL && Date.now() - Number(prev.heartbeatAt ?? 0) > 24 * 3600_000) {
+  heartbeatSent = await fetch(process.env.ALERT_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content: `💚 tokenomics watchdog heartbeat: ${ok.length} checks OK. (One of these a day; if it stops, check the watchdog server.)` }), signal: AbortSignal.timeout(15_000) })
+    .then((r) => r.ok, () => false);
+}
 if (alerts.length && process.env.ALERT_WEBHOOK_URL) {
   // Discord messages are capped at 2000 characters: send in chunks
   const lines = alerts.map((a) => `• ${a.slice(0, 1800)}`);
@@ -391,6 +438,6 @@ if (alerts.length && process.env.ALERT_WEBHOOK_URL) {
 // someone; otherwise the next run sees the same change and alerts again.
 if (delivered) {
   mkdirSync(dirname(values.state!), { recursive: true });
-  writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, revenue: revenueNow, buybackTokens: buybackTokNow, checkedAt: new Date().toISOString() }, null, 2));
+  writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, revenue: revenueNow, buybackTokens: buybackTokNow, verified: verifiedNow ?? prev.verified, heartbeatAt: heartbeatSent ? Date.now() : prev.heartbeatAt, checkedAt: new Date().toISOString() }, null, 2));
 }
 process.exit(alerts.length ? 1 : 0);

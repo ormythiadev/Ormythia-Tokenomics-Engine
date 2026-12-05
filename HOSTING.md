@@ -8,6 +8,7 @@ This guide sets up the **keeper** (every-minute pipeline), the **publisher** (ho
 |---|---|---|---|
 | **A — keeper** | `tokenomics-pipeline.timer` (every minute: oracle → crank → balance/rebates; every 5th minute also buyback and LP deposit + burn) | Helius key #1 | keeper key only |
 | **B — publisher + watchdog** | `tokenomics-snapshot.timer` (every 10 min), `tokenomics-hourly.timer` (hourly SOL rewards), `tokenomics-daily.timer` (daily airdrop), weekly roots by hand (`tk-run`), `tokenomics-watchdog.timer` (every 5 min) | Helius key #2; watchdog on a **different provider** | publisher key only |
+| **C — watchdog (recommended)** | `tokenomics-watchdog.timer` (every 5 min) on a small separate server at a **different provider** (`install.sh watchdog`, `server-push watchdog <host>`). It then keeps alerting even if server B is lost. Running it on B works, but one outage then silences both the publisher and its alarm. | independent RPC (`WATCHDOG_RPC_URL`) | no signing key |
 
 The keeper and the publisher run on separate machines, so one stolen server can't do both jobs. Both bots are bounded on-chain anyway: they can't move funds anywhere except the fixed vaults. The deploy wallet and `DkUoDn…` never go on either server.
 
@@ -142,7 +143,8 @@ Before graduation the pipeline only cranks fees and splits revenue; oracle, buyb
   - Plus every on-chain check described in `LAUNCH.md`.
 - **Lost or stolen server or key:**
   - Rotate the Helius key in its dashboard.
-  - Install a fresh server, which generates a new bot key.
-  - Rotate the bot key on-chain with a multisig `set_roles` proposal (48h time lock).
+  - Switch the stolen key off at once with the guardian (`launch.ts guardian-disable --role keeper|publisher`).
+  - Make a new bot key in the vault (`vault.ts set KEYPAIR_PUBLISHER` with a fresh keypair, or remove it and re-run `vault.ts bootstrap`), install a fresh server and `server-push` it.
+  - Register the new key on-chain through the main multisig: `launch.ts set-roles-propose --publisher <new key>` → approve → `set-roles-execute` (48h time lock).
   - A stolen keeper key can only make bounded swaps into fixed vaults. A stolen publisher key is limited by the payout caps and veto windows (see `LAUNCH.md` → "Protecting the reward and airdrop vaults").
 - **Tuning:** `PRIORITY_LEVEL` (`Medium` is cheaper, `VeryHigh` lands faster when the network is congested) and `PRIORITY_MAX_LAMPORTS_PER_TX` in `keeper.env`. The watchdog thresholds `MIN_KEEPER_SOL`, `MAX_ORACLE_AGE_SECS` and `REVENUE_STALL_SOL` are in `watchdog.env`.

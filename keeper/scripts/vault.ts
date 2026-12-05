@@ -138,6 +138,12 @@ function roleEnv(s: Secrets, role: string): Record<string, string> {
   // only the watchdog (and local launch runs) post alerts; the bots' own failures go through
   // alert.env (root-only), so a compromised bot can't spam or hijack the alert channel
   if (s.ALERT_WEBHOOK_URL && (role === "watchdog" || role === "launch")) e.ALERT_WEBHOOK_URL = s.ALERT_WEBHOOK_URL;
+  // launch preflight checks launch.config.json's bot addresses against the keys the vault pushes
+  if (role === "launch") {
+    if (s.KEYPAIR_KEEPER) e.VAULT_KEEPER_PUBKEY = keypairOf(s.KEYPAIR_KEEPER).publicKey.toBase58();
+    if (s.KEYPAIR_PUBLISHER) e.VAULT_PUBLISHER_PUBKEY = keypairOf(s.KEYPAIR_PUBLISHER).publicKey.toBase58();
+    if (s.HELIUS_LAUNCH_API_KEY) e.HELIUS_LAUNCH_API_KEY_SET = "1";
+  }
   // ENV_FOO → FOO on every server; ENV_PUBLISHER_FOO → FOO on the publisher only (same for the
   // other roles) — use the role-scoped form for secrets one server needs, e.g. ENV_PUBLISHER_PINATA_JWT
   const ROLES = ["KEEPER", "PUBLISHER", "WATCHDOG", "LAUNCH"];
@@ -162,7 +168,9 @@ function renderEnv(s: Secrets, role: string, args: string[]): string {
       e[m[1]] = m[2];
     }
   });
-  const OPTIONAL = new Set(["ALERT_WEBHOOK_URL"]); // blank = alerts go to the server log only
+  // blank = alerts go to the server log only — allowed for the bots' own env, NOT for the watchdog:
+  // its timer stays off until a webhook is set (an unheard watchdog protects nothing)
+  const OPTIONAL = new Set(role === "watchdog" ? [] : ["ALERT_WEBHOOK_URL"]);
   const lines = tpl.split("\n").map((l) => {
     const m = l.match(/^([A-Z_]+)=/);
     if (m && e[m[1]] !== undefined) return `${m[1]}=${e[m[1]]}`;

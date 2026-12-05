@@ -4,7 +4,7 @@
 // watchdog adds the on-chain balance checks (scripts/watchdog.ts).
 import { verifyFeed, type ConnectRecord, type PointsRecord } from "./feeds.ts";
 import { dailyPayouts, DEFAULT_DAILY } from "./daily.ts";
-import { gamePayouts } from "./scoring.ts";
+import { ageWeight, cappedShares, gamePayouts, payoutsFromShares } from "./scoring.ts";
 import type { DistributionFile } from "./merkle.ts";
 
 const samePayouts = (file: DistributionFile, want: { claimant: string; sol: bigint; tokens: bigint }[]): string[] => {
@@ -24,6 +24,7 @@ const samePayouts = (file: DistributionFile, want: { claimant: string; sol: bigi
 export interface Pins {
   minHoldingRaw?: bigint; // daily: the file's minHolding may not be lower than this
   requiredExcluded?: string[]; // program vaults, pool, bonding curve, treasury lock, multisig vault
+  maxPerWalletRaw?: bigint; // daily: the file's per-wallet cap may not exceed this (×2 for price moves)
 }
 
 const missingExclusions = (p: any, pins: Pins): string[] => {
@@ -51,6 +52,8 @@ export function recomputeDaily(file: DistributionFile, connectsSigner: string, p
   if (pins.minHoldingRaw !== undefined && BigInt(p.minHolding ?? "0") < pins.minHoldingRaw)
     issues.push(`the file lowers the minimum holding to ${p.minHolding} (watchdog requires ≥ ${pins.minHoldingRaw})`);
   if (Number(p.budgetBps ?? DEFAULT_DAILY.budgetBps) > 10_000) issues.push(`budgetBps ${p.budgetBps} > 100%`);
+  if (pins.maxPerWalletRaw !== undefined && BigInt(p.maxPerWallet ?? "0") > pins.maxPerWalletRaw * 2n)
+    issues.push(`the file raises the per-wallet cap to ${p.maxPerWallet} (watchdog expects ≈ ${pins.maxPerWalletRaw})`);
   if (!p.holdings || p.freeBalance === undefined) return [...issues, "file has no holdings / freeBalance to recompute from"];
   const connects = records.map((r) => ({
     wallet: r.wallet,
@@ -116,7 +119,7 @@ export function checkCarryChain(file: DistributionFile, previous: DistributionFi
     out = (previous as any).params?.carriedOut ?? {};
     maxEmpty = Math.max(0, Math.round((Number(p.epochStart) - Number((previous as any).params?.epochEnd)) / 3600));
   } else {
-    maxEmpty = 24; // the first root: hours before it could only accrue below-minimum amounts
+    maxEmpty = 24 * 365; // the first root: any number of quiet hours may precede it (accrual stays bounded per hour)
   }
   if (Number(p.emptyHours ?? 0) > maxEmpty) issues.push(`claims ${p.emptyHours} empty hours, at most ${maxEmpty} fit between the roots`);
   const maxAccrual = o.minSolPayout * BigInt(Math.min(Number(p.emptyHours ?? 0), maxEmpty));
@@ -127,6 +130,42 @@ export function checkCarryChain(file: DistributionFile, previous: DistributionFi
   for (const [w, v] of Object.entries(carriedIn)) {
     const allowed = BigInt(out[w] ?? "0") + BigInt(accrued[w] ?? "0");
     if (BigInt(v) > allowed) issues.push(`${w} carried in ${v} but root #${o.epoch - 1n} carried out ${out[w] ?? "0"} (+${accrued[w] ?? "0"} accrued)`);
+    if (issues.length > 5) break;
+  }
+  return issues;
+}
+
+/**
+ * Hourly: the holder payouts must follow exactly from the scores in the file (weight = TWAB × age
+ * bracket, capped shares, carry-over paid first, minimum payout). The scores themselves are then
+ * checked against on-chain balances by the watchdog, so a payout to a wallet needs a real holding.
+ */
+export function recomputeHourly(file: DistributionFile, o: { minSolPayout: bigint; botTopUpMax: bigint }): string[] {
+  const p: any = (file as any).params ?? {};
+  const scores: any[] = p.scores ?? [];
+  const issues: string[] = [];
+  const weights = scores.map((x) => Number(BigInt(x.twab)) * ageWeight(Number(x.ageDays)));
+  scores.forEach((x, i) => {
+    if (!(BigInt(x.twab) > 0n && BigInt(x.endBalance) > 0n)) issues.push(`score for ${x.wallet} has no balance`);
+    if (Number(x.ageWeight) !== ageWeight(Number(x.ageDays))) issues.push(`score for ${x.wallet}: age bracket ×${x.ageWeight} doesn't match ${Number(x.ageDays).toFixed(1)} days`);
+    if (Math.abs(Number(x.weight) - weights[i]) > Math.max(1, weights[i] * 1e-9)) issues.push(`score for ${x.wallet}: weight doesn't match TWAB × age`);
+  });
+  if (issues.length) return issues.slice(0, 6);
+  const shares = cappedShares(weights, Number(p.maxShareBps ?? 10_000));
+  if (shares.some((s, i) => Math.abs(s - Number(scores[i].share)) > 1e-9)) return ["scores' shares don't match their weights"];
+  const tops: Record<string, string> = p.botTopUps ?? {};
+  const topSum = Object.values(tops).reduce((a, v) => a + BigInt(v), 0n);
+  for (const [w, v] of Object.entries(tops)) if (BigInt(v) > o.botTopUpMax) issues.push(`bot top-up to ${w} is ${v}, above the ${o.botTopUpMax} cap`);
+  const carryIn = new Map<string, bigint>(Object.entries(p.carriedIn ?? {}).map(([k, v]) => [k, BigInt(v as string)]));
+  const budget = BigInt(p.budget ?? "0") - topSum;
+  const { payouts } = payoutsFromShares(scores.map((x, i) => ({ wallet: x.wallet, share: shares[i] })), budget, carryIn, o.minSolPayout);
+  const want = new Map(payouts.map((x) => [x.claimant, x.sol]));
+  const got = file.leaves.filter((l) => !(l.claimant in tops));
+  if (got.length !== want.size) issues.push(`file pays ${got.length} holders, recomputation from its scores gives ${want.size}`);
+  for (const l of got) {
+    const w = want.get(l.claimant);
+    if (w === undefined) issues.push(`${l.claimant} is paid but recomputation from the scores doesn't pay it`);
+    else if (w !== BigInt(l.sol)) issues.push(`${l.claimant}: file pays ${l.sol}, recomputation gives ${w}`);
     if (issues.length > 5) break;
   }
   return issues;

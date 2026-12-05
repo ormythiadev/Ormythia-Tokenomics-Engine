@@ -108,7 +108,7 @@ export function cappedShares(scores: number[], capBps: number): number[] {
 }
 
 /** Splits `total` by `shares` in integer units (Σ ≤ total; rounding dust stays in the vault). */
-function split(total: bigint, shares: number[]): bigint[] {
+export function split(total: bigint, shares: number[]): bigint[] {
   const SCALE = 1_000_000_000_000;
   const w = shares.map((s) => BigInt(Math.floor(s * SCALE)));
   const sumW = w.reduce((a, b) => a + b, 0n);
@@ -157,6 +157,16 @@ export function hourlyPayouts(
   carry: Map<string, bigint> = new Map(),
 ): { scored: ScoredHolder[]; payouts: Payout[]; carry: Map<string, bigint> } {
   const scored = scoreHourly(events, p);
+  return { scored, ...payoutsFromShares(scored, budget, carry, p.minSolPayout) };
+}
+
+/** The payout step of hourlyPayouts, on its own so the watchdog can redo it from a data file. */
+export function payoutsFromShares(
+  scored: { wallet: string; share: number }[],
+  budget: bigint,
+  carry: Map<string, bigint>,
+  minSolPayout: bigint,
+): { payouts: Payout[]; carry: Map<string, bigint> } {
   const carried = [...carry.values()].reduce((a, b) => a + b, 0n);
   const fresh = budget > carried ? budget - carried : 0n; // earlier earnings are paid first
   const owed = new Map(carry);
@@ -167,12 +177,12 @@ export function hourlyPayouts(
   const next = new Map<string, bigint>();
   let left = budget;
   for (const [wallet, amt] of [...owed].sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : a[0] < b[0] ? -1 : 1))) {
-    if (amt >= p.minSolPayout && amt <= left) {
+    if (amt >= minSolPayout && amt <= left) {
       payouts.push({ claimant: wallet, sol: amt, tokens: 0n });
       left -= amt;
     } else next.set(wallet, amt);
   }
-  return { scored, payouts, carry: next };
+  return { payouts, carry: next };
 }
 
 // ── Weekly game tokens ──

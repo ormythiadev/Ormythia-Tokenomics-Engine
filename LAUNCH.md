@@ -57,7 +57,7 @@ Squads charges no multisig creation fee (checked on mainnet).
 2. **Start from a fresh state file**: move any old `keeper/launch-state.mainnet-beta.json` (e.g. from a rehearsal) out of the way. The launch steps refuse a multisig or vault that doesn't exist on the cluster, but a clean start avoids confusion.
 3. **Set your own Helius key for the launch laptop** (`vault.ts set HELIUS_LAUNCH_API_KEY`). Without it the launch role falls back to the keeper's key, which you IP-lock to the keeper server — then emergency guardian commands from the laptop would fail exactly when you need them. Rehearse one guardian proposal end to end (propose → approve in Squads → execute) before funding.
 4. Multisig = **2-of-3**: deploy `Evic8y…`, dev `DkUoDn…RXAFy` and the third wallet `CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR` (already set in `keeper/launch.config.json`). Keep ~0.05 SOL in each member wallet for fees.
-5. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The installer generates the **keeper** and **publisher** keys on their own servers; put the printed addresses in `launch.config.json` → `bots`.
+5. Set up the **bot servers and Helius RPC** ([HOSTING.md](HOSTING.md) steps 1–4). The bot keys come from your **vault**: `vault.ts bootstrap` creates `KEYPAIR_KEEPER` / `KEYPAIR_PUBLISHER` once and prints their addresses, and `server-push` installs exactly those keys on the servers. Put the printed addresses in `launch.config.json` → `bots` (preflight, run through the vault, checks they match). (Any key the installer generated on a server before `server-push` is replaced.) on their own servers; put the printed addresses in `launch.config.json` → `bots`.
 6. **Coin metadata**: upload the image, then a JSON `{ "name", "symbol", "description", "image", "twitter", "telegram", "website" }` to IPFS/Arweave; note its URL (`metadataUri`).
 7. Fill in `security.json` (security contact — a dedicated address, project URL, source repo + commit, auditor) and `SECURITY.md` (bounty terms). Anchor uploads it on-chain with `anchor program deploy --security-metadata`.
 8. Run `node scripts/launch.ts preflight --config launch.config.json` — it refuses on security.json placeholders, shared keys between roles, a wrong deploy wallet, too little SOL, unreachable metadata, or a non-mainnet RPC. Then fill the remaining placeholders in `keeper/launch.config.json` (coin name/symbol/metadataUri, DAO name, keeper/publisher wallets) and set:
@@ -120,7 +120,9 @@ Rehearsed: with it on, an approved transfer out of the vault was refused (`TimeL
 
 ## Step 5 — start the bots
 
-On the servers from [HOSTING.md](HOSTING.md): fill in `TOKEN_MINT` (all), `SQUADS_VAULT` (publisher), and `MULTISIG`, `EXPECTED_MULTISIG`, `GUARDIAN_MULTISIG`, `EXPECTED_GUARDIAN` (watchdog) with `vault.ts server-push … --set`, then re-run `sudo bash install.sh <roles>` (HOSTING.md step 5). The systemd timers then run:
+**Watchdog:** its timer only starts with an alert webhook set (`ALERT_WEBHOOK_URL`), and it posts a 💚 heartbeat once a day — if the heartbeat stops, the watchdog itself is down. Prefer running it on a **separate, cheap server** with a different provider from the publisher (HOSTING.md), so losing the publisher server doesn't also silence the alarms.
+
+On the servers from [HOSTING.md](HOSTING.md): fill in `TOKEN_MINT` (all), `SQUADS_VAULT` (publisher), and `MULTISIG`, `EXPECTED_MULTISIG`, `GUARDIAN_MULTISIG`, `EXPECTED_GUARDIAN` (watchdog) with `vault.ts server-push … --set`, then re-run the installer pinned to the reviewed commit, `sudo REF=<full commit hash> bash install.sh <roles>` (HOSTING.md step 5). The systemd timers then run:
 
 | Every | Command | Wallet |
 |---|---|---|
@@ -190,7 +192,9 @@ node scripts/launch.ts guardian-execute --index <N> --config launch.config.json
 ```
 No time lock applies. For a stolen keeper: `guardian-disable --role keeper`. For an honest mistake (bad data, key fine): add `--keep-publisher` to revoke only.
 
-Afterwards fix the cause and set new bot keys through the main multisig (48h): `launch.ts set-roles-propose --publisher <new key>` → approve → `set-roles-execute`. The proposal pins the current keys, so it fails instead of overriding a change the guardian makes meanwhile.
+Afterwards fix the cause and set new bot keys through the main multisig (48h): `launch.ts set-roles-propose --publisher <new key>` → approve → `set-roles-execute`. Note: after an hourly root is revoked, the next hourly root's carry-over can't be chained to it (the account is gone), so the watchdog may flag that one root's carry-over — expected after a revoke; check the amounts by hand.
+
+**Rehearse this before launch day's funding:** right after `launch.ts multisig`, run `launch.ts guardian-test` (a memo-only guardian proposal that changes nothing), approve it from a **hardware-wallet** member in app.squads.so, and `guardian-execute` it. That proves the laptop's RPC key, the guardian and the approval path all work before anything is at stake. The proposal pins the current keys, so it fails instead of overriding a change the guardian makes meanwhile.
 
 Keep the publisher key on a different machine from the deploy key and from `DkUoDn…`, and keep only fee SOL in it.
 

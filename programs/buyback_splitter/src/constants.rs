@@ -78,8 +78,11 @@ pub const DATA_URI_LEN: usize = 96;
 
 /// Upper bound for the post-graduation price guard. The guard quotes from PumpSwap's own
 /// effective reserves (vault + virtual_quote_reserves), so ~300 bps covers its ~1.25% fees.
-pub const MAX_SLIPPAGE_BPS_CAP: u16 = 3_000;
-pub const MIN_SLIPPAGE_BPS: u16 = 10;
+/// Permanent price-guard bounds, chosen at `initialize`: at least 1.5% (PumpSwap's own ~1.25% fee
+/// plus impact must fit, or honest swaps would be stuck forever) and at most 5% (what a stolen
+/// keeper could lose per swap on top of the oracle band). The launch uses 3%.
+pub const MAX_SLIPPAGE_BPS_CAP: u16 = 500;
+pub const MIN_SLIPPAGE_BPS: u16 = 150;
 pub const MIN_WEEKLY_INTERVAL: i64 = 24 * 60 * 60;
 pub const MIN_DAILY_INTERVAL: i64 = 60 * 60;
 /// A few minutes of slack so an hourly timer that fires slightly early isn't refused.

@@ -70,6 +70,8 @@ export async function pushClaims(
             .rpc();
           paid++;
         } catch (e) {
+          // the holder claimed it themselves in the meantime: done, not a failure
+          if (/AlreadyClaimed/.test(String((e as Error).message) + JSON.stringify((e as any)?.logs ?? ""))) continue;
           failed++;
           log(`leaf ${leaf.index} (${leaf.claimant}): ${(e as Error).message.split("\n")[0]}`);
         }

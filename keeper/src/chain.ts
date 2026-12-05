@@ -172,6 +172,13 @@ export const hexToBytes = (h: string) => Array.from(Buffer.from(h, "hex"));
  * JSON list of addresses (exchanges, team, market makers) from `excludeFile`. */
 export const TREASURY_LOCK = "Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa";
 
+/** The publisher must exclude the multisig vault exactly like the watchdog expects (it alerts
+ * otherwise): on a real cluster, refuse to score without SQUADS_VAULT. */
+export function requireSquadsVault(connection: Connection): void {
+  if (!process.env.SQUADS_VAULT && !/127\.0\.0\.1|localhost/.test(connection.rpcEndpoint))
+    throw new Error("SQUADS_VAULT is not set — it must be the main multisig vault (same as the watchdog's EXPECTED_MULTISIG)");
+}
+
 /** A configured exclude file that is missing or malformed is an error, never "exclude nobody". */
 function readExcludeFile(excludeFile?: string): string[] {
   if (!excludeFile) return [];
@@ -190,6 +197,7 @@ export function rewardExclusions(P: Record<string, unknown>, mint: PublicKey, to
     pool.poolAuthority.toBase58(),
     bondingCurve.toBase58(),
     TREASURY_LOCK, // the 5% treasury TimeLock
+    "1nc1nerator11111111111111111111111111111111", // the burn address
     ...(process.env.SQUADS_VAULT ? [process.env.SQUADS_VAULT] : []), // the multisig vault (coin creator)
     ...readExcludeFile(excludeFile),
   ];

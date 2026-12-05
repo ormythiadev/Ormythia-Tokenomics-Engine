@@ -25,7 +25,7 @@ import { DEFAULT_DAILY, dailyPayouts } from "../src/daily.ts";
 import { computeHolderStates } from "../src/scoring.ts";
 import { acquireLock, readEvents, settlePending } from "../src/files.ts";
 import { tokenUsd } from "../src/price.ts";
-import { ata, connect, env, hexToBytes, KIND_DAILY, pdas, rewardExclusions, tokenAmount, tokenProgramOf, toBN } from "../src/chain.ts";
+import { ata, connect, env, hexToBytes, KIND_DAILY, pdas, rewardExclusions, requireSquadsVault, tokenAmount, tokenProgramOf, toBN } from "../src/chain.ts";
 
 const { values } = parseArgs({
   options: {
@@ -48,6 +48,7 @@ const ctx = connect();
 const { connection, signer, provider, tokenomics } = ctx;
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
+requireSquadsVault(connection);
 const P = pdas(tokenomics.programId);
 const now = Math.floor(Date.now() / 1000);
 let failures = 0;
@@ -75,7 +76,7 @@ if (!values["no-publish"]) {
   } else if (now < last + minGap) {
     console.log(`daily: #${epoch - 1n} was published ${((now - last) / 3600).toFixed(1)}h ago; next allowed in ${((last + minGap - now) / 3600).toFixed(1)}h`);
   } else if (!existsSync(statePath) || now - statSync(statePath).mtimeMs / 1000 > 30 * 60) {
-    throw new Error(`holder snapshot is missing or older than 20 min (${statePath}) — is tokenomics-snapshot.timer running?`);
+    throw new Error(`holder snapshot is missing or older than 30 min (${statePath}) — is tokenomics-snapshot.timer running?`);
   } else {
     const raw: any = await loadFeed(values.connects, process.env.FEED_HTTP_TOKEN);
     const feedSigner = env("CONNECTS_FEED_SIGNER");
@@ -100,7 +101,9 @@ if (!values["no-publish"]) {
       }));
       const decimals = (await connection.getTokenSupply(mint, "confirmed")).value.decimals;
       const minUsd = !process.env.DAILY_MIN_HOLDING_TOKENS && process.env.DAILY_MIN_HOLDING_USD;
-      const usd = process.env.DAILY_MAX_PER_WALLET_USD || minUsd ? await tokenUsd(provider, tokenomics, mint) : null;
+      let usd: Awaited<ReturnType<typeof tokenUsd>> | null = null;
+      if (process.env.DAILY_MAX_PER_WALLET_USD || minUsd)
+        for (let i = 0; i < 4 && !usd; i++) usd = await tokenUsd(provider, tokenomics, mint).catch(async (e) => (i === 3 ? Promise.reject(e) : (await new Promise((r) => setTimeout(r, 20_000)), null)));
       const minHolding = minUsd && usd
         ? usd.usdToRaw(Number(process.env.DAILY_MIN_HOLDING_USD))
         : process.env.DAILY_MIN_HOLDING && !process.env.DAILY_MIN_HOLDING_TOKENS

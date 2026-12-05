@@ -38,10 +38,21 @@ const bootId = () => {
   }
 };
 
+/** A process's start time (clock ticks since boot, /proc/<pid>/stat field 22): pid + start time
+ * identifies one process even if the pid is reused later. */
+const startTime = (pid: number): string => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+};
+
 function tryLock(path: string): (() => void) | null {
   // The lock's content (pid + boot id) is complete before the lock exists: written to a private
   // temp file, then hard-linked into place (link fails if the lock already exists).
-  const me = `${process.pid} ${bootId()}`;
+  const me = `${process.pid} ${bootId()} ${startTime(process.pid)}`;
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, me);
   try {
@@ -65,10 +76,11 @@ function tryLock(path: string): (() => void) | null {
         } catch {
           continue; // released meanwhile — try again
         }
-        const [pidStr, boot] = holder.split(" ");
+        const [pidStr, boot, started] = holder.split(" ");
         const pid = Number(pidStr);
         let alive = false;
-        if (pid > 0 && boot === bootId()) {
+        // same boot, and the pid still belongs to the SAME process (its start time matches)
+        if (pid > 0 && boot === bootId() && (started === "unknown" || startTime(pid) === started)) {
           try {
             process.kill(pid, 0);
             alive = true;

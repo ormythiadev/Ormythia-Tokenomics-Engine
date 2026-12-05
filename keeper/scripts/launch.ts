@@ -27,6 +27,7 @@
 //   guardian-revoke --kind hourly|daily|weekly --epoch <n>   propose a veto of a published root
 //   guardian-disable --role keeper|publisher                 propose switching a bot key off
 //   guardian-execute --index <n>    execute an approved guardian proposal (no time lock)
+//   guardian-test   harmless memo-only guardian proposal: rehearse the emergency path end to end
 //   set-roles-propose [--keeper <pubkey>] [--publisher <pubkey>] / set-roles-execute
 //                   main multisig: set new bot keys (48h). The proposal pins the CURRENT keys, so it
 //                   fails if the guardian changes them meanwhile
@@ -202,6 +203,21 @@ switch (step) {
     break;
   }
 
+  case "guardian-test": {
+    // harmless rehearsal of the emergency path: a memo-only guardian proposal (changes nothing)
+    const gms = new PublicKey(need("guardianMultisig"));
+    const gv = new PublicKey(need("guardian"));
+    const memoIx: TransactionInstruction = {
+      programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+      keys: [{ pubkey: gv, isSigner: true, isWritable: false }],
+      data: Buffer.from(`guardian rehearsal ${new Date().toISOString()}`),
+    } as TransactionInstruction;
+    const index = await sq.proposeVaultTx(connection, launcher, gms, [memoIx], { memo: "Guardian rehearsal (no-op)" });
+    const voted = await sq.approve(connection, launcher, gms, index).then(() => true, () => false);
+    log(`guardian rehearsal proposal #${index}${voted ? " (deploy wallet approved)" : ""} → approve with a hardware-wallet member in app.squads.so, then: launch.ts guardian-execute --index ${index}`);
+    break;
+  }
+
   case "guardian-execute": {
     const gms = new PublicKey(need("guardianMultisig"));
     const index = BigInt(values.index ?? (() => { throw new Error("--index <n> required"); })());
@@ -307,10 +323,13 @@ switch (step) {
     log(`fee sharing: ${sc.shareholders.map((s: any) => `${s.address.toBase58()}:${s.shareBps}`).join(", ")}  admin_revoked=${sc.adminRevoked}`);
     if (sc.shareholders.length !== 1 || !sc.shareholders[0].address.equals(P.revenue) || sc.shareholders[0].shareBps !== 10_000 || sc.adminRevoked !== true)
       throw new Error("FEE SHARING IS NOT 100% → revenue PDA and locked — stop and investigate before continuing");
+    state.coinVerified = true;
+    save();
     break;
   }
 
   case "init": {
+    if (!state.coinVerified) throw new Error("run coin-execute first (it verifies fee sharing is 100% → revenue PDA and locked)");
     // refuse a mint with Token-2022 extensions that would break or endanger the vaults
     {
       const { getExtensionTypes, ExtensionType, unpackMint } = await import("@solana/spl-token");
@@ -319,15 +338,16 @@ switch (step) {
       if (!mi) throw new Error("mint not found");
       const parsed = unpackMint(mintKey, mi, mi.owner);
       if (parsed.freezeAuthority) throw new Error(`mint has a freeze authority (${parsed.freezeAuthority.toBase58()}) — it could freeze the vaults`);
+      if (parsed.mintAuthority) throw new Error(`mint still has a mint authority (${parsed.mintAuthority.toBase58()}) — supply could be inflated`);
       if (mi.owner.equals(TOKEN_2022_PROGRAM_ID)) {
         const types = getExtensionTypes(parsed.tlvData);
-        const banned = types.filter((t) => [ExtensionType.TransferHook, ExtensionType.PermanentDelegate, ExtensionType.TransferFeeConfig, ExtensionType.NonTransferable, ExtensionType.DefaultAccountState, ExtensionType.PausableConfig, ExtensionType.ConfidentialTransferMint].includes(t));
+        const banned = types.filter((t) => [ExtensionType.TransferHook, ExtensionType.PermanentDelegate, ExtensionType.TransferFeeConfig, ExtensionType.NonTransferable, ExtensionType.DefaultAccountState, ExtensionType.PausableConfig, ExtensionType.ConfidentialTransferMint, ExtensionType.MintCloseAuthority, ExtensionType.InterestBearingConfig].includes(t));
         if (banned.length) throw new Error(`mint has Token-2022 extensions that would break or endanger the vaults: ${banned.map((t) => ExtensionType[t]).join(", ")}`);
         log(`mint extensions OK: ${types.map((t) => ExtensionType[t]).join(", ") || "none"}`);
       }
     }
     const out = run(["scripts/setup.ts", "init"], { TOKEN_MINT: need("mint"), KEEPER: cfg.bots.keeper, PUBLISHER: cfg.bots.publisher, GUARDIAN: need("guardian") });
-    log(out.split("\n").filter((l) => /initialized|revenue/.test(l)).join("\n   "));
+    log(out.split("\n").filter((l) => /initialized|revenue|permanent params/.test(l)).join("\n   "));
     state.initialized = true;
     save();
     break;
@@ -344,6 +364,7 @@ switch (step) {
   }
 
   case "handover-propose": {
+    if (!state.treasury) throw new Error("run treasury first (launch order: … → treasury → handover)");
     const multisigPda = new PublicKey(need("multisig"));
     const vault = new PublicKey(need("vault"));
     await (tokenomics.methods as any).proposeAdmin(vault).accountsPartial({ admin: launcher.publicKey }).rpc();
@@ -366,6 +387,14 @@ switch (step) {
 
   case "timelock-propose": {
     const multisigPda = new PublicKey(need("multisig"));
+    {
+      // the time lock goes on only after the vault really is the admin, with nothing else queued
+      // (a config change can make still-pending proposals stale)
+      const c: any = await (tokenomics.account as any).config.fetch(P.config, "confirmed");
+      if (!c.admin.equals(new PublicKey(need("vault")))) throw new Error("the vault is not the program admin yet — run handover-propose / handover-execute first");
+      const pending = (await sq.inspect(connection, multisigPda)).pending;
+      if (pending.length) throw new Error(`proposal(s) ${pending.map((p) => `#${p.index} (${p.status})`).join(", ")} still pending — execute or cancel them first`);
+    }
     const secs = cfg.squads.postLaunchTimeLockSeconds ?? 172_800;
     const index = await sq.proposeSetTimeLock(connection, launcher, multisigPda, secs);
     state.timelockTx = index.toString();
@@ -502,6 +531,13 @@ switch (step) {
       okp("note: the dev wallet is a voter; it alone can also redirect the 5% dev SOL (rotate_dev_beneficiary) — by design");
     if ((cfg.squads.postLaunchTimeLockSeconds ?? 0) < 86_400) bad("postLaunchTimeLockSeconds should be ≥ 24h (48h recommended)");
     else okp(`post-launch Squads time lock ${(cfg.squads.postLaunchTimeLockSeconds / 3600).toFixed(0)}h`);
+    for (const [role, v] of [["keeper", process.env.VAULT_KEEPER_PUBKEY], ["publisher", process.env.VAULT_PUBLISHER_PUBKEY]] as const) {
+      if (!v) bad(`run preflight through the vault (vault.ts run --role launch …) so the ${role} key can be compared with launch.config.json`);
+      else if (cfg.bots[role] !== v) bad(`launch.config.json bots.${role} is ${cfg.bots[role]}, but the vault's ${role} key (the one server-push installs) is ${v}`);
+      else okp(`bots.${role} = the vault's ${role} key`);
+    }
+    if (!process.env.HELIUS_LAUNCH_API_KEY_SET) bad("HELIUS_LAUNCH_API_KEY is not set in the vault — this laptop would use the keeper's (IP-locked) key, so emergency guardian commands would fail. vault.ts set HELIUS_LAUNCH_API_KEY");
+    else okp("this laptop has its own Helius key (HELIUS_LAUNCH_API_KEY)");
     for (const role of ["keeper", "publisher"]) {
       if (/^</.test(cfg.bots[role])) continue; // placeholder, already reported
       const b = (await connection.getBalance(new PublicKey(cfg.bots[role])).catch(() => 0)) / 1e9;

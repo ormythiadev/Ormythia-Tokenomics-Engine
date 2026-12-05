@@ -18,7 +18,7 @@ import { loadFeed, verifyFeed, type PointsRecord } from "../src/feeds.ts";
 import { gamePayouts } from "../src/scoring.ts";
 import { uploadJson } from "../src/upload.ts";
 import { acquireLock, settlePending } from "../src/files.ts";
-import { ata, connect, env, hexToBytes, KIND_WEEKLY, pdas, rewardExclusions, tokenAmount, tokenProgramOf, toBN } from "../src/chain.ts";
+import { ata, connect, env, hexToBytes, KIND_WEEKLY, pdas, rewardExclusions, requireSquadsVault, tokenAmount, tokenProgramOf, toBN } from "../src/chain.ts";
 
 const { values } = parseArgs({
   options: {
@@ -43,6 +43,7 @@ if (!(await acquireLock(values.dir!, "publisher.lock", 10 * 60))) throw new Erro
 const { connection, signer, tokenomics } = connect();
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
+requireSquadsVault(connection);
 const P = pdas(tokenomics.programId);
 await settlePending(outDir, async (e) => {
   const a: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_WEEKLY, e), "confirmed");

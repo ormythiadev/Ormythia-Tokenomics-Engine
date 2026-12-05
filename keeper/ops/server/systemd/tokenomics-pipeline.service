@@ -12,7 +12,7 @@ EnvironmentFile=/etc/tokenomics/keeper.env
 Environment=DATA_DIR=/var/lib/tokenomics/keeper/data
 WorkingDirectory=/var/lib/tokenomics/keeper
 ExecStart=/usr/bin/node /opt/tokenomics/keeper/scripts/pipeline.ts 
-TimeoutStartSec=240
+TimeoutStartSec=330
 ReadWritePaths=/var/lib/tokenomics/keeper
 NoNewPrivileges=yes
 ProtectSystem=strict

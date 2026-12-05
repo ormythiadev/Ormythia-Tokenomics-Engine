@@ -12,7 +12,7 @@ EnvironmentFile=/etc/tokenomics/watchdog.env
 Environment=DATA_DIR=/var/lib/tokenomics/watchdog/data
 WorkingDirectory=/var/lib/tokenomics/watchdog
 ExecStart=/usr/bin/node /opt/tokenomics/keeper/scripts/watchdog.ts --state /var/lib/tokenomics/watchdog/data/watchdog.json
-TimeoutStartSec=240
+TimeoutStartSec=290
 ReadWritePaths=/var/lib/tokenomics/watchdog
 NoNewPrivileges=yes
 ProtectSystem=strict

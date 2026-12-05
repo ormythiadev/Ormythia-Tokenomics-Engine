@@ -163,12 +163,18 @@ pub fn set_roles(
     publisher: Pubkey,
 ) -> Result<()> {
     let c = &mut ctx.accounts.config;
-    require_keys_eq!(c.keeper, expected_keeper, TokenomicsError::RoleChanged);
-    require_keys_eq!(
-        c.publisher,
-        expected_publisher,
-        TokenomicsError::RoleChanged
-    );
+    // only a key that CHANGES must match its expected current value: a queued rotation of one
+    // role isn't invalidated when the guardian disables the other
+    if keeper != c.keeper {
+        require_keys_eq!(c.keeper, expected_keeper, TokenomicsError::RoleChanged);
+    }
+    if publisher != c.publisher {
+        require_keys_eq!(
+            c.publisher,
+            expected_publisher,
+            TokenomicsError::RoleChanged
+        );
+    }
     c.keeper = keeper;
     c.publisher = publisher;
     emit!(RolesUpdated { keeper, publisher });

@@ -200,3 +200,31 @@ Three new reviews ran on the public commit `c85a220` (fresh clone of GitHub `mai
 | OSV.dev advisories | Info | None reach the deployed program: `curve25519-dalek` is only built off-chain (x86 AVX-512 bug); `crypto-bigint` / `ctutils` are test-side. npm: `bigint-buffer`, `stream-json`, `toml`, `uuid` inside the Solana client libraries (hostile-input parsing; fixes are major-version jumps) — monitored |
 
 Accepted (unchanged): `MAX_ROUTER_LAMPORT_SPEND` stays 0.01 SOL per swap (no route is known to need less; a stolen keeper is switched off by the guardian); `claim` still creates the claimant's token account for SOL-only leaves (the push bot now skips uneconomic ones); the $200/wallet daily cap gives very large holders a reason to split wallets (your choice); hourly rewards to program-owned wallets (smart-contract wallets) are paid like any holder.
+
+## Third independent AI review (2026-12-05) and fixes
+
+Three reviews of the public commit `4029b62` plus all fork tests (Fork A incl. the new LP post-checks against real PumpSwap on a Token-2022 coin, 2-of-3 multisig, Fork B fee path — all PASS). On-chain verdict: "ready to deploy as written, no Critical/High/Medium". Bots: "no fund-loss bugs; fix likely false alarms". Launch readiness: "no-go until H1–H3, then go". A real Pump coin on the fork was inspected: Token-2022, no mint/freeze authority, only MetadataPointer + TokenMetadata — the launch checks pass on it.
+
+| Finding | Severity | Fix |
+|---|---|---|
+| Hourly payouts not recomputed — a stolen publisher could list wallets with `twab: 0` or seeded wallets | High | `recomputeHourly`: holder payouts must follow exactly from the file's scores (weight = TWAB × age bracket, capped shares, carry first, the watchdog's own minimum payout), bot top-ups capped; then top payees' real on-chain balances are checked against their scored TWAB |
+| Share-cap false alarms on honest early roots (few holders, ×5 age) | High | Every kind is now recomputed exactly, so the generic share cap defaults off (`MAX_LEAF_SHARE_BPS=10000`) |
+| Bot keys: docs said the installer generates them; the vault actually does | High (docs) | LAUNCH/HOSTING corrected; preflight (run through the vault) compares `launch.config.json` bots with the vault's keys |
+| Watchdog could be silent (optional webhook, same server as the publisher) | High | Webhook mandatory for the watchdog role (its timer stays off without one); daily 💚 heartbeat; a separate watchdog server documented as recommended |
+| `SQUADS_VAULT` unset on the publisher → permanent false alarm | Medium | Hourly/daily/weekly refuse to run on a real cluster without `SQUADS_VAULT` |
+| Hourly could exceed its 3000 s systemd timeout | Medium | `TimeoutStartSec=5400` (pipeline 330, watchdog 290) |
+| First hourly root false alarm (empty hours before the first payout) | Medium | Only hours where something accrued count; the first root's bound is no longer 24 h |
+| Balance checks read RPC errors / non-ATA holdings as zero | Medium | All of an owner's token accounts are summed; errors retry and are skipped, never counted as "holds nothing" |
+| Sudden-recipient-switch alarm too sensitive | Medium | Only with ≥ 30 previously scored wallets |
+| Watchdog re-fetched every live root every 5 minutes | Medium | Roots verified once are cached outside their veto window |
+| Lock: pid reuse after reboot | Medium | pid + boot id + process start time |
+| Snapshot guard weak with few holders | Medium | Any drop of >10% (or any drop below 50 holders) is re-read; the two reads must agree; a >50% drop is refused |
+| Pyth staleness lost the hour | Medium | Price lookups retried |
+| Daily per-wallet cap read from the file | Medium | Watchdog pins `DAILY_MAX_PER_WALLET_USD` |
+| Handover / time-lock order not enforced; time-lock config change could strand a pending handover | Medium | `handover-propose` needs `treasury`; `timelock-propose` needs the vault to be admin and nothing pending; `init` needs a verified `coin-execute` |
+| No way to rehearse the emergency path | Medium | `launch.ts guardian-test` (memo-only guardian proposal) — run it right after `multisig`, approve from a hardware wallet |
+| `HELIUS_LAUNCH_API_KEY` missing silently fell back to the keeper key | Medium | Preflight fails without it |
+| On-chain slippage bound too loose (10–3000 bps, permanent) | Low (on-chain) | Bounds now 150–500 bps (launch uses 300) |
+| A router/deposit could leave a vault below rent-exemption | Low (on-chain) | Post-CPI check: vault ≥ rent minimum |
+| `set_roles` checked both keys even when only one changes | Info (on-chain) | Only a changing key must match its expected value. Test: `set_roles_checks_only_the_changing_key` |
+| Small items | Low | `AlreadyClaimed` races aren't failures; lost carry file still chains from epoch − 1; mint authority, MintCloseAuthority and InterestBearing mints refused; burn address excluded; localhost http only on a local RPC; error text truncated; NFT-reserve power disclosed; revoke → next-root carry note documented; stale doc lines fixed |

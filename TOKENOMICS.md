@@ -108,7 +108,7 @@ export RPC_URL=<paid mainnet RPC> TOKEN_MINT=<mint>
 |---|---|---|
 | Once | `KEEPER=.. PUBLISHER=.. node scripts/setup.ts init` | upgrade authority |
 | Once | `launch.ts treasury` (creates the canonical lock — unlocks 2028-01-01, authority = the multisig vault, verified — and pins it as the 5% SOL treasury) | `Evic8y…Zb9D` |
-| Once | `node scripts/setup.ts handover --multisig <squads>` then `accept_admin` from Squads | admin |
+| Once | `launch.ts handover-propose` → approve → `handover-execute` (the vault accepts the admin role) | deploy wallet proposes, multisig approves |
 | Once | `launch.ts program-authority` + `locks-authority` right after `init` (both upgrade authorities → Squads vault); later `finalize-propose` / `finalize-execute` freeze `buyback_splitter` through the multisig | deploy wallet proposes, multisig approves |
 | Every 10 min | `node scripts/snapshot.ts` (holder balance log for TWAB/age) | any (read-only) |
 | Hourly | `node scripts/hourly.ts` (pushes due hourly SOL claims, publishes the last hour; uploads its data file via `PINATA_JWT`) | publisher |
@@ -175,7 +175,7 @@ Undocumented details the forks exposed (all handled in code):
 
 | Who | Can | Cannot |
 |---|---|---|
-| **Squads multisig** (`buyback_splitter` admin) | rotate the keeper / publisher bot keys; veto a bad reward root during its challenge window; register the 50 alpha NFTs once (`finalize_nfts` then locks them); hand these same powers to a new multisig/DAO | change any ratio, schedule, parameter, router, pool, destination or address; pause anything; move any vault funds |
+| **Squads multisig** (`buyback_splitter` admin) | rotate the keeper / publisher bot keys; veto a bad reward root during its challenge window; register the 50 alpha NFTs once (`finalize_nfts` then locks them); hand these same powers to a new multisig/DAO | change any ratio, schedule, parameter, router, pool, destination or address; pause anything; move vault funds. **One indirect power:** the NFT reserve (10% of rewards SOL, accruing from launch) is paid to whichever 50 NFT mints the multisig registers — register and `finalize_nfts` early so this is settled in public. |
 | **Squads multisig** (treasury-lock authority) | from 2028-01-01 00:00 UTC, withdraw treasury SOL; nominate a new authority such as a future DAO (accepted by it no sooner than 7 days later) | withdraw before 2028-01-01 under the current code |
 | **Squads multisig** (`token_locks` upgrade authority) | upgrade `token_locks` (each upgrade waits the 48h time lock; the watchdog alerts) — e.g. to add governance; freeze it later; upgrade `buyback_splitter` only until it is frozen | upgrade `buyback_splitter` once frozen |
 | **Dev wallet** `DkUoDn…RXAFy` | receive the 5% SOL monthly (paid by anyone's crank on/after the 1st); rotate its own payout wallet | change the 5%, the monthly schedule, or take more than has accrued |

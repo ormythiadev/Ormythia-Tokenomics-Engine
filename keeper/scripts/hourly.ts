@@ -25,7 +25,7 @@ import { tokenUsd } from "../src/price.ts";
 import { DEFAULT_HOURLY, hourlyPayouts } from "../src/scoring.ts";
 import { acquireLock, atomicWrite, readEvents, settlePending } from "../src/files.ts";
 import {
-  ata, connect, env, hexToBytes, KIND_HOURLY, pdas, rewardExclusions, spendableLamports, tokenProgramOf, toBN,
+  ata, connect, env, hexToBytes, KIND_HOURLY, pdas, rewardExclusions, requireSquadsVault, spendableLamports, tokenProgramOf, toBN,
 } from "../src/chain.ts";
 
 const { values } = parseArgs({
@@ -49,6 +49,7 @@ const ctx = connect();
 const { connection, signer, tokenomics, provider } = ctx;
 const mint = new PublicKey(env("TOKEN_MINT"));
 const tokenProgram = await tokenProgramOf(connection, mint);
+requireSquadsVault(connection);
 const P = pdas(tokenomics.programId);
 const now = Math.floor(Date.now() / 1000);
 let failures = 0;
@@ -105,7 +106,7 @@ if (!values["no-publish"] && inFlight) {
     throw new Error(`hourly: on-chain cadence still blocks publishing (last root ${nowP - last}s ago) — this hour is NOT published`);
   } else if (!existsSync(statePath) || nowP - statSync(statePath).mtimeMs / 1000 > 30 * 60) {
     // TWAB needs fresh balances: snapshot.ts runs every 10 minutes
-    throw new Error(`holder snapshot is missing or older than 20 min (${statePath}) — is tokenomics-snapshot.timer running?`);
+    throw new Error(`holder snapshot is missing or older than 30 min (${statePath}) — is tokenomics-snapshot.timer running?`);
   } else {
     const free = (await spendableLamports(connection, P.rewards)) - BigInt(config.rewardsSolCommitted.toString());
     const bps = BigInt(process.env.HOURLY_SOL_BPS ?? "7500");
@@ -114,7 +115,10 @@ if (!values["no-publish"] && inFlight) {
     let minTwab = BigInt(process.env.MIN_TWAB ?? "0");
     let priceInfo: Record<string, unknown> = {};
     if (process.env.MIN_TWAB_USD) {
-      const u = await tokenUsd(provider, tokenomics, mint);
+      // the Pyth SOL/USD feed must be fresh; retry a few times rather than lose the hour
+      let u: Awaited<ReturnType<typeof tokenUsd>> | undefined;
+      for (let i = 0; i < 4 && !u; i++) u = await tokenUsd(provider, tokenomics, mint).catch(async (e) => (i === 3 ? Promise.reject(e) : (await new Promise((r) => setTimeout(r, 20_000)), undefined)));
+      if (!u) throw new Error("no token price");
       minTwab = u.usdToRaw(Number(process.env.MIN_TWAB_USD));
       priceInfo = { minTwabUsd: Number(process.env.MIN_TWAB_USD), usdPerToken: u.usdPerToken, solUsd: u.solUsd, priceSource: u.source };
     }
@@ -168,7 +172,8 @@ if (!values["no-publish"] && inFlight) {
         const add = v - (carryIn.get(w) ?? 0n);
         if (add > 0n) accrued[w] = (BigInt(accrued[w] ?? "0") + add).toString();
       }
-      atomicWrite(carryPath, JSON.stringify({ hourEnd: end, epoch: carryState.epoch, carry: carryOut, accrued, emptyHours: (carryState.emptyHours ?? 0) + 1 } satisfies CarryState));
+      const accruedThisHour = [...carry].some(([w, v]) => v > (carryIn.get(w) ?? 0n));
+      atomicWrite(carryPath, JSON.stringify({ hourEnd: end, epoch: carryState.epoch, carry: carryOut, accrued, emptyHours: (carryState.emptyHours ?? 0) + (accruedThisHour ? 1 : 0) } satisfies CarryState));
       console.log(`hourly: nothing to pay this hour (budget ${budget} lamports, ${scored.length} eligible holders, ${carry.size} carrying over)`);
     } else {
       const dist = buildDistribution(KIND_HOURLY, epoch, payouts, {
@@ -182,7 +187,9 @@ if (!values["no-publish"] && inFlight) {
         minTwab: params.minTwab.toString(),
         minSolPayout: params.minSolPayout.toString(),
         // chained: carriedIn must equal the previous root's carriedOut (the watchdog checks this)
-        carriedFromEpoch: carryState.epoch ?? null,
+        // chains from the previous root; if the carry file was lost, the carry is empty and still
+        // points at epoch − 1 (the watchdog checks the chain)
+        carriedFromEpoch: carryState.epoch ?? (epoch > 1n ? (epoch - 1n).toString() : null),
         carriedIn: Object.fromEntries([...carryIn].map(([k, v]) => [k, v.toString()])),
         accruedSinceLastRoot: carryState.accrued ?? {},
         emptyHours: carryState.emptyHours ?? 0,
