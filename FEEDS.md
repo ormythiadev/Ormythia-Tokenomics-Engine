@@ -5,7 +5,7 @@ Holder **SOL** is paid every hour from holdings alone (hourly TWAB × age bracke
 | Feed (`source`) | Produced by | Cadence | Records | Used by |
 |---|---|---|---|---|
 | `game` | game backend | weekly | `{ "wallet": "<address>", "points": 120 }` | weekly token rewards (`weekly.ts --game-feed`) |
-| `connects` | game website | daily | `{ "wallet": "<address>", "streakDays": 3 }` | daily airdrop (`daily.ts`, automatic: `CONNECTS_FEED_URL`) |
+| `connects` | game website | daily | `{ "wallet": "<address>", "streakDays": 3 }` (exactly these fields — anything else is refused, because only these are signed) | daily airdrop (`daily.ts`, automatic: `CONNECTS_FEED_URL`) |
 
 **Weekly tokens follow the points.** Each player's share of the week's tokens = their points ÷ all players' points. Holding the token is not required, but a wallet only appears in the feed after the player linked it by signature (below). Until the game feed is live, no weekly token rewards are published; the tokens simply accumulate in the rewards vault.
 
@@ -51,7 +51,7 @@ A wallet may appear in a feed only after its owner **proved ownership by signing
 }
 ```
 
-- **Epoch:** weekly feeds cover exactly the 7 days ending at `epochEnd` (unix seconds, UTC). The publisher runs the weekly rewards for that same window, within a 6h tolerance. A daily `connects` feed covers one UTC day (≤ 26h) and must be at most 2 days old.
+- **Epoch:** weekly feeds cover exactly 7 days (±6h) ending at `epochEnd` (unix seconds, UTC); each week must end after the last published one, and a feed (by its SHA-256) can never be published twice. A daily `connects` feed covers one UTC day (≤ 26h) and must be at most 2 days old.
 - **Signature:** Ed25519 over the UTF-8 bytes of the canonical JSON:
   `JSON.stringify({v, source, epochStart, epochEnd, generatedAt, records})`, with **records sorted by `wallet`** (plain string order) and each record's keys in the order shown (`wallet`, then `points` or `streakDays`). No spaces. `signFeed()` / `canonical()` in `keeper/src/feeds.ts` are the reference; other languages must produce byte-identical JSON.
 - **Rejected:** a wrong signer, a bad signature, an invalid wallet address, a duplicate wallet, non-integer or negative values, more than 78,000 records, the wrong epoch, stale or future feeds.
@@ -85,3 +85,15 @@ Weekly run: `tk-run publisher weekly.ts --game-feed <url|file> --publish --auto-
 Daily airdrop: automatic once `CONNECTS_FEED_URL` is set. `tokenomics-daily.timer` checks the URL every hour and airdrops each new day once (a feed whose day was already paid is skipped).
 
 **Rotating a feed key:** generate a new key on the source server, update the pinned public key on the publisher, and retire the old key. A leaked game-feed key could redirect that week's token rewards (up to 100% of the free tokens) to wallets of the attacker's choosing; the 24h veto window, the watchdog and the published feed let you catch and revoke it. Rotate immediately if a key may have leaked.
+
+## What the game website has to provide for the daily airdrop
+
+Nothing on your website is wired in yet — the publisher only needs **one URL** and **one public key**:
+
+1. **Wallet sign-in** on the website: the player connects a wallet and signs a message (Sign-In With Solana; `linkMessage()` / `verifyWalletLink()` in `keeper/src/feeds.ts` are the reference). Your backend verifies the signature and records "this wallet signed in on day D", plus the player's consecutive-day streak.
+2. **A signing key for the feed**, kept on the website's server: `node keeper/scripts/feed.ts keygen --out connects-feed-key.json` prints its public key → that is `CONNECTS_FEED_SIGNER` (publisher and watchdog).
+3. **Once per UTC day**, after the day ends, the backend writes the day's list `[{ "wallet": "...", "streakDays": n }]` and signs it: `node keeper/scripts/feed.ts sign --source connects --start <day start> --end <day end> --in day.json --key connects-feed-key.json --out feed.json` (or the same in your backend's language — the format is above).
+4. **Serve the newest signed day at a fixed HTTPS URL**, e.g. `https://<your site>/feeds/connects/latest` (optionally behind a bearer token = `FEED_HTTP_TOKEN`). That URL is `CONNECTS_FEED_URL`.
+5. Put the three values in the vault (`vault.ts set ENV_PUBLISHER_CONNECTS_FEED_URL …`, `ENV_PUBLISHER_CONNECTS_FEED_SIGNER …`, and `ENV_WATCHDOG_CONNECTS_FEED_SIGNER …`) and `server-push` both. The publisher checks the URL every hour at :20 and airdrops each new day once.
+
+Holdings are **not** part of the feed: the publisher takes them from its own on-chain snapshots (every ~10 minutes), so the website only proves who signed in.

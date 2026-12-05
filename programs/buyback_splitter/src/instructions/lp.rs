@@ -100,11 +100,21 @@ pub fn deposit_lp_and_burn<'info>(
     max_base_amount_in: u64,
     max_quote_amount_in: u64,
 ) -> Result<()> {
-    crate::instructions::buyback::require_sole_instruction(&ctx.accounts.instructions_sysvar.to_account_info())?;
+    crate::instructions::buyback::require_sole_instruction(
+        &ctx.accounts.instructions_sysvar.to_account_info(),
+    )?;
     let a = &mut *ctx.accounts;
     require!(lp_token_amount_out > 0, TokenomicsError::InvalidParam);
-    require_keys_eq!(a.global_config.key(), pumpswap::global_config(), TokenomicsError::InvalidPoolAccount);
-    require_keys_eq!(a.event_authority.key(), pumpswap::event_authority(), TokenomicsError::InvalidPoolAccount);
+    require_keys_eq!(
+        a.global_config.key(),
+        pumpswap::global_config(),
+        TokenomicsError::InvalidPoolAccount
+    );
+    require_keys_eq!(
+        a.event_authority.key(),
+        pumpswap::event_authority(),
+        TokenomicsError::InvalidPoolAccount
+    );
 
     // Oracle guard: deposit only when the pool price is near its 30-minute median.
     {
@@ -113,11 +123,19 @@ pub fn deposit_lp_and_burn<'info>(
             require!(d.len() >= 72, TokenomicsError::InvalidPoolAccount);
             Ok(u64::from_le_bytes(d[64..72].try_into().unwrap()))
         };
-        require_keys_eq!(*a.pool.owner, PUMPSWAP_PROGRAM_ID, TokenomicsError::InvalidPoolAccount);
+        require_keys_eq!(
+            *a.pool.owner,
+            PUMPSWAP_PROGRAM_ID,
+            TokenomicsError::InvalidPoolAccount
+        );
         let base = amount_of(&a.pool_base_vault.to_account_info())?;
         let quote = amount_of(&a.pool_quote_vault.to_account_info())?;
-        let eff = pumpswap::effective_quote_reserve(&a.pool.try_borrow_data()?, quote).ok_or(TokenomicsError::InvalidPoolAccount)?;
-        crate::instructions::oracle::check_oracle(&a.oracle, crate::math::price_x64(base, eff).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
+        let eff = pumpswap::effective_quote_reserve(&a.pool.try_borrow_data()?, quote)
+            .ok_or(TokenomicsError::InvalidPoolAccount)?;
+        crate::instructions::oracle::check_oracle(
+            &a.oracle,
+            crate::math::price_x64(base, eff).ok_or(TokenomicsError::InvalidPoolAccount)?,
+        )?;
     }
     let bump = a.config.bumps.lp;
     let signer: &[&[&[u8]]] = &[&[LP_SEED, &[bump]]];
@@ -149,7 +167,10 @@ pub fn deposit_lp_and_burn<'info>(
     }
     let max_quote = max_quote_amount_in.min(a.lp_wsol.amount);
     let max_base = max_base_amount_in.min(a.lp_token.amount);
-    require!(max_quote > 0 && max_base > 0, TokenomicsError::InsufficientFunds);
+    require!(
+        max_quote > 0 && max_base > 0,
+        TokenomicsError::InsufficientFunds
+    );
 
     let pre_base = a.lp_token.amount;
     let pre_quote = a.lp_wsol.amount;
@@ -165,7 +186,11 @@ pub fn deposit_lp_and_burn<'info>(
     data.extend_from_slice(&max_base.to_le_bytes());
     data.extend_from_slice(&max_quote.to_le_bytes());
 
-    let infos: Vec<AccountInfo<'info>> = vec![
+    // Accounts PumpSwap may require beyond its published IDL (it has added trailing accounts
+    // before) are passed through from `remaining_accounts`, so a PumpSwap upgrade can't strand the
+    // LP vault once this program is frozen. They are never signers: only the LP vault signs.
+    let extra: Vec<AccountInfo<'info>> = ctx.remaining_accounts.to_vec();
+    let mut infos: Vec<AccountInfo<'info>> = vec![
         a.pool.to_account_info(),
         a.global_config.to_account_info(),
         vault_ai.clone(),
@@ -182,8 +207,11 @@ pub fn deposit_lp_and_burn<'info>(
         a.event_authority.to_account_info(),
         a.pumpswap_program.to_account_info(),
     ];
-    let writable = [true, false, true, false, false, true, true, true, true, true, true, false, false, false, false];
-    let metas: Vec<AccountMeta> = infos
+    let writable = [
+        true, false, true, false, false, true, true, true, true, true, true, false, false, false,
+        false,
+    ];
+    let mut metas: Vec<AccountMeta> = infos
         .iter()
         .zip(writable)
         .map(|(ai, w)| AccountMeta {
@@ -192,6 +220,14 @@ pub fn deposit_lp_and_burn<'info>(
             is_writable: w,
         })
         .collect();
+    for ai in extra {
+        metas.push(AccountMeta {
+            pubkey: ai.key(),
+            is_signer: false,
+            is_writable: ai.is_writable,
+        });
+        infos.push(ai);
+    }
     invoke_signed(
         &Instruction {
             program_id: PUMPSWAP_PROGRAM_ID,

@@ -18,6 +18,9 @@ set -euo pipefail
 
 REPO="${REPO:-https://github.com/ormythiadev/Ormythia-Tokenomics-Engine.git}"
 BRANCH="${BRANCH:-main}"
+# REF=<full commit hash>: install exactly that reviewed commit (recommended on the key-holding
+# servers) instead of whatever the branch tip is right now.
+REF="${REF:-}"
 NODE_MAJOR="${NODE_MAJOR:-26}"
 APP=/opt/tokenomics
 ETC=/etc/tokenomics
@@ -53,6 +56,14 @@ if [ -d "$APP/.git" ]; then
 else
   git clone -q --branch "$BRANCH" "$REPO" "$APP"
 fi
+if [ -n "$REF" ]; then
+  case "$REF" in *[!0-9a-f]*) echo "REF must be a full commit hash"; exit 1;; esac
+  [ "${#REF}" -eq 40 ] || { echo "REF must be the full 40-character commit hash"; exit 1; }
+  git -C "$APP" -c advice.detachedHead=false checkout -q --detach "$REF"
+  [ "$(git -C "$APP" rev-parse HEAD)" = "$REF" ] || { echo "could not check out $REF"; exit 1; }
+else
+  echo "   (tip of $BRANCH — pin a reviewed commit with REF=<full hash> for the key-holding servers)"
+fi
 (cd "$APP/keeper" && npm ci --omit=dev --no-audit --no-fund --ignore-scripts)
 chown -R root:root "$APP" && chmod -R go-w "$APP"
 echo "   at commit $(git -C "$APP" rev-parse --short HEAD)"
@@ -71,6 +82,11 @@ set -euo pipefail
 role="$1"; script="$2"; shift 2
 case "$role" in keeper|publisher|watchdog) ;; *) echo "usage: tk-run keeper|publisher|watchdog <script.ts> [args]"; exit 1;; esac
 exec systemd-run --quiet --pty --wait --collect --uid="tk-$role" --gid="tk-$role" \
+  -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p PrivateDevices=yes \
+  -p ProtectProc=invisible -p ProcSubset=pid -p ProtectKernelTunables=yes -p ProtectKernelModules=yes \
+  -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p RestrictSUIDSGID=yes -p LockPersonality=yes \
+  -p "ReadWritePaths=/var/lib/tokenomics/$role" -p "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
+  -p SystemCallArchitectures=native -p SystemCallFilter=@system-service -p CapabilityBoundingSet= -p UMask=0077 \
   --property=EnvironmentFile=/etc/tokenomics/$role.env --setenv=DATA_DIR=/var/lib/tokenomics/$role/data \
   --working-directory=/var/lib/tokenomics/$role /usr/bin/node "/opt/tokenomics/keeper/scripts/$script" "$@"
 RUN
@@ -81,6 +97,11 @@ for role in "$@"; do
   echo "== role: $role (user $user)"
   id "$user" >/dev/null 2>&1 || useradd --system --no-create-home --home-dir "$VAR/$role" --shell /usr/sbin/nologin "$user"
   install -d -m 0700 -o "$user" -g "$user" "$VAR/$role" "$VAR/$role/data"
+  if [ "$role" = publisher ] && [ ! -f "$VAR/$role/data/exclude.json" ]; then
+    # wallets that never earn rewards (exchanges, team, market makers): edit this list
+    echo '[]' > "$VAR/$role/data/exclude.json"; chown "$user:$user" "$VAR/$role/data/exclude.json"
+    echo "   created $VAR/$role/data/exclude.json ([] — add exchange / team wallets)"
+  fi
   env_file="$ETC/$role.env"
   [ -f "$env_file" ] || install -m 0640 -o root -g "$user" "$APP/keeper/ops/server/$role.env.example" "$env_file"
   chown root:"$user" "$env_file" && chmod 0640 "$env_file"

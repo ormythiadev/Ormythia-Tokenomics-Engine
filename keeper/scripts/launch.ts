@@ -5,19 +5,28 @@
 //   node scripts/launch.ts <step> --config launch.config.json [--state launch-state.<cluster>.json]
 //
 // Steps:
-//   multisig        create the Squads multisig (proposer = KEYPAIR, voters from config) and fund the vault
+//   multisig        create the Squads multisig (proposer = KEYPAIR, voters from config) and fund the vault,
+//                   plus the GUARDIAN multisig (same voters + threshold, NO time lock — ever): the only one
+//                   that can veto a bad reward root or switch off a stolen bot key in time
+//   guardian        (only if the guardian wasn't created with `multisig`) create the guardian multisig
 //   coin-propose    propose ONE vault transaction: mint the coin (vault = creator) + fee sharing
 //                   100% → revenue PDA + lock — atomic, so fees are routed from the very first trade
 //   approve         (only for voters whose keypair files you list in --voter-keys; otherwise use the Squads app)
 //   coin-execute    execute it once approved
-//   init            initialize buyback_splitter for the new mint (vault ATAs, dev wallet, params)
+//   init            initialize buyback_splitter for the new mint (vault ATAs, dev wallet, params, guardian)
+//   program-authority  hand buyback_splitter's UPGRADE authority to the vault right after init, so no
+//                   single (hot) key can upgrade it during the bake-in; freezing then goes through the multisig
 //   treasury        create the treasury lock (unlocks 2028-01-01, authority = vault) + set_treasury
 //   handover-propose / handover-execute   make the vault the buyback_splitter admin
 //   timelock-propose / timelock-execute   after launch: every multisig action must wait
 //                   `squads.postLaunchTimeLockSeconds` (default 48h) before it can execute
 //   locks-authority hand token_locks' UPGRADE authority to the vault (it stays upgradeable, behind
 //                   the multisig + time lock, so governance can be added later)
-//   finalize        PERMANENTLY freeze buyback_splitter (needs --i-understand-this-is-permanent)
+//   finalize-propose / finalize-execute   PERMANENTLY freeze buyback_splitter through the multisig
+//                   (needs --i-understand-this-is-permanent; waits the time lock)
+//   guardian-revoke --kind hourly|daily|weekly --epoch <n>   propose a veto of a published root
+//   guardian-disable --role keeper|publisher                 propose switching a bot key off
+//   guardian-execute --index <n>    execute an approved guardian proposal (no time lock)
 //   locks-upgrade-propose --buffer <addr> / locks-upgrade-execute   later: upgrade token_locks
 //                   through the multisig (write the buffer with `solana program write-buffer`,
 //                   then `solana program set-buffer-authority <buffer> --new-buffer-authority <vault>`)
@@ -39,6 +48,10 @@ const { positionals, values } = parseArgs({
     state: { type: "string" },
     "voter-keys": { type: "string" },
     buffer: { type: "string" },
+    kind: { type: "string" },
+    epoch: { type: "string" },
+    role: { type: "string" },
+    index: { type: "string" },
     "i-understand-this-is-permanent": { type: "boolean", default: false },
   },
 });
@@ -64,6 +77,17 @@ const run = (args: string[], extraEnv: Record<string, string>) =>
   execFileSync("node", args, { env: { ...process.env, ...extraEnv }, encoding: "utf8" });
 const log = (...a: unknown[]) => console.log("  ", ...a);
 
+/** The guardian: same voters and threshold as the main multisig, NO time lock (and none can be added:
+ * configAuthority null, and the watchdog alerts if its time lock is ever non-zero). */
+async function createGuardian(voters: PublicKey[]) {
+  const g = await sq.createMultisig(connection, launcher, launcher.publicKey, voters, cfg.squads.threshold, 0);
+  state.guardianMultisig = g.multisigPda.toBase58();
+  state.guardian = g.vault.toBase58();
+  save();
+  log(`guardian multisig ${state.guardianMultisig}`);
+  log(`guardian vault    ${state.guardian}  (${cfg.squads.threshold}-of-${voters.length}, no time lock: can only veto roots / switch bot keys off)`);
+}
+
 switch (step) {
   case "multisig": {
     if (state.multisig) throw new Error(`multisig already created: ${state.multisig}`);
@@ -78,6 +102,61 @@ switch (step) {
     log(`vault    ${state.vault}  (funded ${Number(fund) / 1e9} SOL for coin + config rent)`);
     const deployVotes = voters.some((v) => v.equals(launcher.publicKey));
     log(`members: ${voters.map(String).join(", ")} (initiate+vote+execute)${deployVotes ? "" : `, proposer ${launcher.publicKey.toBase58()} (initiate+execute)`} — ${cfg.squads.threshold}-of-${voters.length}`);
+    if (!state.guardian) await createGuardian(voters);
+    break;
+  }
+
+  case "guardian": {
+    if (state.guardian) throw new Error(`guardian already created: ${state.guardianMultisig} (vault ${state.guardian})`);
+    await createGuardian((cfg.squads.voters as string[]).map((v) => new PublicKey(v)));
+    break;
+  }
+
+  case "guardian-revoke":
+  case "guardian-disable": {
+    const gms = new PublicKey(need("guardianMultisig"));
+    const gv = new PublicKey(need("guardian"));
+    let ix: TransactionInstruction;
+    let memo: string;
+    if (step === "guardian-revoke") {
+      const kinds: Record<string, number> = { weekly: 0, daily: 1, hourly: 2 };
+      const kind = kinds[values.kind ?? ""];
+      if (kind === undefined || !values.epoch) throw new Error("--kind hourly|daily|weekly --epoch <n> required");
+      const dist = P.distribution(kind, BigInt(values.epoch));
+      const d: any = await (tokenomics.account as any).distribution.fetch(dist, "confirmed");
+      ix = await (tokenomics.methods as any).revokeDistribution().accountsPartial({ authority: gv, distribution: dist, rentPayer: d.rentPayer }).instruction();
+      memo = `Guardian: revoke ${values.kind} #${values.epoch}`;
+    } else {
+      const roles: Record<string, number> = { keeper: 0, publisher: 1 };
+      const role = roles[values.role ?? ""];
+      if (role === undefined) throw new Error("--role keeper|publisher required");
+      ix = await (tokenomics.methods as any).disableRole(role).accountsPartial({ authority: gv }).instruction();
+      memo = `Guardian: disable ${values.role} key`;
+    }
+    const index = await sq.proposeVaultTx(connection, launcher, gms, [ix], { memo });
+    // the deploy wallet is one of the guardian's voters: cast its vote now, so one more is enough
+    const voted = await sq.approve(connection, launcher, gms, index).then(() => true, () => false);
+    log(`guardian proposal #${index}: ${memo}${voted ? " — deploy wallet approved;" : ""} → ${voted ? "one more voter approves" : "voters approve"} in app.squads.so (guardian multisig ${gms.toBase58()}), then: launch.ts guardian-execute --index ${index}`);
+    break;
+  }
+
+  case "guardian-execute": {
+    const gms = new PublicKey(need("guardianMultisig"));
+    const index = BigInt(values.index ?? (() => { throw new Error("--index <n> required"); })());
+    const status = await sq.proposalStatus(connection, gms, index);
+    if (status !== "Approved") throw new Error(`guardian proposal #${index} is ${status}; needs approval first`);
+    log(`executed: ${await sq.execute(connection, launcher, gms, index)}`);
+    break;
+  }
+
+  case "program-authority": {
+    // buyback_splitter stays upgradeable during the bake-in, but ONLY by the multisig vault (time-locked)
+    const vault = need("vault");
+    if (!state.initialized) throw new Error("run init first (initialize needs the deploy wallet as upgrade authority)");
+    const out = execFileSync("solana", ["program", "set-upgrade-authority", tokenomics.programId.toBase58(), "--new-upgrade-authority", vault, "--skip-new-upgrade-authority-signer-check", "-u", connection.rpcEndpoint, "-k", process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`], { encoding: "utf8" });
+    log(out.trim());
+    state.programAuthority = vault;
+    save();
     break;
   }
 
@@ -167,7 +246,20 @@ switch (step) {
   }
 
   case "init": {
-    const out = run(["scripts/setup.ts", "init"], { TOKEN_MINT: need("mint"), KEEPER: cfg.bots.keeper, PUBLISHER: cfg.bots.publisher });
+    // refuse a mint with Token-2022 extensions that would break or endanger the vaults
+    {
+      const { getExtensionTypes, ExtensionType, unpackMint } = await import("@solana/spl-token");
+      const mintKey = new PublicKey(need("mint"));
+      const mi = await connection.getAccountInfo(mintKey, "confirmed");
+      if (!mi) throw new Error("mint not found");
+      if (mi.owner.equals(TOKEN_2022_PROGRAM_ID)) {
+        const types = getExtensionTypes(unpackMint(mintKey, mi, TOKEN_2022_PROGRAM_ID).tlvData);
+        const banned = types.filter((t) => [ExtensionType.TransferHook, ExtensionType.PermanentDelegate, ExtensionType.TransferFeeConfig, ExtensionType.NonTransferable, ExtensionType.DefaultAccountState].includes(t));
+        if (banned.length) throw new Error(`mint has Token-2022 extensions that would break or endanger the vaults: ${banned.map((t) => ExtensionType[t]).join(", ")}`);
+        log(`mint extensions OK: ${types.map((t) => ExtensionType[t]).join(", ") || "none"}`);
+      }
+    }
+    const out = run(["scripts/setup.ts", "init"], { TOKEN_MINT: need("mint"), KEEPER: cfg.bots.keeper, PUBLISHER: cfg.bots.publisher, GUARDIAN: need("guardian") });
     log(out.split("\n").filter((l) => /initialized|revenue/.test(l)).join("\n   "));
     state.initialized = true;
     save();
@@ -274,12 +366,33 @@ switch (step) {
     break;
   }
 
-  case "finalize": {
+  case "finalize-propose": {
     if (!values["i-understand-this-is-permanent"]) throw new Error("this permanently freezes buyback_splitter; re-run with --i-understand-this-is-permanent");
-    for (const id of [tokenomics.programId.toBase58()]) {
-      const out = execFileSync("solana", ["program", "set-upgrade-authority", id, "--final", "-u", connection.rpcEndpoint, "-k", process.env.KEYPAIR ?? `${process.env.HOME}/.config/solana/id.json`], { encoding: "utf8" });
-      log(out.trim());
-    }
+    const vault = new PublicKey(need("vault"));
+    const programData = PublicKey.findProgramAddressSync([tokenomics.programId.toBuffer()], BPF_UPGRADEABLE)[0];
+    const pd = (await connection.getAccountInfo(programData))?.data;
+    if (!pd || pd[12] !== 1 || !new PublicKey(pd.subarray(13, 45)).equals(vault)) throw new Error("buyback_splitter's upgrade authority is not the vault — run program-authority first (or it is already frozen)");
+    const ix: TransactionInstruction = {
+      programId: BPF_UPGRADEABLE,
+      keys: [
+        { pubkey: programData, isSigner: false, isWritable: true },
+        { pubkey: vault, isSigner: true, isWritable: false }, // current authority; no new authority → frozen forever
+      ],
+      data: Buffer.from([4, 0, 0, 0]), // UpgradeableLoaderInstruction::SetAuthority
+    } as TransactionInstruction;
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "PERMANENTLY freeze buyback_splitter" });
+    state.finalizeTx = index.toString();
+    save();
+    log(`proposal #${index}: freeze buyback_splitter → approve in Squads, wait the time lock, then launch.ts finalize-execute`);
+    break;
+  }
+
+  case "finalize-execute": {
+    const multisigPda = new PublicKey(need("multisig"));
+    const index = BigInt(need("finalizeTx"));
+    const status = await sq.proposalStatus(connection, multisigPda, index);
+    if (status !== "Approved") throw new Error(`proposal #${index} is ${status}`);
+    log(`buyback_splitter frozen: ${await sq.execute(connection, launcher, multisigPda, index)}`);
     state.finalized = true;
     save();
     break;
@@ -314,6 +427,8 @@ switch (step) {
     if (cfg.squads.threshold < 1 || cfg.squads.threshold > voters.length) bad("bad squads threshold");
     else if (voters.includes(launcher.publicKey.toBase58()) && cfg.squads.threshold < 2) bad("the deploy wallet is a voter, so threshold must be ≥ 2 (it is a hot key)");
     else okp(`multisig ${cfg.squads.threshold}-of-${voters.length}${voters.includes(launcher.publicKey.toBase58()) ? " (deploy wallet is one voter)" : ""}`);
+    if (voters.includes("DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy"))
+      okp("note: the dev wallet is a voter; it alone can also redirect the 5% dev SOL (rotate_dev_beneficiary) — by design");
     if ((cfg.squads.postLaunchTimeLockSeconds ?? 0) < 86_400) bad("postLaunchTimeLockSeconds should be ≥ 24h (48h recommended)");
     else okp(`post-launch Squads time lock ${(cfg.squads.postLaunchTimeLockSeconds / 3600).toFixed(0)}h`);
     for (const role of ["keeper", "publisher"]) {
@@ -352,6 +467,16 @@ switch (step) {
 
   case "status": {
     console.log(JSON.stringify(state, null, 2));
+    if (state.guardianMultisig) {
+      const g = await sq.inspect(connection, new PublicKey(state.guardianMultisig));
+      log(`guardian: threshold ${g.threshold}, time lock ${g.timeLock}s${g.timeLock ? "  ← MUST be 0" : ""}, ${g.members.length} members`);
+      const c: any = await (tokenomics.account as any).config.fetchNullable(P.config);
+      if (c) log(`config.guardian ${c.guardian.toBase58()}${c.guardian.toBase58() === state.guardian ? " ✓" : "  ← does not match the guardian vault"}; keeper ${c.keeper.toBase58()}; publisher ${c.publisher.toBase58()}`);
+    }
+    {
+      const li = await connection.getAccountInfo(TREASURY_LOCK);
+      if (li && state.vault) log(`treasury lock authority ${new PublicKey(li.data.subarray(40, 72)).toBase58()}${new PublicKey(li.data.subarray(40, 72)).toBase58() === state.vault ? " ✓ (vault)" : "  ← NOT the vault"}`);
+    }
     if (state.multisig) {
       const i = await sq.inspect(connection, new PublicKey(state.multisig));
       log(`multisig: threshold ${i.threshold}, time lock ${i.timeLock}s, config authority ${i.configAuthority}`);
@@ -366,6 +491,6 @@ switch (step) {
   }
 
   default:
-    console.log("steps: preflight | multisig | coin-propose | approve | coin-execute | init | treasury | handover-propose | handover-execute | timelock-propose | timelock-execute | locks-authority | finalize | status | locks-upgrade-propose | locks-upgrade-execute");
+    console.log("steps: preflight | multisig | guardian | coin-propose | approve | coin-execute | init | program-authority | treasury | handover-propose | handover-execute | timelock-propose | timelock-execute | locks-authority | finalize-propose | finalize-execute | status | guardian-revoke | guardian-disable | guardian-execute | locks-upgrade-propose | locks-upgrade-execute");
 }
 void PUMP_FEES_PROGRAM;

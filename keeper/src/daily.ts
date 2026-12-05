@@ -1,16 +1,21 @@
 // Daily airdrop for wallets that connected to the game website that day.
 //
 // Connections must be proven with a signed message (Sign-In With Solana) so a
-// wallet can't be claimed by someone who doesn't own it. To blunt sybil farms
-// (thousands of empty wallets "connecting"), eligibility requires holding at
-// least `minHolding` tokens. Each day pays out 100% of the airdrop vault's free
-// tokens (everything routed to it since the last drop), so nothing sits idle.
+// wallet can't be claimed by someone who doesn't own it. Each day pays out 100% of
+// the airdrop vault's free tokens (everything routed to it since the last drop).
+//
+// Share = holding × streak bonus, where holding = min(the wallet's time-weighted average
+// balance over that day, its balance now). Weighting by holding (not one share per wallet)
+// makes sybil farms pointless: 1,000 wallets with 1,000 tokens each earn exactly what one
+// wallet with 1,000,000 tokens earns. Eligibility needs at least `minHolding` (1,000 tokens
+// by default) at the latest snapshot, which is cheap for real players to reach.
 import type { Payout } from "./merkle.ts";
 
 export interface DailyConnect {
   wallet: string;
   streakDays: number; // consecutive days connected, including today
-  holding: bigint; // token balance at the daily snapshot
+  holding: bigint; // token balance at the latest snapshot (eligibility: ≥ minHolding)
+  dayTwab?: bigint; // time-weighted average balance over the feed's day (weight = min(dayTwab, holding))
 }
 
 export interface DailyParams {
@@ -43,9 +48,10 @@ export function dailyPayouts(connects: DailyConnect[], freeBalance: bigint, p: D
   if (eligible.length === 0) return [];
   const budget = dailyBudget(freeBalance, p.budgetBps);
   const SCALE = 1_000_000;
-  const weights = eligible.map((c) =>
-    BigInt(Math.round((1 + p.streakBonusPerDay * Math.min(c.streakDays, p.streakMaxDays)) * SCALE)),
-  );
+  const weights = eligible.map((c) => {
+    const base = c.dayTwab !== undefined && c.dayTwab < c.holding ? c.dayTwab : c.holding;
+    return base * BigInt(Math.round((1 + p.streakBonusPerDay * Math.min(c.streakDays, p.streakMaxDays)) * SCALE));
+  });
   // Water-filling: wallets that hit maxPerWallet are fixed at the cap and the rest of the budget is
   // re-split among the others, so the whole budget goes out unless EVERY wallet is capped.
   const amounts = new Array<bigint>(eligible.length).fill(0n);

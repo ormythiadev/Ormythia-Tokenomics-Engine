@@ -57,11 +57,16 @@ export function ed25519Verify(message: Uint8Array, signature: Uint8Array, pub32:
   }
 }
 
-/** Deterministic bytes that get signed: fixed key order, records sorted by wallet. */
+/** Exactly the fields that are signed for one record of `source` (nothing else is ever used). */
+const signedRecord = (source: FeedSource, r: any) =>
+  source === "game" ? { wallet: r.wallet, points: r.points } : { wallet: r.wallet, streakDays: r.streakDays };
+
+/** Deterministic bytes that get signed: fixed key order, records sorted by wallet. The record
+ * shape is chosen by the feed's SOURCE (not by which keys a record happens to carry). */
 export function canonical(p: FeedPayload): string {
   const recs = [...p.records]
     .sort((a, b) => (a.wallet < b.wallet ? -1 : a.wallet > b.wallet ? 1 : 0))
-    .map((r) => ("points" in r ? { wallet: r.wallet, points: r.points } : { wallet: r.wallet, streakDays: (r as ConnectRecord).streakDays }));
+    .map((r) => signedRecord(p.source, r));
   return JSON.stringify({ v: p.v, source: p.source, epochStart: p.epochStart, epochEnd: p.epochEnd, generatedAt: p.generatedAt, records: recs });
 }
 export const feedDigest = (p: FeedPayload) => createHash("sha256").update(canonical(p)).digest("hex");
@@ -109,7 +114,10 @@ export function verifyFeed(env: unknown, o: VerifyOpts): { payload: FeedPayload;
   if (now - e.epochEnd > (o.maxAgeSecs ?? 3 * 86_400)) throw new Error(`feed is stale (ended ${new Date(e.epochEnd * 1000).toISOString()})`);
   if (e.records.length > MAX_RECORDS) throw new Error(`too many records (${e.records.length} > ${MAX_RECORDS})`);
   const seen = new Set<string>();
+  const allowed = o.source === "game" ? ["wallet", "points"] : ["wallet", "streakDays"];
   for (const [i, r] of e.records.entries()) {
+    if (!r || typeof r !== "object" || Object.keys(r).some((k) => !allowed.includes(k)))
+      throw new Error(`record ${i}: unexpected fields (a ${o.source} record is exactly {${allowed.join(", ")}}) — extra fields are not covered by the signature`);
     if (!isWallet((r as any)?.wallet)) throw new Error(`record ${i}: invalid wallet ${(r as any)?.wallet}`);
     if (seen.has(r.wallet)) throw new Error(`record ${i}: duplicate wallet ${r.wallet}`);
     seen.add(r.wallet);
@@ -121,15 +129,21 @@ export function verifyFeed(env: unknown, o: VerifyOpts): { payload: FeedPayload;
       if (!Number.isInteger(p) || p < 0 || p > MAX_POINTS) throw new Error(`record ${i}: points must be an integer 0…${MAX_POINTS}`);
     }
   }
-  return { payload, digest: feedDigest(payload) };
+  // hand back only the signed fields
+  const clean: FeedPayload = { ...payload, records: e.records.map((r) => signedRecord(o.source, r)) };
+  return { payload: clean, digest: feedDigest(clean) };
 }
 
 /** Reads a feed from a file path or an https:// URL (FEED_HTTP_TOKEN → Bearer auth, if set). */
+export const MAX_FEED_BYTES = 64 * 1024 * 1024;
 export async function loadFeed(locator: string, bearerToken?: string): Promise<unknown> {
   if (/^https:\/\//.test(locator)) {
     const r = await fetch(locator, { headers: bearerToken ? { authorization: `Bearer ${bearerToken}` } : {}, signal: AbortSignal.timeout(30_000) });
     if (!r.ok) throw new Error(`feed ${locator}: HTTP ${r.status}`);
-    return r.json();
+    if (Number(r.headers.get("content-length") ?? 0) > MAX_FEED_BYTES) throw new Error(`feed ${locator}: larger than ${MAX_FEED_BYTES} bytes`);
+    const text = await r.text();
+    if (text.length > MAX_FEED_BYTES) throw new Error(`feed ${locator}: larger than ${MAX_FEED_BYTES} bytes`);
+    return JSON.parse(text);
   }
   if (/^http:\/\//.test(locator)) throw new Error("feeds must use https://");
   return JSON.parse(readFileSync(locator, "utf8"));

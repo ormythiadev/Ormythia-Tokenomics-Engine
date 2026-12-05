@@ -62,8 +62,10 @@ pub fn initialize(
     params: Params,
     keeper: Pubkey,
     publisher: Pubkey,
+    guardian: Pubkey,
 ) -> Result<()> {
     require!(params.validate(), TokenomicsError::InvalidParam);
+    require!(guardian != Pubkey::default(), TokenomicsError::InvalidParam);
 
     let c = &mut ctx.accounts.config;
     c.admin = ctx.accounts.admin.key();
@@ -74,7 +76,7 @@ pub fn initialize(
     c.token_program = ctx.accounts.token_program.key();
     c.router_program = JUPITER_V6_PROGRAM_ID; // informational; routers are a hard-coded whitelist
     c.params = params;
-    c.paused = false;
+    c.guardian = guardian;
     c.graduated = false;
     c.bumps = Bumps {
         config: ctx.bumps.config,
@@ -138,6 +140,7 @@ pub fn initialize(
 //   * set_roles: rotate the keeper / publisher bot keys (they can't move funds
 //     anywhere but fixed destinations)
 //   * revoke_distribution: veto a bad reward root during its challenge period
+//   * set_guardian: rotate the emergency guardian (see below)
 //   * register_nfts / finalize_nfts: register the 50 alpha NFTs once (then locked)
 //   * set_treasury: one-time, canonical lock only
 //   * propose_admin / accept_admin: hand these powers to a new multisig/DAO
@@ -155,6 +158,51 @@ pub fn set_roles(ctx: Context<AdminOnly>, keeper: Pubkey, publisher: Pubkey) -> 
     c.keeper = keeper;
     c.publisher = publisher;
     emit!(RolesUpdated { keeper, publisher });
+    Ok(())
+}
+
+pub fn set_guardian(ctx: Context<AdminOnly>, guardian: Pubkey) -> Result<()> {
+    require!(guardian != Pubkey::default(), TokenomicsError::InvalidParam);
+    ctx.accounts.config.guardian = guardian;
+    emit!(GuardianUpdated { guardian });
+    Ok(())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// guardian — the fast emergency brake. The admin multisig sits behind a 48h time lock, which is
+// longer than every veto window (1h / 4h / 24h), so the guardian (a second multisig with no time
+// lock) is what can actually stop a bad root or a stolen bot key in time. Its powers are strictly
+// negative: revoke a root during its veto window, or switch a bot key off (Pubkey::default can
+// never sign). Only the admin can set new bot keys afterwards (set_roles).
+// ─────────────────────────────────────────────────────────────────────────────
+
+pub const ROLE_KEEPER: u8 = 0;
+pub const ROLE_PUBLISHER: u8 = 1;
+
+#[derive(Accounts)]
+pub struct GuardianOrAdmin<'info> {
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.bumps.config,
+        constraint = authority.key() == config.guardian || authority.key() == config.admin @ TokenomicsError::Unauthorized
+    )]
+    pub config: Box<Account<'info, Config>>,
+    pub authority: Signer<'info>,
+}
+
+pub fn disable_role(ctx: Context<GuardianOrAdmin>, role: u8) -> Result<()> {
+    let c = &mut ctx.accounts.config;
+    let old = match role {
+        ROLE_KEEPER => std::mem::take(&mut c.keeper),
+        ROLE_PUBLISHER => std::mem::take(&mut c.publisher),
+        _ => return err!(TokenomicsError::InvalidParam),
+    };
+    emit!(RoleDisabled {
+        role,
+        old,
+        by: ctx.accounts.authority.key()
+    });
     Ok(())
 }
 
@@ -203,8 +251,16 @@ pub fn register_graduation(ctx: Context<RegisterGraduation>) -> Result<()> {
     require!(!c.graduated, TokenomicsError::AlreadyGraduated);
     let derived = pumpswap::derive_canonical_pool(&c.token_mint, &c.token_program);
     let pool = &ctx.accounts.pool;
-    require_keys_eq!(pool.key(), derived.pool, TokenomicsError::InvalidPoolAccount);
-    require_keys_eq!(*pool.owner, PUMPSWAP_PROGRAM_ID, TokenomicsError::InvalidPoolAccount);
+    require_keys_eq!(
+        pool.key(),
+        derived.pool,
+        TokenomicsError::InvalidPoolAccount
+    );
+    require_keys_eq!(
+        *pool.owner,
+        PUMPSWAP_PROGRAM_ID,
+        TokenomicsError::InvalidPoolAccount
+    );
     require!(!pool.data_is_empty(), TokenomicsError::InvalidPoolAccount);
     apply_pool(c, derived);
     Ok(())
@@ -236,6 +292,16 @@ pub struct Initialized {
 pub struct RolesUpdated {
     pub keeper: Pubkey,
     pub publisher: Pubkey,
+}
+#[event]
+pub struct GuardianUpdated {
+    pub guardian: Pubkey,
+}
+#[event]
+pub struct RoleDisabled {
+    pub role: u8,
+    pub old: Pubkey,
+    pub by: Pubkey,
 }
 #[event]
 pub struct AdminChanged {

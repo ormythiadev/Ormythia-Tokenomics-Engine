@@ -55,16 +55,24 @@ pub fn record_price(ctx: Context<RecordPrice>) -> Result<()> {
     let price = math::price_x64(base, eff_quote).ok_or(TokenomicsError::InvalidPoolAccount)?;
     let o = &mut ctx.accounts.oracle;
     o.bump = ctx.bumps.oracle;
-    require!(now >= o.last_ts().saturating_add(ORACLE_MIN_INTERVAL_SECS), TokenomicsError::OracleTooSoon);
+    require!(
+        now >= o.last_ts().saturating_add(ORACLE_MIN_INTERVAL_SECS),
+        TokenomicsError::OracleTooSoon
+    );
     o.push(now, price);
-    emit!(PriceRecorded { ts: now, price_x64: price });
+    emit!(PriceRecorded {
+        ts: now,
+        price_x64: price
+    });
     Ok(())
 }
 
 /// Fails unless `spot` is within ORACLE_MAX_DEVIATION_BPS of the 30-minute median.
 pub fn check_oracle(oracle: &PriceOracle, spot_price_x64: u128) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
-    let median = oracle.median_in_window(now).ok_or(TokenomicsError::OracleStale)?;
+    let median = oracle
+        .median_in_window(now)
+        .ok_or(TokenomicsError::OracleStale)?;
     require!(
         math::within_deviation(spot_price_x64, median, ORACLE_MAX_DEVIATION_BPS),
         TokenomicsError::OracleDeviation

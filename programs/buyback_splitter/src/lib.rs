@@ -3,7 +3,7 @@
 //! ```text
 //!   revenue_vault (PDA) ◄── creator fees / project SOL
 //!     │ split_revenue (permissionless)
-//!     ├─ 50% rewards ──┬─ 90% rewards_vault (weekly SOL, merkle)
+//!     ├─ 50% rewards ──┬─ 90% rewards_vault (hourly holder SOL + weekly game tokens, merkle)
 //!     │                └─ 10% nft_reserve   (50 NFTs × 0.2% of rewards SOL)
 //!     ├─ 40% buyback ──┬─ 2/3 buyback_vault ── execute_buyback (keeper, Jupiter)
 //!     │                └─ 1/3 lp_vault (SOL)            │
@@ -11,9 +11,9 @@
 //!     └─  5% dev_vault ── release_dev_sol on the 1st of each month
 //!                                                       ▼
 //!                                   bought tokens ── route_bought_tokens (permissionless)
-//!                                   ├ 50% → lp_vault (tokens) ── deposit_lp_and_burn → PumpSwap, LP burned
-//!                                   ├ 25% → rewards_vault tokens (weekly, merkle)
-//!                                   └ 25% → airdrop_vault tokens (daily, merkle)
+//!                                   ├ LP share (value-matched to LP SOL) → lp_vault ── deposit_lp_and_burn → PumpSwap, LP burned
+//!                                   ├ ½ of the rest → rewards_vault tokens (weekly game rewards, merkle)
+//!                                   └ ½ of the rest → airdrop_vault tokens (daily airdrop, merkle)
 //! ```
 //!
 //! Treasury 1-year lock and developer monthly vesting live in the separate
@@ -31,7 +31,6 @@ pub mod state;
 use instructions::*;
 use state::Params;
 
-
 declare_id!("3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT");
 
 #[program]
@@ -44,12 +43,22 @@ pub mod buyback_splitter {
         params: Params,
         keeper: Pubkey,
         publisher: Pubkey,
+        guardian: Pubkey,
     ) -> Result<()> {
-        admin::initialize(ctx, params, keeper, publisher)
+        admin::initialize(ctx, params, keeper, publisher, guardian)
     }
 
     pub fn set_roles(ctx: Context<AdminOnly>, keeper: Pubkey, publisher: Pubkey) -> Result<()> {
         admin::set_roles(ctx, keeper, publisher)
+    }
+
+    pub fn set_guardian(ctx: Context<AdminOnly>, guardian: Pubkey) -> Result<()> {
+        admin::set_guardian(ctx, guardian)
+    }
+
+    /// Guardian (or admin): switch off the keeper (0) or publisher (1) bot key immediately.
+    pub fn disable_role(ctx: Context<GuardianOrAdmin>, role: u8) -> Result<()> {
+        admin::disable_role(ctx, role)
     }
 
     pub fn propose_admin(ctx: Context<AdminOnly>, new_admin: Pubkey) -> Result<()> {
@@ -65,7 +74,10 @@ pub mod buyback_splitter {
         sinks::set_treasury(ctx)
     }
 
-    pub fn rotate_dev_beneficiary(ctx: Context<RotateDevBeneficiary>, new_beneficiary: Pubkey) -> Result<()> {
+    pub fn rotate_dev_beneficiary(
+        ctx: Context<RotateDevBeneficiary>,
+        new_beneficiary: Pubkey,
+    ) -> Result<()> {
         sinks::rotate_dev_beneficiary(ctx, new_beneficiary)
     }
 
@@ -115,7 +127,12 @@ pub mod buyback_splitter {
         max_base_amount_in: u64,
         max_quote_amount_in: u64,
     ) -> Result<()> {
-        lp::deposit_lp_and_burn(ctx, lp_token_amount_out, max_base_amount_in, max_quote_amount_in)
+        lp::deposit_lp_and_burn(
+            ctx,
+            lp_token_amount_out,
+            max_base_amount_in,
+            max_quote_amount_in,
+        )
     }
 
     // ── weekly rewards + daily airdrops ──
@@ -131,7 +148,14 @@ pub mod buyback_splitter {
         data_uri: String,
     ) -> Result<()> {
         distributor::publish_distribution(
-            ctx, kind, epoch, num_leaves, merkle_root, total_sol, total_tokens, data_uri,
+            ctx,
+            kind,
+            epoch,
+            num_leaves,
+            merkle_root,
+            total_sol,
+            total_tokens,
+            data_uri,
         )
     }
 

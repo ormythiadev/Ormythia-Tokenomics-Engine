@@ -8,6 +8,8 @@
 //             MULTISIG=<multisig address> EXPECTED_VOTERS=<a,b,c> EXPECTED_THRESHOLD=2 EXPECTED_MIN_TIMELOCK=172800
 //             MIN_KEEPER_SOL=0.5 MIN_PUBLISHER_SOL=0.1 MAX_ORACLE_AGE_SECS=600 REVENUE_STALL_SOL=1
 //             MAX_LEAF_SHARE_BPS=2500 (flag any wallet taking >25% of one epoch), IPFS_GATEWAY=…
+//             GUARDIAN_MULTISIG=<guardian multisig> EXPECTED_GUARDIAN=<its vault> (must have NO time lock)
+//             CONNECTS_FEED_SIGNER / GAME_FEED_SIGNER (re-derive daily / weekly payouts from the signed feeds)
 //
 // What it can and cannot do: it cannot STOP Pump (or anyone) from changing Pump's programs
 // or using Pump's admin overrides — nothing can. It makes any such change visible within
@@ -31,6 +33,7 @@ const LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 const TREASURY_LOCK = "Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa";
 const DEV_WALLET = "DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy";
 
+const multisigVaultEarly = () => process.env.EXPECTED_MULTISIG;
 const alerts: string[] = [];
 let now6: { sol: string; tok: string } | undefined;
 const ok: string[] = [];
@@ -84,7 +87,9 @@ expect(c.treasury.toBase58() === TREASURY_LOCK, "treasury = canonical lock Ed77�
 expect(c.devBeneficiary.toBase58() === DEV_WALLET, "dev wallet unchanged", `dev wallet now ${c.devBeneficiary.toBase58()} (only the dev can rotate it)`);
 const ours = await programInfo(tokenomics.programId);
 const locks = await programInfo(new PublicKey("3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE"));
-expect(ours.authority === "none (immutable)", "buyback_splitter: immutable", `buyback_splitter still upgradeable by ${ours.authority} — finalize it`);
+if (ours.authority === "none (immutable)") ok.push("buyback_splitter: immutable");
+// during the bake-in the upgrade authority is the multisig vault (48h time lock); anything else is an alert
+else expect(!!multisigVaultEarly() && ours.authority === multisigVaultEarly(), `buyback_splitter: upgradeable only by the multisig vault until finalize (${ours.authority})`, `buyback_splitter upgrade authority is ${ours.authority}${multisigVaultEarly() ? `, expected the multisig vault ${multisigVaultEarly()} (or frozen)` : " — hand it to the multisig vault (launch.ts program-authority) or finalize"}`);
 // token_locks stays upgradeable by the multisig vault (to add governance later). Any other
 // authority, or ANY upgrade, is an alert: an upgrade could change the treasury rules.
 const multisigVault = process.env.EXPECTED_MULTISIG;
@@ -129,6 +134,26 @@ if (process.env.MULTISIG) {
   for (const p of i.pending) alerts.push(`multisig proposal #${p.index} is ${p.status} — review it in app.squads.so before its time lock expires`);
 }
 
+// ── 4b. Guardian: the no-time-lock multisig that can veto roots / switch off bot keys in time ──
+{
+  const cg: any = await (tokenomics.account as any).config.fetch(P.config);
+  const wantG = process.env.EXPECTED_GUARDIAN;
+  if (wantG) expect(cg.guardian.toBase58() === wantG, `guardian = ${wantG}`, `GUARDIAN CHANGED → ${cg.guardian.toBase58()} (expected ${wantG})`);
+  if (process.env.GUARDIAN_MULTISIG) {
+    const { inspect } = await import("../src/squads.ts");
+    const g = await inspect(connection, new PublicKey(process.env.GUARDIAN_MULTISIG));
+    const voters = g.members.filter((m) => m.vote).map((m) => m.key);
+    const want = (process.env.EXPECTED_VOTERS ?? "").split(",").filter(Boolean);
+    if (want.length) expect(voters.length === want.length && want.every((v) => voters.includes(v)), `guardian voters: ${voters.join(", ")}`, `GUARDIAN VOTERS CHANGED: ${voters.join(", ")}`);
+    const wantThreshold = Number(process.env.EXPECTED_THRESHOLD ?? 0);
+    if (wantThreshold) expect(g.threshold === wantThreshold, `guardian threshold ${g.threshold}`, `GUARDIAN THRESHOLD CHANGED: ${g.threshold}`);
+    expect(g.timeLock === 0, "guardian: no time lock (can act inside a veto window)", `guardian has a ${g.timeLock}s time lock — it can no longer veto roots in time`);
+    for (const p of g.pending) alerts.push(`guardian proposal #${p.index} is ${p.status} — guardian actions are immediate: confirm it was intended`);
+  }
+  for (const [role, key] of [["keeper", cg.keeper], ["publisher", cg.publisher]] as const)
+    if (key.equals(PublicKey.default)) alerts.push(`${role} key is DISABLED (guardian/admin) — rotate in a new key with set_roles once the cause is fixed`);
+}
+
 // ── 5. Every open reward root: re-derive it from its public data file ──
 {
   const { verifyDistribution, gatewayUrl } = await import("../src/verify-root.ts");
@@ -159,19 +184,41 @@ if (process.env.MULTISIG) {
           capped: d.kind === KIND_HOURLY ? new Map([cfgW.keeper, cfgW.publisher].map((k: PublicKey) => [k.toBase58(), BigInt(Math.round(Number(process.env.BOT_TOPUP_MAX_SOL ?? "0.05") * 1e9))])) : undefined,
         },
       );
-      // hourly SOL is for holders: spot-check the 10 largest claimants actually hold the token
-      // (unless their payout is only SOL they had already earned in earlier hours)
+      const { recomputeDaily, recomputeWeekly, checkCarryChain } = await import("../src/recompute.ts");
+      const { KIND_DAILY, KIND_WEEKLY } = await import("../src/chain.ts");
+      // daily / weekly: the payouts must follow exactly from the signed feed embedded in the file
+      if (d.kind === KIND_DAILY && process.env.CONNECTS_FEED_SIGNER) issues.push(...recomputeDaily(file, process.env.CONNECTS_FEED_SIGNER));
+      if (d.kind === KIND_WEEKLY && process.env.GAME_FEED_SIGNER) issues.push(...recomputeWeekly(file, process.env.GAME_FEED_SIGNER));
+      // hourly SOL is for holders: carried-over amounts must chain from the previous root, and the
+      // 10 largest claimants must really hold a meaningful part of the balance they were paid for
       if (d.kind === KIND_HOURLY) {
+        const from = file.params?.carriedFromEpoch;
+        let previous: any = null;
+        if (from != null) {
+          const pd: any = await (tokenomics.account as any).distribution.fetchNullable(P.distribution(KIND_HOURLY, BigInt(from)), "confirmed");
+          if (pd) previous = await (await fetch(gatewayUrl(Buffer.from(pd.dataUri).toString("utf8").replace(/\0+$/, "")), { signal: AbortSignal.timeout(20_000) })).json();
+        }
+        issues.push(...checkCarryChain(file, previous));
         const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
         const tp = (await connection.getAccountInfo(mint))!.owner;
         const carried: Record<string, string> = file.params?.carriedIn ?? {};
+        const twab = new Map<string, bigint>((file.params?.scores ?? []).map((x: any) => [x.wallet, BigInt(x.twab)]));
         const top = [...file.leaves].sort((a: any, b: any) => Number(BigInt(b.sol) - BigInt(a.sol))).slice(0, 10);
         const botKeys = new Set([cfgW.keeper.toBase58(), cfgW.publisher.toBase58()]);
+        let thin = 0;
         for (const l of top) {
           if (botKeys.has(l.claimant) || BigInt(l.sol) <= BigInt(carried[l.claimant] ?? "0")) continue;
+          if (!twab.has(l.claimant)) {
+            issues.push(`top claimant ${l.claimant} was paid for this hour but has no score in the file`);
+            continue;
+          }
           const bal = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(mint, new PublicKey(l.claimant), true, tp)).catch(() => null);
-          if (!bal || bal.value.amount === "0") issues.push(`top claimant ${l.claimant} holds no tokens`);
+          const held = bal ? BigInt(bal.value.amount) : 0n;
+          // honest holders may sell after the hour, so one or two thin wallets are fine; a payout
+          // spread across fake wallets shows up as several holding (almost) nothing
+          if (held * 100n < twab.get(l.claimant)!) thin++;
         }
+        if (thin >= 3) issues.push(`${thin} of the 10 largest claimants hold <1% of the balance they were paid for`);
       }
     } catch (e) {
       issues = [`could not fetch/parse data file ${uri}: ${(e as Error).message}`];
@@ -180,7 +227,7 @@ if (process.env.MULTISIG) {
     else
       alerts.push(
         `${label} (${publicKey.toBase58()}) FAILED verification: ${issues.slice(0, 5).join("; ")}` +
-          (inWindow ? ` — REVOKE via multisig before ${deadline}` : " — claims already open; rotate the publisher key"),
+          (inWindow ? ` — REVOKE via the GUARDIAN multisig before ${deadline} (launch.ts guardian-revoke), and disable the publisher` : " — claims already open; disable the publisher via the guardian"),
       );
   }
 }
@@ -205,7 +252,7 @@ if (process.env.MULTISIG) {
         expect(
           worseBps <= maxWorse,
           `buybacks since last run: ${Number(dSol) / 1e9} SOL at ${worseBps} bps vs oracle median`,
-          `BUYBACKS PAYING ${(worseBps / 100).toFixed(2)}% ABOVE the oracle median (${Number(dSol) / 1e9} SOL since last run) — possible keeper compromise: rotate the keeper key via the multisig`,
+          `BUYBACKS PAYING ${(worseBps / 100).toFixed(2)}% ABOVE the oracle median (${Number(dSol) / 1e9} SOL since last run) — possible keeper compromise: switch the keeper off via the guardian (launch.ts guardian-disable --role keeper)`,
         );
       } catch (e) {
         ok.push(`buyback quality not checked: ${(e as Error).message}`);
@@ -220,8 +267,8 @@ let revenueNow: string | undefined;
   const c7: any = await (tokenomics.account as any).config.fetch(P.config);
   const minKeeper = Number(process.env.MIN_KEEPER_SOL ?? "0.5");
   const minPublisher = Number(process.env.MIN_PUBLISHER_SOL ?? "0.1");
-  const kb = (await connection.getBalance(c7.keeper)) / 1e9;
-  const pb = (await connection.getBalance(c7.publisher)) / 1e9;
+  const kb = c7.keeper.equals(PublicKey.default) ? Infinity : (await connection.getBalance(c7.keeper)) / 1e9;
+  const pb = c7.publisher.equals(PublicKey.default) ? Infinity : (await connection.getBalance(c7.publisher)) / 1e9;
   expect(kb >= minKeeper, `keeper wallet ${kb.toFixed(3)} SOL`, `KEEPER WALLET LOW: ${kb.toFixed(4)} SOL (< ${minKeeper}) — top up ${c7.keeper.toBase58()} or the every-minute pipeline stops`);
   expect(pb >= minPublisher, `publisher wallet ${pb.toFixed(3)} SOL`, `publisher wallet low: ${pb.toFixed(4)} SOL (< ${minPublisher}) — top up ${c7.publisher.toBase58()}`);
   if (c7.graduated) {
@@ -249,9 +296,20 @@ let revenueNow: string | undefined;
     expect(!(rev > stall && prevRev !== undefined && rev >= prevRev), "revenue PDA being split", `revenue PDA holds ${Number(rev) / 1e9} SOL and is not being split — check the keeper crank`);
 }
 
+// ── 8. Bought tokens must not sit in the buyback vault (routing runs every minute) ──
+let buybackTokNow: string | undefined;
+{
+  const { ata, tokenAmount } = await import("../src/chain.ts");
+  const tpb = await tokenProgramOf(connection, mint);
+  const bal = await tokenAmount(connection, ata(P.buyback, mint, tpb));
+  buybackTokNow = bal.toString();
+  const was = prev.buybackTokens ? BigInt(prev.buybackTokens) : 0n;
+  expect(!(bal > 0n && was > 0n), "buyback vault: no unrouted tokens", `${bal} project tokens have sat in the buyback vault since the last check — route_bought_tokens is failing (check the keeper crank)`);
+}
+
 // ── report ──
 mkdirSync(dirname(values.state!), { recursive: true });
-writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, revenue: revenueNow, checkedAt: new Date().toISOString() }, null, 2));
+writeFileSync(values.state!, JSON.stringify({ programs: now, buybacks: now6, revenue: revenueNow, buybackTokens: buybackTokNow, checkedAt: new Date().toISOString() }, null, 2));
 for (const o of ok) console.log(`OK     ${o}`);
 for (const a of alerts) console.log(`ALERT  ${a}`);
 if (alerts.length && process.env.ALERT_WEBHOOK_URL) {
@@ -259,6 +317,10 @@ if (alerts.length && process.env.ALERT_WEBHOOK_URL) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ content: `🚨 tokenomics watchdog:\n${alerts.map((a) => `• ${a}`).join("\n")}` }),
-  }).catch(() => {});
+  })
+    .then((r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    })
+    .catch((e) => console.error(`ALERT WEBHOOK FAILED: ${(e as Error).message} — alerts above were NOT delivered`));
 }
 process.exit(alerts.length ? 1 : 0);

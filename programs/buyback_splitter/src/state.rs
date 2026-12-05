@@ -66,7 +66,7 @@ pub struct Config {
     pub pending_admin: Pubkey,
     /// Bot allowed to run swaps and LP deposits.
     pub keeper: Pubkey,
-    /// Bot allowed to publish merkle roots for weekly rewards / daily airdrops.
+    /// Bot allowed to publish merkle roots (hourly SOL, weekly game tokens, daily airdrops).
     pub publisher: Pubkey,
     pub token_mint: Pubkey,
     /// SPL Token or Token-2022, whichever owns `token_mint`.
@@ -74,8 +74,10 @@ pub struct Config {
     /// Whitelisted swap router for buybacks (Jupiter v6 by default).
     pub router_program: Pubkey,
     pub params: Params,
-    /// Unused (always false). Kept so the account layout stays unchanged.
-    pub paused: bool,
+    /// Emergency guardian (a second Squads multisig with NO time lock). It can only revoke a
+    /// distribution during its veto window and switch off the keeper / publisher bot keys —
+    /// it can never move funds, publish, or set new bot keys. Rotated by the admin.
+    pub guardian: Pubkey,
 
     // ── 5% treasury + 5% dev sinks ──
     /// token_locks TimeLock account (1-year lock → governance). Set once.

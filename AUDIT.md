@@ -55,13 +55,13 @@ Read first: `TOKENOMICS.md` (design, permissions, trust model) and `LAUNCH.md` (
   - Pump, PumpSwap and Pump Fees are upgradeable by one Pump key (`7gZufw…`) and have admin overrides (`admin_cto*`, `set_creator`).
   - Their published IDLs lagged the deployed code. We found 3 undocumented account requirements on forks.
   - Raw layout offsets are hard-coded: Pool `virtual_quote_reserves` @245, BondingCurve `creator` @49, the canonical-pool PDA seeds, and TimeLock offsets read by `set_treasury`. All were verified against mainnet accounts.
-  - If Pump changes the `deposit` layout after the programs are frozen, LP deposits stop permanently. Funds would stay in the LP vault.
+  - If Pump adds accounts to `deposit`, the keeper can pass them through `remaining_accounts` (never as signers), so LP deposits keep working. If Pump changes the pool's **data layout** (reserves at offset 245), every guarded path (oracle, buybacks, routing, LP) stops after the programs are frozen and buyback/LP funds would stay in their vaults — the reason to keep a bake-in period under the multisig before `finalize`.
 - **On-chain TWAP oracle.** Swaps and LP deposits are checked against a 30-minute median of the pool's own price, so a manipulator must hold the price >5% off for most of 30 minutes against arbitrage. Residual: a sustained manipulation (or genuine fast move) beyond that window, and the 5% band itself. Samples come from the same pool (no external token price exists for a new Pump coin).
-- **Buyback price guard** additionally bounds each swap to 3% of a constant-product quote on effective reserves; plus 5 SOL / 1%-of-pool caps and a one-per-minute cooldown.
-- **Compromised keeper:** the keeper records the oracle samples and runs the swaps, so a stolen keeper key can bias both. Loss is bounded per swap (oracle band + price guard, ≈ 8% worst case of the SOL actually swapped) but at one swap per minute it accrues quickly — especially right after graduation, when pre-graduation buyback SOL is spent. The watchdog compares realized buyback prices since its last run with the oracle median and alerts above `MAX_BUYBACK_OVERPAY_BPS` (6%); rotate the keeper via the multisig (48h time lock). Consider an on-chain daily spend cap if this exposure is unacceptable.
+- **Buyback price guard** additionally bounds each swap to 3% of a constant-product quote on effective reserves; plus 5 SOL / 1%-of-pool caps and a shared one-swap-per-5-minutes cooldown; the keeper randomizes swap timing and size.
+- **Compromised keeper:** the keeper records the oracle samples and runs the swaps, so a stolen keeper key can bias both. Loss is bounded per swap (oracle band + price guard, ≈ 8% worst case of the SOL actually swapped) and accrues with each 5-minute swap — especially right after graduation, when pre-graduation buyback SOL is spent. A route with a non-zero Jupiter platform fee to a keeper-controlled account is one concrete way to reach that bound. The watchdog compares realized buyback prices since its last run with the oracle median and alerts above `MAX_BUYBACK_OVERPAY_BPS` (6%); the **guardian** (no time lock) switches the keeper off at once with `disable_role`, and the main multisig sets a new key (48h). Consider an on-chain daily spend cap if this exposure is unacceptable.
 - **Pre-graduation buybacks are impossible**: `initialize` rejects them (no pool to price-check against). Buyback and LP SOL accumulate until graduation; if the coin never graduates, they stay in the vaults.
-- **Publisher trust.** Reward scoring is off-chain. Mitigations are funding plus caps, veto windows, and independent root verification in the watchdog. A compromised publisher can still misallocate up to the caps if no veto happens in time.
-- **Admin powers kept:** bot-key rotation, root veto, and one-time NFT registration. These sit behind a 2-of-3 multisig plus a 48h Squads time lock.
+- **Publisher trust.** Reward scoring is off-chain. Mitigations: fully-funded roots, payout caps, veto windows, and a **guardian** multisig (2-of-3, no time lock) that can revoke a root inside its window and switch the publisher off. The watchdog re-derives every root, recomputes daily/weekly payouts from the game's signed feeds, chains hourly carry-overs and spot-checks top hourly claimants. A compromised publisher can still misallocate hourly SOL up to 75% per root if the guardian doesn't act within the 1h window.
+- **Admin powers kept:** bot-key rotation, guardian rotation, root veto, and one-time NFT registration — behind a 2-of-3 multisig plus a 48h Squads time lock. **Guardian powers:** revoke a root during its veto window and switch a bot key off (strictly negative; it can't move funds or set keys).
 - **`token_locks` is upgradeable by the multisig on purpose** (to add governance later). The treasury's 2028 lock is therefore only as strong as the 2-of-3 multisig (any two member keys) plus the 48h Squads time lock; the watchdog alerts on any upgrade and on authority changes. Any future upgrade must keep the `TimeLock` layout (append-only) and be audited.
 - **Squads** is a third-party upgradeable program.
 - **Limits:** up to 78,000 leaves per distribution (bitmap ≤ 10 KiB), and `data_uri` ≤ 96 bytes.
@@ -144,3 +144,33 @@ Get at least two quotes. Prices and availability vary widely, so don't rely on a
    - this lets anyone confirm the on-chain bytecode matches the audited source; do it *before* `finalize` (and for every later `token_locks` upgrade)
 4. Optional: run a **bug bounty** (e.g. Immunefi) with the vault exposure as the reward basis.
 5. Then run `launch.ts preflight`, follow `LAUNCH.md`, and `finalize` once you're confident.
+
+## Independent AI review (2026-12-04) and fixes
+
+Three independent reviews (on-chain program, off-chain bots/ops, adversarial economics/launch) were run on commit `88ad27b`. Every finding was checked against the code; all confirmed ones are fixed:
+
+| Finding | Severity | Fix |
+|---|---|---|
+| The veto can't land in time: revokes needed the admin vault, which has a 48h time lock, longer than every veto window (1h/4h/24h) | Critical | New `guardian` (second Squads multisig, same voters, 2-of-3, **no time lock**): `revoke_distribution` accepts guardian or admin; `disable_role` switches the keeper/publisher off immediately. `set_guardian` is admin-only. Test: `guardian_revokes_roots_and_disables_bot_keys` |
+| `buyback_splitter` upgradeable by the hot deploy wallet alone until `finalize` | High | `launch.ts program-authority` hands it to the multisig vault right after `init`; freezing goes through `finalize-propose`/`-execute` |
+| Watchdog only checked file ↔ root, not that payouts are legitimate | High | Daily/weekly payouts recomputed exactly from the embedded signed feeds (`src/recompute.ts`); hourly carry-overs must chain from the previous root (bounded accrual in empty hours); ≥3 of the top-10 hourly claimants holding <1% of their paid-for balance alerts |
+| Daily airdrop sybil farming (equal share per wallet) | High | Weighted by holding (min of the day's TWAB and the current balance) × streak; 1,000-token minimum |
+| Hourly carry lost on empty hours / duplicated after a crash between publish and save | Medium | Carry saved every hour, applied once per hour, and moved on only when the root is confirmed on-chain (`.pending` recovery) |
+| A failed upload/publish made the next daily run skip that day | Medium | Data files stay `.pending` until their root is on-chain; recovery promotes or discards them |
+| Concurrent publisher jobs could race | Medium | One shared publisher lock (hourly, daily, weekly, push-claims) with waiting; snapshot has its own |
+| Snapshot not crash-safe; a bad RPC answer would record mass sells | Medium | Atomic `state.json`; one write per snapshot; refuses a >20% holder-count drop; torn event lines are skipped |
+| Missing `EXCLUDE_FILE` silently ignored | Medium | Now an error; `install.sh` creates `[]`; treasury lock and `SQUADS_VAULT` always excluded |
+| Weekly feed could be replayed; window check was tautological | Medium | Feed must be exactly one week, newer than the last published one, never reused (sha256) |
+| `install.sh` ran the unpinned branch tip on key-holding servers | Medium | `REF=<full commit hash>` pins a reviewed commit |
+| `route_bought_tokens` could omit `lp_wsol` to skew the split | Low | Always required (created if missing) |
+| PumpSwap `deposit` couldn't take new accounts after freeze | Medium | `remaining_accounts` passed through (never as signers) |
+| Unsigned fields in feed records (`streakDays` beside `points`) | Low | Record shape is bound to the feed's source; extra fields are refused |
+| Snapshot / buyback timing predictable | Low | Snapshot at a random moment in each 10-min window; swap minute and size randomized |
+| Pipeline/ops: webhook failures swallowed, unrouted tokens not watched, `tokenAmount` read RPC errors as 0 | Low | Webhook failure logged; watchdog alerts on tokens sitting in the buyback vault; RPC errors now throw |
+| Secrets: webhook URL in `ps`, key files briefly world-readable, ssh host as an option | Low | URL via curl stdin; `umask 077` writes with owners set; host validated and passed after `--` |
+| systemd / `tk-run` sandboxing gaps | Low | `SystemCallFilter=@system-service`, `ProtectProc=invisible`, `ProcSubset=pid`, `ProtectKernelLogs`, `RemoveIPC`; `tk-run` runs with the same sandbox |
+| Treasury lock authority not checked | Info | `setup.ts treasury` refuses an existing lock with another authority and verifies it after creation; `status` shows it |
+| Token-2022 hooks/permanent delegate on the mint | Info | `launch.ts init` refuses a mint with TransferHook, PermanentDelegate, TransferFee, NonTransferable or DefaultAccountState |
+| `claim_nft_drip` with index ≥ 50 panicked | Info | Bounds-checked lookup |
+
+Accepted (documented, not changed): a stolen keeper can extract value within the price-guard slack until the guardian switches it off; anyone can donate SOL to the LP vault (griefing only — it becomes burned liquidity); pool data-layout changes by Pump (keep the bake-in before freezing); the dev wallet alone controls the dev payout address (by design).

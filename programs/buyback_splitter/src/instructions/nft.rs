@@ -28,7 +28,10 @@ pub fn register_nfts(ctx: Context<ManageNfts>, start: u8, mints: Vec<Pubkey>) ->
     let r = &mut ctx.accounts.nft_registry;
     require!(!r.finalized, TokenomicsError::RegistryFinalized);
     let start = start as usize;
-    require!(start + mints.len() <= NFT_COUNT, TokenomicsError::InvalidParam);
+    require!(
+        start + mints.len() <= NFT_COUNT,
+        TokenomicsError::InvalidParam
+    );
     for (i, m) in mints.iter().enumerate() {
         r.mints[start + i] = *m;
     }
@@ -40,9 +43,15 @@ pub fn finalize_nfts(ctx: Context<ManageNfts>) -> Result<()> {
     let r = &mut ctx.accounts.nft_registry;
     require!(!r.finalized, TokenomicsError::RegistryFinalized);
     for i in 0..NFT_COUNT {
-        require!(r.mints[i] != Pubkey::default(), TokenomicsError::RegistryIncomplete);
+        require!(
+            r.mints[i] != Pubkey::default(),
+            TokenomicsError::RegistryIncomplete
+        );
         for j in (i + 1)..NFT_COUNT {
-            require!(r.mints[i] != r.mints[j], TokenomicsError::RegistryIncomplete);
+            require!(
+                r.mints[i] != r.mints[j],
+                TokenomicsError::RegistryIncomplete
+            );
         }
     }
     r.finalized = true;
@@ -65,7 +74,7 @@ pub struct ClaimNftDrip<'info> {
     #[account(mut)]
     pub holder: Signer<'info>,
     #[account(
-        constraint = nft_mint.key() == nft_registry.mints[index as usize] @ TokenomicsError::InvalidParam,
+        constraint = nft_registry.mints.get(index as usize) == Some(&nft_mint.key()) @ TokenomicsError::InvalidParam,
         constraint = nft_mint.supply == 1 && nft_mint.decimals == 0 @ TokenomicsError::InvalidParam,
     )]
     pub nft_mint: Box<InterfaceAccount<'info, Mint>>,

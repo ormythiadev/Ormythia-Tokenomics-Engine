@@ -1,8 +1,12 @@
 [Unit]
-Description=Holder snapshot every 10 minutes (balances for the hourly TWAB)
+Description=Holder snapshot every 10 minutes at a random moment in each window (balances for TWAB)
 
 [Timer]
 OnCalendar=*-*-* *:00/10:00
+# a fresh random delay (0–9 min) every time, so nobody can time buys/sells around the snapshot
+RandomizedDelaySec=540
+FixedRandomDelay=false
+AccuracySec=1s
 Persistent=true
 
 [Install]

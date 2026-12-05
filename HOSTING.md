@@ -128,9 +128,10 @@ Before graduation the pipeline only cranks fees and splits revenue; oracle, buyb
 - **Weekly game tokens** (publisher, by hand on server B), only once the game's weekly payouts are built (FEEDS.md). Until then the tokens just accumulate in the rewards vault; nothing pays them out. Each weekly root then distributes 100% of them:
   ```bash
   tk-run publisher weekly.ts --game-feed https://<game backend>/feeds/game/latest --publish --auto-upload
-  tk-run publisher push-claims.ts --file out/weekly-<epoch>.json     # after the 24h veto window
+  tk-run publisher push-claims.ts --file data/weekly/weekly-<epoch>.json     # after the 24h veto window
   ```
-- **Update the code:** `sudo bash install.sh <roles>` pulls the latest `main` and reinstalls. Running timers pick up the new code on their next run.
+- **Update the code:** `sudo REF=<full commit hash> bash install.sh <roles>` installs exactly that reviewed commit (without `REF` it takes the tip of `main`). Running timers pick up the new code on their next run.
+- **Excluded wallets:** `/var/lib/tokenomics/publisher/data/exclude.json` (created as `[]`) lists wallets that never earn rewards or airdrops: exchanges, team and market-maker wallets. It must stay a valid JSON array — a missing or broken file stops the reward jobs instead of silently paying those wallets.
 - **Alerts you may get:**
   - `KEEPER WALLET LOW`: top up the keeper.
   - `KEEPER PIPELINE STALLED`: no oracle sample for over 10 minutes after graduation. Check `systemctl status tokenomics-pipeline.timer` and `journalctl -u tokenomics-pipeline`.

@@ -100,7 +100,13 @@ pub fn matched_lp_tokens(
 /// tokens pair exactly:  T + x·B/Qe = (S − x)·B/Q  ⇒  x = (S − T·Q/B) · Qe / (Q + Qe).
 /// Computed in lamports so no intermediate can overflow (found by property fuzzing:
 /// the earlier B·S·Qe form overflowed u128 for large pools). Zero if not SOL-heavy.
-pub fn lp_rebalance_max_sol(lp_sol: u64, lp_tokens: u64, base: u64, quote: u64, eff_quote: u64) -> Option<u64> {
+pub fn lp_rebalance_max_sol(
+    lp_sol: u64,
+    lp_tokens: u64,
+    base: u64,
+    quote: u64,
+    eff_quote: u64,
+) -> Option<u64> {
     if base == 0 {
         return Some(0);
     }
@@ -168,7 +174,10 @@ pub fn median(v: &mut [u128], min_len: usize) -> Option<u128> {
 pub fn within_deviation(spot: u128, reference: u128, max_bps: u64) -> bool {
     let diff = spot.abs_diff(reference);
     // diff / reference <= max_bps / 10_000, without overflow: compare diff*10_000 vs reference*max_bps
-    match (diff.checked_mul(BPS_DENOMINATOR as u128), reference.checked_mul(max_bps as u128)) {
+    match (
+        diff.checked_mul(BPS_DENOMINATOR as u128),
+        reference.checked_mul(max_bps as u128),
+    ) {
         (Some(l), Some(r)) => l <= r,
         _ => false,
     }
@@ -292,15 +301,27 @@ mod tests {
     fn lp_tokens_match_lp_sol_at_pool_ratio() {
         // Pool: 1_000_000 tokens / 100 SOL-units → 10_000 tokens per unit.
         // LP vault holds 3 units of SOL and no tokens → needs 30_000 tokens.
-        assert_eq!(matched_lp_tokens(100_000, 0, 3, 1_000_000, 100), Some(30_000));
+        assert_eq!(
+            matched_lp_tokens(100_000, 0, 3, 1_000_000, 100),
+            Some(30_000)
+        );
         // Already holds 10_000 → needs 20_000 more.
-        assert_eq!(matched_lp_tokens(100_000, 10_000, 3, 1_000_000, 100), Some(20_000));
+        assert_eq!(
+            matched_lp_tokens(100_000, 10_000, 3, 1_000_000, 100),
+            Some(20_000)
+        );
         // Holds more than enough → 0 to LP, everything to airdrop/rewards.
-        assert_eq!(matched_lp_tokens(100_000, 50_000, 3, 1_000_000, 100), Some(0));
+        assert_eq!(
+            matched_lp_tokens(100_000, 50_000, 3, 1_000_000, 100),
+            Some(0)
+        );
         // Not enough bought → everything goes to LP.
         assert_eq!(matched_lp_tokens(5_000, 0, 3, 1_000_000, 100), Some(5_000));
         let s = split_tokens_with_lp(100_000, 30_000).unwrap();
-        assert_eq!((s.to_lp, s.to_airdrop, s.to_rewards), (30_000, 35_000, 35_000));
+        assert_eq!(
+            (s.to_lp, s.to_airdrop, s.to_rewards),
+            (30_000, 35_000, 35_000)
+        );
     }
 
     #[test]
@@ -326,9 +347,17 @@ mod tests {
         assert!(verify_proof(&[l1, l2], &root, l0));
         assert!(verify_proof(&[l0, l2], &root, l1));
         assert!(verify_proof(&[n01], &root, l2));
-        assert!(!verify_proof(&[l1, l2], &root, leaf_hash(0, 1, 0, &a, 11, 20)));
+        assert!(!verify_proof(
+            &[l1, l2],
+            &root,
+            leaf_hash(0, 1, 0, &a, 11, 20)
+        ));
         // Different epoch must not verify (domain separation)
-        assert!(!verify_proof(&[l1, l2], &root, leaf_hash(0, 2, 0, &a, 10, 20)));
+        assert!(!verify_proof(
+            &[l1, l2],
+            &root,
+            leaf_hash(0, 2, 0, &a, 10, 20)
+        ));
     }
 
     /// Cross-language vector — keeper/src/merkle.test.ts asserts the same hex.
@@ -355,7 +384,11 @@ mod tests {
     #[test]
     fn treasury_lock_address_is_the_canonical_pda() {
         let (pda, _) = Pubkey::find_program_address(
-            &[b"timelock", TREASURY_CREATOR.as_ref(), &TREASURY_LOCK_SEED.to_le_bytes()],
+            &[
+                b"timelock",
+                TREASURY_CREATOR.as_ref(),
+                &TREASURY_LOCK_SEED.to_le_bytes(),
+            ],
             &TOKEN_LOCKS_PROGRAM_ID,
         );
         assert_eq!(pda, TREASURY_LOCK_ADDRESS);
@@ -367,7 +400,10 @@ mod tests {
         assert_eq!(POOL_VIRTUAL_QUOTE_OFFSET, 245);
         let mut data = vec![0u8; 300];
         data[245..261].copy_from_slice(&17_556_949_833i128.to_le_bytes());
-        assert_eq!(effective_quote_reserve(&data, 7_280_293_485), Some(24_837_243_318));
+        assert_eq!(
+            effective_quote_reserve(&data, 7_280_293_485),
+            Some(24_837_243_318)
+        );
         data[245..261].copy_from_slice(&(-8_000_000_000i128).to_le_bytes());
         assert_eq!(effective_quote_reserve(&data, 7_280_293_485), None);
         assert_eq!(effective_quote_reserve(&data[..250], 1), None);
@@ -383,7 +419,10 @@ mod tests {
         let tokens_needed = (s - x) as f64 * b as f64 / q as f64;
         assert!((tokens_after - tokens_needed).abs() / tokens_needed < 1e-6);
         // Token-heavy vault → nothing to swap
-        assert_eq!(lp_rebalance_max_sol(1_000, 1_000_000_000, b, q, qe), Some(0));
+        assert_eq!(
+            lp_rebalance_max_sol(1_000, 1_000_000_000, b, q, qe),
+            Some(0)
+        );
     }
 
     #[test]

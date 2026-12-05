@@ -94,8 +94,14 @@ pub fn execute_buyback<'info>(
     ctx.accounts.ops.bump = ctx.bumps.ops;
     enforce_cooldown(&mut ctx.accounts.ops, false, now)?;
     let c = &ctx.accounts.config;
-    require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
-    require!(amount_in <= c.params.max_swap_lamports, TokenomicsError::SwapTooLarge);
+    require!(
+        amount_in > 0 && min_tokens_out > 0,
+        TokenomicsError::InvalidParam
+    );
+    require!(
+        amount_in <= c.params.max_swap_lamports,
+        TokenomicsError::SwapTooLarge
+    );
     require!(
         c.graduated || c.params.allow_pre_graduation_buyback,
         TokenomicsError::PreGraduationBuybackDisabled
@@ -113,7 +119,10 @@ pub fn execute_buyback<'info>(
             a.pool_quote_vault.as_deref(),
         )?;
         let oracle = a.oracle.as_ref().ok_or(TokenomicsError::OracleStale)?;
-        crate::instructions::oracle::check_oracle(oracle, math::price_x64(b, qe).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
+        crate::instructions::oracle::check_oracle(
+            oracle,
+            math::price_x64(b, qe).ok_or(TokenomicsError::InvalidPoolAccount)?,
+        )?;
         require!(
             amount_in <= math::mul_div(qe, MAX_SWAP_POOL_BPS, BPS_DENOMINATOR).unwrap_or(0),
             TokenomicsError::SwapTooLarge
@@ -181,7 +190,10 @@ pub fn require_sole_instruction(ix_sysvar: &AccountInfo) -> Result<()> {
 /// stamps the slot of the swap being made with `now`.
 pub fn enforce_cooldown(ops: &mut OpsState, rebalance: bool, now: i64) -> Result<()> {
     let last = ops.last_buyback_ts.max(ops.last_rebalance_ts);
-    require!(now >= last.saturating_add(SWAP_COOLDOWN_SECS), TokenomicsError::Cooldown);
+    require!(
+        now >= last.saturating_add(SWAP_COOLDOWN_SECS),
+        TokenomicsError::Cooldown
+    );
     if rebalance {
         ops.last_rebalance_ts = now;
     } else {
@@ -200,7 +212,11 @@ pub fn pool_reserves(
     let pool = pool.ok_or(TokenomicsError::InvalidPoolAccount)?;
     let base = base.ok_or(TokenomicsError::InvalidPoolAccount)?;
     let quote = quote.ok_or(TokenomicsError::InvalidPoolAccount)?;
-    require_keys_eq!(*pool.owner, PUMPSWAP_PROGRAM_ID, TokenomicsError::InvalidPoolAccount);
+    require_keys_eq!(
+        *pool.owner,
+        PUMPSWAP_PROGRAM_ID,
+        TokenomicsError::InvalidPoolAccount
+    );
     let eff = crate::pumpswap::effective_quote_reserve(&pool.try_borrow_data()?, quote.amount)
         .ok_or(TokenomicsError::InvalidPoolAccount)?;
     Ok((base.amount, quote.amount, eff))
@@ -233,7 +249,10 @@ pub fn guarded_router_swap<'info>(
     // ── Wrap SOL into the vault's wSOL ATA (tops it up to `amount_in`) ──
     let wrap = amount_in.saturating_sub(wsol_acc.amount);
     if wrap > 0 {
-        require!(spendable(vault_ai)? >= wrap, TokenomicsError::InsufficientFunds);
+        require!(
+            spendable(vault_ai)? >= wrap,
+            TokenomicsError::InsufficientFunds
+        );
         system_program::transfer(
             CpiContext::new_with_signer(
                 system_program::ID,
@@ -286,7 +305,10 @@ pub fn guarded_router_swap<'info>(
     for ta in [wsol_acc.as_ref(), tok_acc.as_ref()] {
         require_keys_eq!(ta.owner, vault_key, TokenomicsError::RouterMisbehaved);
         require!(ta.delegate.is_none(), TokenomicsError::RouterMisbehaved);
-        require!(ta.close_authority.is_none(), TokenomicsError::RouterMisbehaved);
+        require!(
+            ta.close_authority.is_none(),
+            TokenomicsError::RouterMisbehaved
+        );
     }
     require!(
         vault_ai.lamports() + MAX_ROUTER_LAMPORT_SPEND >= pre_lamports,
@@ -295,21 +317,30 @@ pub fn guarded_router_swap<'info>(
     let sol_spent = pre_wsol
         .checked_sub(wsol_acc.amount)
         .ok_or(TokenomicsError::RouterMisbehaved)?;
-    require!(sol_spent > 0 && sol_spent <= amount_in, TokenomicsError::RouterMisbehaved);
+    require!(
+        sol_spent > 0 && sol_spent <= amount_in,
+        TokenomicsError::RouterMisbehaved
+    );
     let tokens_out = tok_acc
         .amount
         .checked_sub(pre_tokens)
         .ok_or(TokenomicsError::RouterMisbehaved)?;
-    require!(tokens_out >= min_tokens_out, TokenomicsError::SlippageExceeded);
+    require!(
+        tokens_out >= min_tokens_out,
+        TokenomicsError::SlippageExceeded
+    );
     if let Some((base_reserve, quote_reserve)) = reserves {
-        let expected =
-            math::cp_quote(base_reserve, quote_reserve, sol_spent).ok_or(TokenomicsError::MathOverflow)?;
+        let expected = math::cp_quote(base_reserve, quote_reserve, sol_spent)
+            .ok_or(TokenomicsError::MathOverflow)?;
         require!(
             math::within_slippage(tokens_out, expected, max_slippage_bps),
             TokenomicsError::PriceGuardTripped
         );
     }
-    Ok(SwapResult { sol_spent, tokens_out })
+    Ok(SwapResult {
+        sol_spent,
+        tokens_out,
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -387,8 +418,14 @@ pub fn rebalance_lp<'info>(
     ctx.accounts.ops.bump = ctx.bumps.ops;
     enforce_cooldown(&mut ctx.accounts.ops, true, now)?;
     let c = &ctx.accounts.config;
-    require!(amount_in > 0 && min_tokens_out > 0, TokenomicsError::InvalidParam);
-    require!(amount_in <= c.params.max_swap_lamports, TokenomicsError::SwapTooLarge);
+    require!(
+        amount_in > 0 && min_tokens_out > 0,
+        TokenomicsError::InvalidParam
+    );
+    require!(
+        amount_in <= c.params.max_swap_lamports,
+        TokenomicsError::SwapTooLarge
+    );
 
     let a = &ctx.accounts;
     let (base, quote, eff_quote) = pool_reserves(
@@ -396,7 +433,10 @@ pub fn rebalance_lp<'info>(
         Some(&a.pool_base_vault),
         Some(&a.pool_quote_vault),
     )?;
-    crate::instructions::oracle::check_oracle(&a.oracle, math::price_x64(base, eff_quote).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
+    crate::instructions::oracle::check_oracle(
+        &a.oracle,
+        math::price_x64(base, eff_quote).ok_or(TokenomicsError::InvalidPoolAccount)?,
+    )?;
     let vault_ai = a.lp_vault.to_account_info();
     let lp_sol = spendable(&vault_ai)?.saturating_add(a.lp_wsol.amount);
     let cap = math::lp_rebalance_max_sol(lp_sol, a.lp_token.amount, base, quote, eff_quote)
@@ -496,13 +536,19 @@ pub struct RouteBoughtTokens<'info> {
 
     pub token_mint: Box<InterfaceAccount<'info, Mint>>,
 
-    /// After graduation: LP vault wSOL (its SOL counts toward what the tokens must match).
+    /// LP vault wSOL — always required (created here if missing): its SOL counts toward what the
+    /// LP tokens must match, so leaving it out can't skew the split.
     #[account(
-        associated_token::mint = WSOL_MINT,
+        init_if_needed,
+        payer = payer,
+        associated_token::mint = wsol_mint,
         associated_token::authority = lp_vault,
-        associated_token::token_program = anchor_spl::token::ID,
+        associated_token::token_program = spl_token_program,
     )]
-    pub lp_wsol: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub lp_wsol: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(address = WSOL_MINT)]
+    pub wsol_mint: Box<InterfaceAccount<'info, Mint>>,
+    pub spl_token_program: Program<'info, Token>,
     /// After graduation: the oracle (the live ratio must be within 5% of the 30-min median, so the
     /// LP / rewards / airdrop split can't be skewed by moving the pool price between transactions).
     #[account(seeds = [ORACLE_SEED], bump = oracle.bump)]
@@ -545,11 +591,15 @@ pub fn route_bought_tokens(ctx: Context<RouteBoughtTokens>) -> Result<()> {
             a.pool_quote_vault.as_deref(),
         )?;
         let oracle = a.oracle.as_ref().ok_or(TokenomicsError::OracleStale)?;
-        crate::instructions::oracle::check_oracle(oracle, math::price_x64(base, eff_quote).ok_or(TokenomicsError::InvalidPoolAccount)?)?;
-        let wsol = a.lp_wsol.as_ref().map(|w| w.amount).unwrap_or(0);
+        crate::instructions::oracle::check_oracle(
+            oracle,
+            math::price_x64(base, eff_quote).ok_or(TokenomicsError::InvalidPoolAccount)?,
+        )?;
+        let wsol = a.lp_wsol.amount;
         let lp_sol = spendable(&a.lp_vault.to_account_info())?.saturating_add(wsol);
         // PumpSwap deposits pair at the REAL vault ratio (base : quote), so match against that.
-        math::matched_lp_tokens(total, a.lp_token.amount, lp_sol, base, quote).ok_or(TokenomicsError::MathOverflow)?
+        math::matched_lp_tokens(total, a.lp_token.amount, lp_sol, base, quote)
+            .ok_or(TokenomicsError::MathOverflow)?
     } else {
         math::mul_div(total, LP_TOKEN_BPS, BPS_DENOMINATOR).ok_or(TokenomicsError::MathOverflow)?
     };
@@ -614,7 +664,11 @@ mod tests {
 
     #[test]
     fn buyback_and_rebalance_share_one_swap_per_five_minutes() {
-        let mut ops = OpsState { last_buyback_ts: 0, last_rebalance_ts: 0, bump: 0 };
+        let mut ops = OpsState {
+            last_buyback_ts: 0,
+            last_rebalance_ts: 0,
+            bump: 0,
+        };
         let t = 1_000_000;
         enforce_cooldown(&mut ops, false, t).unwrap(); // buyback
         assert!(enforce_cooldown(&mut ops, true, t + 60).is_err()); // rebalance a minute later
@@ -622,6 +676,9 @@ mod tests {
         enforce_cooldown(&mut ops, true, t + 295).unwrap(); // rebalance in the next 5-minute slot
         assert!(enforce_cooldown(&mut ops, false, t + 500).is_err()); // buyback blocked by the rebalance
         enforce_cooldown(&mut ops, false, t + 590).unwrap();
-        assert_eq!((ops.last_buyback_ts, ops.last_rebalance_ts), (t + 590, t + 295));
+        assert_eq!(
+            (ops.last_buyback_ts, ops.last_rebalance_ts),
+            (t + 590, t + 295)
+        );
     }
 }

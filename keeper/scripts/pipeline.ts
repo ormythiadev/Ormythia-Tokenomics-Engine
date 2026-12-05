@@ -37,7 +37,12 @@ writeFileSync(lock, String(Date.now()));
 const swapEvery = Number(process.env.SWAP_EVERY_MIN ?? "5");
 const slotFile = `${dataDir}/swap-slot.json`;
 const lastSlot = existsSync(slotFile) ? Number(JSON.parse(readFileSync(slotFile, "utf8")).at) : 0;
-const swapDue = Date.now() - lastSlot >= swapEvery * 60_000 - 20_000;
+// Unpredictable timing: once the base interval has passed, each minute has a 1-in-3 chance to be the
+// swap minute (forced after SWAP_EVERY_MIN + 4), so swaps can't be front-run on a fixed schedule.
+const sinceSwap = Date.now() - lastSlot;
+const swapDue =
+  sinceSwap >= swapEvery * 60_000 - 20_000 &&
+  (process.env.SWAP_RANDOMIZE === "off" || Math.random() < 1 / 3 || sinceSwap >= (swapEvery + 4) * 60_000 - 20_000);
 if (swapDue) writeFileSync(slotFile, JSON.stringify({ at: Date.now() }));
 
 const steps: [string, string[], Record<string, string>][] = [

@@ -65,7 +65,10 @@ pub mod token_locks {
 
     /// Step 1 of handing the lock over: the current authority nominates a new one
     /// (e.g. a DAO governance account). Pass `Pubkey::default()` to cancel.
-    pub fn propose_timelock_authority(ctx: Context<TimeLockAuthority>, new_authority: Pubkey) -> Result<()> {
+    pub fn propose_timelock_authority(
+        ctx: Context<TimeLockAuthority>,
+        new_authority: Pubkey,
+    ) -> Result<()> {
         let l = &mut ctx.accounts.timelock;
         l.pending_authority = new_authority;
         l.pending_since = Clock::get()?.unix_timestamp;
@@ -94,9 +97,15 @@ pub mod token_locks {
         Ok(())
     }
 
-    pub fn withdraw_timelock_tokens(ctx: Context<WithdrawTimeLockTokens>, amount: u64) -> Result<()> {
+    pub fn withdraw_timelock_tokens(
+        ctx: Context<WithdrawTimeLockTokens>,
+        amount: u64,
+    ) -> Result<()> {
         let l = &ctx.accounts.timelock;
-        require!(Clock::get()?.unix_timestamp >= l.unlock_ts, LockError::StillLocked);
+        require!(
+            Clock::get()?.unix_timestamp >= l.unlock_ts,
+            LockError::StillLocked
+        );
         let creator = l.creator;
         let seed = l.seed.to_le_bytes();
         let signer: &[&[&[u8]]] = &[&[TIMELOCK_SEED, creator.as_ref(), &seed, &[l.bump]]];
@@ -125,10 +134,16 @@ pub mod token_locks {
     /// SOL sent directly to the timelock account address is locked too.
     pub fn withdraw_timelock_sol(ctx: Context<WithdrawTimeLockSol>, amount: u64) -> Result<()> {
         let l = &ctx.accounts.timelock;
-        require!(Clock::get()?.unix_timestamp >= l.unlock_ts, LockError::StillLocked);
+        require!(
+            Clock::get()?.unix_timestamp >= l.unlock_ts,
+            LockError::StillLocked
+        );
         let info = l.to_account_info();
         let floor = Rent::get()?.minimum_balance(info.data_len());
-        require!(info.lamports().saturating_sub(floor) >= amount, LockError::InsufficientFunds);
+        require!(
+            info.lamports().saturating_sub(floor) >= amount,
+            LockError::InsufficientFunds
+        );
         info.sub_lamports(amount)?;
         ctx.accounts.destination.add_lamports(amount)?;
         emit!(TimeLockWithdrawn {

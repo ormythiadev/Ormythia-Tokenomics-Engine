@@ -59,7 +59,7 @@ if ((await tokenAmount(connection, ata(P.buyback, mint, tokenProgram))) > 0n) {
         payer: signer.publicKey,
         tokenProgram,
         // after graduation, LP tokens are value-matched to LP SOL at the pool ratio
-        lpWsol: config.graduated ? wsolAta(P.lp) : null,
+        lpWsol: wsolAta(P.lp), // always required (created if missing)
         poolBaseVault: config.graduated ? config.poolBaseVault : null,
         poolQuoteVault: config.graduated ? config.poolQuoteVault : null,
         // after graduation routing obeys the oracle band (on-chain check)

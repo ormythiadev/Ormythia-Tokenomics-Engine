@@ -157,13 +157,12 @@ export async function spendableLamports(connection: Connection, acc: PublicKey):
   return bal > rent ? bal - rent : 0n;
 }
 
+/** Token account balance; 0 if the account doesn't exist. RPC errors are thrown (never read as 0). */
 export async function tokenAmount(connection: Connection, acc: PublicKey): Promise<bigint> {
-  try {
-    const r = await connection.getTokenAccountBalance(acc);
-    return BigInt(r.value.amount);
-  } catch {
-    return 0n;
-  }
+  const info = await connection.getAccountInfo(acc, "confirmed");
+  if (!info) return 0n;
+  if (info.data.length < 72) throw new Error(`${acc.toBase58()} is not a token account`);
+  return info.data.readBigUInt64LE(64); // same base layout in SPL Token and Token-2022
 }
 
 export const toBN = (v: bigint | number) => new BN(v.toString());
@@ -171,6 +170,17 @@ export const hexToBytes = (h: string) => Array.from(Buffer.from(h, "hex"));
 
 /** Wallets that must never earn rewards: our program vaults, the pool, the bonding curve, plus a
  * JSON list of addresses (exchanges, team, market makers) from `excludeFile`. */
+export const TREASURY_LOCK = "Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa";
+
+/** A configured exclude file that is missing or malformed is an error, never "exclude nobody". */
+function readExcludeFile(excludeFile?: string): string[] {
+  if (!excludeFile) return [];
+  if (!existsSync(excludeFile)) throw new Error(`EXCLUDE_FILE ${excludeFile} does not exist — create it (a JSON array of addresses, [] if none)`);
+  const list = JSON.parse(readFileSync(excludeFile, "utf8"));
+  if (!Array.isArray(list) || !list.every((a) => typeof a === "string")) throw new Error(`EXCLUDE_FILE ${excludeFile} must be a JSON array of addresses`);
+  return list;
+}
+
 export function rewardExclusions(P: Record<string, unknown>, mint: PublicKey, tokenProgram: PublicKey, excludeFile?: string): string[] {
   const pool = canonicalPool(mint, tokenProgram);
   const [bondingCurve] = PublicKey.findProgramAddressSync([Buffer.from("bonding-curve"), mint.toBuffer()], PUMP_PROGRAM_ID);
@@ -179,6 +189,8 @@ export function rewardExclusions(P: Record<string, unknown>, mint: PublicKey, to
     pool.pool.toBase58(),
     pool.poolAuthority.toBase58(),
     bondingCurve.toBase58(),
-    ...(excludeFile && existsSync(excludeFile) ? (JSON.parse(readFileSync(excludeFile, "utf8")) as string[]) : []),
+    TREASURY_LOCK, // the 5% treasury TimeLock
+    ...(process.env.SQUADS_VAULT ? [process.env.SQUADS_VAULT] : []), // the multisig vault (coin creator)
+    ...readExcludeFile(excludeFile),
   ];
 }

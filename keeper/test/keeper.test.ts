@@ -305,6 +305,48 @@ test("signed feeds: verify, reject tampering / wrong signer / bad records / wron
   assert.throws(() => verifyFeed(bad([{ wallet: a, points: -1 }]), o), /points must be/);
   assert.throws(() => verifyFeed(bad([{ wallet: a, points: 1.5 }]), o), /points must be/);
   assert.throws(() => verifyFeed([{ wallet: a, points: 1 }], o), /not a signed envelope/);
+  // fields outside the signed shape are refused (they would not be covered by the signature)
+  assert.throws(() => verifyFeed(bad([{ wallet: a, points: 1, bonus: 99 }]), o), /unexpected fields/);
+  const conn = signFeed({ ...base, source: "connects", epochStart: now - 86_400, records: [{ wallet: a, streakDays: 1 }] } as any, kp.secretKey);
+  const oc = { source: "connects" as const, expectedSigner: kp.publicKey.toBase58(), now };
+  assert.equal(verifyFeed(conn, oc).payload.records.length, 1);
+  // a connects record smuggling `points` changes the signed bytes → no longer verifies, and is refused
+  assert.throws(() => verifyFeed({ ...conn, records: [{ wallet: a, streakDays: 7, points: 1 }] } as any, oc), /BAD SIGNATURE|unexpected fields/);
+});
+
+test("daily airdrop: weighted by holding — splitting a bag across wallets gains nothing", () => {
+  const p = { ...DEFAULT_DAILY, minHolding: 1_000n, maxPerWallet: 2n ** 63n, excluded: [] };
+  const whale = { wallet: wallet(1), streakDays: 0, holding: 1_000_000n, dayTwab: 1_000_000n };
+  const farm = Array.from({ length: 100 }, (_, i) => ({ wallet: wallet(10 + i), streakDays: 0, holding: 10_000n, dayTwab: 10_000n }));
+  const out = dailyPayouts([whale, ...farm], 2_000_000n, p);
+  const whaleGot = out.find((x) => x.claimant === wallet(1))!.tokens;
+  const farmGot = out.filter((x) => x.claimant !== wallet(1)).reduce((a, x) => a + x.tokens, 0n);
+  assert.ok(whaleGot - farmGot <= 100n && farmGot - whaleGot <= 100n, `100 wallets × 10k earn what 1 wallet × 1M earns: ${whaleGot} vs ${farmGot}`);
+  // below the minimum → nothing; a wallet that bought right at the end only counts its day-average
+  const late = { wallet: wallet(2), streakDays: 0, holding: 1_000_000n, dayTwab: 1_000n };
+  const small = { wallet: wallet(3), streakDays: 0, holding: 999n, dayTwab: 999n };
+  const r = dailyPayouts([whale, late, small], 1_001_000n, p);
+  assert.equal(r.find((x) => x.claimant === wallet(3)), undefined);
+  assert.equal(r.find((x) => x.claimant === wallet(2))!.tokens, 1_000n);
+});
+
+test("crash-safe publisher state: torn event lines are skipped, pending files settle by the chain", async () => {
+  const { mkdtempSync, writeFileSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { readEvents, settlePending, acquireLock } = await import("../src/files.ts");
+  const d = mkdtempSync(`${tmpdir()}/tk-`);
+  writeFileSync(`${d}/events.jsonl`, '{"wallet":"a","ts":1,"balance":"5"}\n{"wallet":"b","ts":2,"bal');
+  assert.equal(readEvents(`${d}/events.jsonl`, () => {}).length, 1);
+  writeFileSync(`${d}/daily-1.json.pending`, JSON.stringify({ epoch: "1", root: "aa" }));
+  writeFileSync(`${d}/daily-2.json.pending`, JSON.stringify({ epoch: "2", root: "bb" }));
+  await settlePending(d, async (e) => (e === 1n ? "aa" : null), () => {});
+  assert.ok(existsSync(`${d}/daily-1.json`), "landed on-chain → kept");
+  assert.ok(!existsSync(`${d}/daily-2.json`) && !existsSync(`${d}/daily-2.json.pending`), "never published → dropped");
+  const release = await acquireLock(d);
+  assert.ok(release);
+  assert.equal(await acquireLock(d), null, "a second job can't take the lock while it is held");
+  release!();
+  assert.ok(await acquireLock(d));
 });
 
 test("wallet linking: a wallet's signature on the link message verifies; anything else fails", async () => {

@@ -406,23 +406,27 @@ try {
     case "server-push": {
       const [role, host] = rest;
       if (!["keeper", "publisher", "watchdog"].includes(role) || !host) throw new Error("usage: vault.ts server-push keeper|publisher|watchdog <ssh-host> [--set KEY=VALUE …]");
+      if (!/^[A-Za-z0-9_.@-]+$/.test(host) || host.startsWith("-")) throw new Error(`invalid ssh host "${host}"`);
       const { secrets } = await unlock();
       const sh = (remote: string, input: string, what: string) =>
         new Promise<void>((res, rej) => {
-          const c = spawn("ssh", [host, remote], { stdio: ["pipe", "inherit", "inherit"] });
+          const c = spawn("ssh", ["--", host, remote], { stdio: ["pipe", "inherit", "inherit"] });
           c.stdin!.end(input);
           c.on("error", (e) => rej(new Error(`ssh failed: ${e.message}`)));
           c.on("exit", (code) => (code === 0 ? (console.log(`sent  ${what} → ${host}`), res()) : rej(new Error(`ssh ${host}: ${what} failed (exit ${code})`))));
         });
-      const put = (path: string, mode: string) =>
-        `sudo install -d -m 0755 /etc/tokenomics /etc/tokenomics/keys && sudo tee ${path} >/dev/null && sudo chmod ${mode} ${path}`;
+      const put = (path: string, mode: string, owner: string) =>
+        // umask 077 so the file is never readable by anyone else, not even before the chmod; then the
+        // owner the bot needs (skipped if that role's user doesn't exist on this server yet)
+        `sudo install -d -m 0755 /etc/tokenomics /etc/tokenomics/keys && sudo sh -c 'umask 077 && cat > ${path}' && sudo chmod ${mode} ${path} && { sudo chown ${owner} ${path} 2>/dev/null || true; }`;
+      const user = `tk-${role}`;
       if (role !== "watchdog") {
         const kp = secrets[`KEYPAIR_${role.toUpperCase()}`];
         if (!kp) throw new Error(`KEYPAIR_${role.toUpperCase()} not in vault (run: vault.ts bootstrap)`);
-        await sh(put(`/etc/tokenomics/keys/${role}.json`, "0400"), kp, `${role} keypair (${keypairOf(kp).publicKey.toBase58()})`);
+        await sh(put(`/etc/tokenomics/keys/${role}.json`, "0400", `${user}:${user}`), kp, `${role} keypair (${keypairOf(kp).publicKey.toBase58()})`);
       }
-      await sh(put(`/etc/tokenomics/${role}.env`, "0640"), renderEnv(secrets, role, rest), `${role}.env`);
-      if (secrets.ALERT_WEBHOOK_URL) await sh(put("/etc/tokenomics/alert.env", "0640"), `ALERT_WEBHOOK_URL=${secrets.ALERT_WEBHOOK_URL}\n`, "alert.env");
+      await sh(put(`/etc/tokenomics/${role}.env`, "0640", `root:${user}`), renderEnv(secrets, role, rest), `${role}.env`);
+      if (secrets.ALERT_WEBHOOK_URL) await sh(put("/etc/tokenomics/alert.env", "0600", "root:root"), `ALERT_WEBHOOK_URL=${secrets.ALERT_WEBHOOK_URL}\n`, "alert.env");
       const left = renderEnv(secrets, role, rest).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").match(/<[^>]+>/g);
       console.log(`\nNext on ${host}: sudo bash install.sh ${role}   (fixes ownership; enables the timer once no <placeholders> remain)`);
       if (left) console.log(`still placeholders: ${[...new Set(left)].join(", ")} — re-run with --set KEY=VALUE (e.g. --set TOKEN_MINT=<mint>) when you have them`);

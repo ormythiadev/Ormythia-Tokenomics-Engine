@@ -97,7 +97,8 @@ pub const MIN_CHALLENGE_PERIOD: [i64; NUM_KINDS] = [24 * 60 * 60, 4 * 60 * 60, 6
 pub const MAX_PAYOUT_BPS: [u64; NUM_KINDS] = [10_000, 10_000, 7_500];
 /// Minimum time claims stay open [weekly, daily, hourly]. Hourly SOL is pushed to holders right
 /// after its veto window, so a shorter window keeps fewer hourly accounts (and their rent) open.
-pub const MIN_CLAIM_WINDOW: [i64; NUM_KINDS] = [7 * 24 * 60 * 60, 7 * 24 * 60 * 60, 2 * 24 * 60 * 60];
+pub const MIN_CLAIM_WINDOW: [i64; NUM_KINDS] =
+    [7 * 24 * 60 * 60, 7 * 24 * 60 * 60, 2 * 24 * 60 * 60];
 pub const MAX_CLAIM_WINDOW: i64 = 365 * 24 * 60 * 60;
 /// Max size of one buyback / LP-rebalance swap as a share of the pool's EFFECTIVE quote
 /// reserve (1% ≈ 2% price impact). Keeps our own swaps inside the oracle band and caps
@@ -119,7 +120,8 @@ pub const ORACLE_WINDOW_SECS: i64 = 30 * 60;
 pub const ORACLE_MIN_OBSERVATIONS: usize = 10;
 /// Swaps / LP deposits refuse when the live price is further than this from the 30-min median.
 pub const ORACLE_MAX_DEVIATION_BPS: u64 = 500;
-pub const COMPUTE_BUDGET_PROGRAM_ID: Pubkey = pubkey!("ComputeBudget111111111111111111111111111111");
+pub const COMPUTE_BUDGET_PROGRAM_ID: Pubkey =
+    pubkey!("ComputeBudget111111111111111111111111111111");
 /// Lamports the swap router may spend from the buyback PDA (e.g. temp-account rent).
 pub const MAX_ROUTER_LAMPORT_SPEND: u64 = 10_000_000;
 

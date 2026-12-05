@@ -29,15 +29,27 @@ pub fn set_treasury(ctx: Context<SetTreasury>) -> Result<()> {
     let c = &mut ctx.accounts.config;
     require!(c.treasury == Pubkey::default(), TokenomicsError::AlreadySet);
     let t = &ctx.accounts.treasury;
-    require_keys_eq!(*t.owner, TOKEN_LOCKS_PROGRAM_ID, TokenomicsError::InvalidTreasury);
+    require_keys_eq!(
+        *t.owner,
+        TOKEN_LOCKS_PROGRAM_ID,
+        TokenomicsError::InvalidTreasury
+    );
     let data = t.try_borrow_data()?;
     // TimeLock: disc 8 | creator 32 | authority 32 | pending 32 | seed 8 | created_ts 8 |
     //           unlock_ts 8 | bump 1 | realm 32 | pending_since 8
-    require!(data.len() >= 169 && data[..8] == TIMELOCK_DISCRIMINATOR, TokenomicsError::InvalidTreasury);
+    require!(
+        data.len() >= 169 && data[..8] == TIMELOCK_DISCRIMINATOR,
+        TokenomicsError::InvalidTreasury
+    );
     let unlock = i64::from_le_bytes(data[120..128].try_into().unwrap());
-    require!(unlock == TREASURY_UNLOCK_TS, TokenomicsError::InvalidTreasury);
+    require!(
+        unlock == TREASURY_UNLOCK_TS,
+        TokenomicsError::InvalidTreasury
+    );
     c.treasury = t.key();
-    emit!(TreasurySet { treasury: c.treasury });
+    emit!(TreasurySet {
+        treasury: c.treasury
+    });
     Ok(())
 }
 
@@ -48,10 +60,18 @@ pub struct RotateDevBeneficiary<'info> {
     pub dev_beneficiary: Signer<'info>,
 }
 
-pub fn rotate_dev_beneficiary(ctx: Context<RotateDevBeneficiary>, new_beneficiary: Pubkey) -> Result<()> {
-    require!(new_beneficiary != Pubkey::default(), TokenomicsError::InvalidParam);
+pub fn rotate_dev_beneficiary(
+    ctx: Context<RotateDevBeneficiary>,
+    new_beneficiary: Pubkey,
+) -> Result<()> {
+    require!(
+        new_beneficiary != Pubkey::default(),
+        TokenomicsError::InvalidParam
+    );
     ctx.accounts.config.dev_beneficiary = new_beneficiary;
-    emit!(DevBeneficiarySet { beneficiary: new_beneficiary });
+    emit!(DevBeneficiarySet {
+        beneficiary: new_beneficiary
+    });
     Ok(())
 }
 

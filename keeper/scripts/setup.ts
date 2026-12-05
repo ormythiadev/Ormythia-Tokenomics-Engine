@@ -1,6 +1,6 @@
 // One-time launch setup. Run as the program UPGRADE AUTHORITY (KEYPAIR=...).
 //
-//   TOKEN_MINT=<mint> KEEPER=<pubkey> PUBLISHER=<pubkey> node scripts/setup.ts init
+//   TOKEN_MINT=<mint> KEEPER=<pubkey> PUBLISHER=<pubkey> GUARDIAN=<guardian Squads vault> node scripts/setup.ts init
 //   node scripts/setup.ts treasury --authority <Squads vault>
 //       Creates the canonical treasury lock (run by the TREASURY_CREATOR wallet, seed 1 →
 //       Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa): unlocks exactly 2028-01-01 00:00 UTC; the
@@ -54,7 +54,13 @@ switch (positionals[0]) {
       new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111"),
     );
     const sig = await tokenomics.methods
-      .initialize(params, new PublicKey(env("KEEPER")), new PublicKey(env("PUBLISHER")))
+      .initialize(
+        params,
+        new PublicKey(env("KEEPER")),
+        new PublicKey(env("PUBLISHER")),
+        // the guardian multisig vault (launch.ts passes it); local test chains may default to the signer
+        new PublicKey(process.env.GUARDIAN ?? (/127\.0\.0\.1|localhost/.test(connection.rpcEndpoint) ? signer.publicKey.toBase58() : env("GUARDIAN"))),
+      )
       .accountsPartial({
         admin: signer.publicKey,
         tokenMint: mint,
@@ -88,9 +94,16 @@ switch (positionals[0]) {
       [Buffer.from("timelock"), signer.publicKey.toBuffer(), new BN(seed.toString()).toArrayLike(Buffer, "le", 8)],
       locks.programId,
     );
-    if (!(await connection.getAccountInfo(timelock))) {
+    const existing = await connection.getAccountInfo(timelock);
+    if (!existing) {
       await locks.methods.createTimelock(toBN(seed), toBN(unlockTs), authority).accountsPartial({ creator: signer.publicKey }).rpc();
+    } else {
+      // an existing lock is only accepted if it already belongs to the intended authority
+      const have = new PublicKey(existing.data.subarray(40, 72));
+      if (!have.equals(authority)) throw new Error(`treasury lock ${timelock.toBase58()} already exists with authority ${have.toBase58()}, not ${authority.toBase58()} — refusing to register it`);
     }
+    const lockData = (await connection.getAccountInfo(timelock, "confirmed"))!.data;
+    if (!new PublicKey(lockData.subarray(40, 72)).equals(authority)) throw new Error("treasury lock authority mismatch after creation");
     console.log("timelock:", timelock.toBase58(), "unlocks", new Date(unlockTs * 1000).toISOString(), "authority", authority.toBase58());
     // Pin it as the destination of the 5% SOL treasury share (one-time, admin only).
     const sig = await tokenomics.methods.setTreasury().accountsPartial({ admin: signer.publicKey, treasury: timelock }).rpc();

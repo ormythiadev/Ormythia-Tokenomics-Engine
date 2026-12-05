@@ -30,11 +30,12 @@ For example, step 1 becomes `node scripts/vault.ts solana program deploy --progr
 
 | Wallet | What it is | Powers |
 |---|---|---|
-| **Deploy wallet** `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D` (`~/.config/solana/id.json`) | Hot wallet. Deploys programs; Squads **proposer** (initiate + execute, **no vote**) | Program upgrade authority until `finalize`. The treasury-lock address is derived from it, so **it must be this exact key** — back it up before anything else. |
+| **Deploy wallet** `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D` (`~/.config/solana/id.json`) | Hot wallet. Deploys programs; one of the 3 Squads **voters** (initiate + vote + execute) | Program upgrade authority only until `program-authority` (right after `init`), then the vault holds it. The treasury-lock address is derived from it, so **it must be this exact key** — back it up before anything else. |
 | **Squads members (2-of-3)** deploy `Evic8y…`, dev `DkUoDn…RXAFy`, third `CQDLE1…VQfR` | Propose, approve and execute in app.squads.so | Any **2 of the 3** approve. Each member can propose, vote and execute, so the dev + third wallets can run the multisig without the deploy key. **Put `DkUoDn…` and the third wallet on hardware wallets, on different devices.** |
-| **Squads vault** (created in step 2) | The multisig's account | Coin creator; `buyback_splitter` admin (NFT registry, bot keys, reward-root veto); treasury-lock authority (withdraws only from 2028-01-01; can hand the lock to a future DAO with 7 days' notice); **`token_locks` upgrade authority** (to add governance later). Never `buyback_splitter`'s upgrade authority. |
+| **Squads vault** (created in step 2) | The multisig's account | Coin creator; `buyback_splitter` admin (NFT registry, bot keys, reward-root veto); treasury-lock authority (withdraws only from 2028-01-01; can hand the lock to a future DAO with 7 days' notice); **`token_locks` upgrade authority** (to add governance later); `buyback_splitter`'s upgrade authority during the bake-in, until it is frozen through the multisig. |
+| **Guardian** (second Squads multisig, created in step 2) | Same 3 voters, 2-of-3, **no time lock — ever** | Emergency brake only: revoke a reward root during its veto window, or switch the keeper / publisher key off. It can't move funds, publish, set new bot keys or change anything else. It exists because the main multisig's 48h time lock is longer than every veto window. |
 | **Keeper** / **Publisher** | Separate hot wallets for the bots | Run swaps/cranks / publish reward roots — bounded on-chain, can't redirect funds. |
-| **Dev wallet** `DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy` | Receives 5% SOL monthly | Can only change its own payout address. |
+| **Dev wallet** `DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy` | Receives 5% SOL monthly; also a multisig voter | Alone (no multisig) it can change the dev payout address — and only that. |
 
 ## Budget (mainnet SOL)
 
@@ -77,7 +78,7 @@ Program IDs stay `3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE` and `3YNZBJpZyJu
 ```bash
 node scripts/launch.ts multisig --config launch.config.json
 ```
-Creates the Squads v4 multisig: 2-of-3 with the deploy wallet `Evic8y…`, `DkUoDn…` and your third wallet as members (each can initiate, vote and execute), time lock 0 for launch, no outside config authority, and funds its vault. Open app.squads.so with `DkUoDn…` or the third wallet connected and import the printed multisig address. `launch.ts approve` casts the deploy wallet's vote automatically, so each launch proposal needs **one more approval** in the Squads app.
+Creates the Squads v4 multisig: 2-of-3 with the deploy wallet `Evic8y…`, `DkUoDn…` and your third wallet as members (each can initiate, vote and execute), time lock 0 for launch, no outside config authority, and funds its vault. It also creates the **guardian** multisig (same members, 2-of-3, **no time lock**) and prints both. Import the guardian into app.squads.so too: in an emergency you approve guardian proposals there, and they execute immediately. Open app.squads.so with `DkUoDn…` or the third wallet connected and import the printed multisig address. `launch.ts approve` casts the deploy wallet's vote automatically, so each launch proposal needs **one more approval** in the Squads app.
 
 ## Step 3 — mint the coin FROM the multisig (this is the launch moment)
 
@@ -98,8 +99,9 @@ It prints the mint and `admin_revoked=true`. Trading is live from this transacti
 ## Step 4 — set up the programs (right after the coin exists)
 
 ```bash
-node scripts/launch.ts init --config launch.config.json        # program config, vault token accounts, dev wallet, fixed params
-node scripts/launch.ts treasury --config launch.config.json    # lock: unlocks 2028-01-01, authority = vault; registered as the 5% treasury
+node scripts/launch.ts init --config launch.config.json        # program config, vault token accounts, dev wallet, fixed params, guardian
+node scripts/launch.ts program-authority --config launch.config.json  # buyback_splitter upgrade authority → vault (no hot key can upgrade it)
+node scripts/launch.ts treasury --config launch.config.json    # lock: unlocks 2028-01-01, authority = vault (verified); registered as the 5% treasury
 node scripts/launch.ts handover-propose --config launch.config.json   # → approve in Squads
 node scripts/launch.ts handover-execute --config launch.config.json   # vault is now the program admin
 node scripts/launch.ts locks-authority --config launch.config.json    # token_locks upgrade authority → vault
@@ -116,22 +118,23 @@ Rehearsed: with it on, an approved transfer out of the vault was refused (`TimeL
 
 ## Step 5 — start the bots
 
-On the servers from [HOSTING.md](HOSTING.md): fill `TOKEN_MINT` into the env files and re-run `sudo bash install.sh <roles>` (HOSTING.md step 5). The systemd timers then run:
+On the servers from [HOSTING.md](HOSTING.md): fill in `TOKEN_MINT` (all), `SQUADS_VAULT` (publisher), and `MULTISIG`, `EXPECTED_MULTISIG`, `GUARDIAN_MULTISIG`, `EXPECTED_GUARDIAN` (watchdog) with `vault.ts server-push … --set`, then re-run `sudo bash install.sh <roles>` (HOSTING.md step 5). The systemd timers then run:
 
 | Every | Command | Wallet |
 |---|---|---|
-| **every minute** | `node scripts/pipeline.ts` — one run does: **oracle** price sample → every 5th minute **buyback** (after graduation; each swap ≤ 1% of the pool's effective SOL reserve ≈ 2% impact; sized so the post-trade price stays ≤ 2.5% above the 30-min median, so it keeps buying in smaller pieces while the median catches up) → **crank** (collect Pump creator fees → revenue PDA, split 50/40/5/5, route bought tokens to the LP vault / weekly game rewards / daily airdrop, dev SOL on the 1st) → every 5th minute **LP** (deposit + burn first; then rebalance surplus SOL ≤ 1% of pool only if no buyback used this slot). On-chain there is **one swap per 5 minutes in total** (buyback or LP rebalance) — buyback has priority. Routing pairs the LP vault's SOL with value-matched tokens first, so right after graduation early buybacks may all go to LP before rewards/airdrop receive tokens. Each step is its own transaction; a lock prevents overlapping runs. Before graduation only the split/routing parts do anything. Fees: ~2–3 small txs/min ≈ 0.1–0.2 SOL/day, offset by Helius backrun rebates; the hourly root tops the keeper back up to 2 SOL if it runs low | keeper |
-| hourly | `node scripts/snapshot.ts` (holder balances for scoring) | any |
-| hourly (automatic) | `hourly.ts` on `tokenomics-hourly.timer`: pushes due hourly SOL claims, publishes the last hour | publisher |
-| hourly at :20 | `node scripts/daily.ts` — pushes daily roots past their 4h veto; when the connects feed has a new day, airdrops 100% of the airdrop vault's free tokens | publisher |
+| **every minute** | `node scripts/pipeline.ts` — one run does: **oracle** price sample → about every 5–9 minutes, at an unpredictable minute and with a random 60–100% size, a **buyback** (after graduation; each swap ≤ 1% of the pool's effective SOL reserve ≈ 2% impact; sized so the post-trade price stays ≤ 2.5% above the 30-min median, so it keeps buying in smaller pieces while the median catches up) → **crank** (collect Pump creator fees → revenue PDA, split 50/40/5/5, route bought tokens to the LP vault / weekly game rewards / daily airdrop, dev SOL on the 1st) → every 5th minute **LP** (deposit + burn first; then rebalance surplus SOL ≤ 1% of pool only if no buyback used this slot). On-chain there is **one swap per 5 minutes in total** (buyback or LP rebalance) — buyback has priority. Routing pairs the LP vault's SOL with value-matched tokens first, so right after graduation early buybacks may all go to LP before rewards/airdrop receive tokens. Each step is its own transaction; a lock prevents overlapping runs. Before graduation only the split/routing parts do anything. Fees: ~2–3 small txs/min ≈ 0.1–0.2 SOL/day, offset by Helius backrun rebates; the hourly root tops the keeper back up to 2 SOL if it runs low | keeper |
+| every ~10 min, random moment | `node scripts/snapshot.ts` (holder balances for scoring; refuses an RPC answer where the holder count collapses) | publisher |
+| hourly (automatic) | `hourly.ts` on `tokenomics-hourly.timer`: publishes the last hour, then pushes due hourly SOL claims | publisher |
+| hourly at :20 | `node scripts/daily.ts` — when the connects feed has a new day, airdrops 100% of the airdrop vault's free tokens (weighted by holding × streak, ≥ 1,000 tokens held); then pushes daily roots past their 4h veto | publisher |
 | weekly (once the game is live) | `weekly.ts --game-feed … --publish --auto-upload` (100% of the rewards vault's free tokens) → `push-claims.ts` after 24h. Until then the tokens stay in the rewards vault | publisher |
-| 5 min | `EXPECTED_MULTISIG=<vault> MULTISIG=<multisig> EXPECTED_VOTERS=Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D,DkUoDnGitvcLqDRSehUvFuo4Fw5Lxwq5NZsndM5RXAFy,CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR EXPECTED_THRESHOLD=2 EXPECTED_MIN_TIMELOCK=172800 ALERT_WEBHOOK_URL=<discord> node scripts/watchdog.ts` | anyone |
+| 5 min | `watchdog.ts` (`watchdog.env`: multisig + guardian addresses, voters, threshold, time locks, feed signers, webhook) | anyone |
 
 ## Step 6 — freeze `buyback_splitter` (irreversible)
 
-After verifying that the on-chain programs match this repo (`solana-verify verify-from-repo …`) and, if you want a bake-in, after a first week of normal operation:
+After verifying that the on-chain programs match this repo (`solana-verify verify-from-repo …`) and, if you want a bake-in, after a first week of normal operation. During the bake-in only the multisig vault (2-of-3, 48h time lock, watchdog alerting) can upgrade it. Freezing also goes through the multisig:
 ```bash
-node scripts/launch.ts finalize --config launch.config.json --i-understand-this-is-permanent
+node scripts/launch.ts finalize-propose --config launch.config.json --i-understand-this-is-permanent   # → approve in Squads
+node scripts/launch.ts finalize-execute --config launch.config.json   # after the time lock
 ```
 `buyback_splitter` gets upgrade authority **none**: nobody — you, the multisig, anyone — can change any split, ratio, schedule, parameter or address again. `token_locks` stays upgradeable **only by the multisig vault**. The watchdog should then be all `OK`.
 
@@ -165,19 +168,32 @@ From **2028-01-01**, the lock's authority (the vault today, the DAO later) can w
 
 ## Protecting the reward and airdrop vaults
 
-The keeper bot can't drain anything: its swaps are bounded and every destination is fixed. The publisher bot posts reward roots, so if its key were stolen, these layers apply (all hard-coded in the frozen program, or in the watchdog):
+The keeper bot can't drain anything: its swaps are bounded and every destination is fixed. The publisher bot posts reward roots, so if its key were stolen, these layers apply (all hard-coded in the frozen program, or in the watchdog). The guardian is what makes them work in time: the main multisig's 48h time lock is longer than every veto window, so it could never revoke a root before claims open.
 
 1. **Per-root payout cap** — one hourly root may pay at most **75%** of the rewards vault's free SOL, one weekly root up to **100%** of its free tokens, and one daily root up to **100%** of the airdrop vault's free tokens (the project's choice: the weekly game rewards distribute every accumulated token, and everything routed to the airdrop vault goes out each day). A stolen publisher key could therefore aim a whole week's tokens or a whole day's airdrop at its own wallets, so the veto window and the watchdog are the guard; it can publish at most one weekly root per 6 days and one daily root per 20 hours.
-2. **Veto window** — every root waits at least **1 h** (hourly) / **24 h** (weekly) / **4 h** (daily) before anything is claimable. The multisig can `revoke_distribution` during that window.
-   - **Hourly SOL trade-off (your choice):** 75% per hour with a 1h veto means a stolen publisher key could commit up to 75% of the rewards vault's SOL, and two members must revoke within the hour. The watchdog checks each hourly root every 5 minutes and alerts at once; keep the Discord alert webhook set up and your approving wallets at hand. If that ever feels too tight, `HOURLY_SOL_BPS` lowers what is paid per hour without a code change.
-3. **Independent verification** — on every run the watchdog downloads each open root's public data file and recomputes the root from the raw recipients and amounts. It alerts on any mismatch, total difference, duplicate recipient, a wallet taking more than `MAX_LEAF_SHARE_BPS` (default 25%), or a top weekly recipient holding no tokens. Each alert includes the revoke deadline. Tested: a file edited after publishing was flagged `ROOT MISMATCH` immediately. (In the first weeks with few holders, raise `MAX_LEAF_SHARE_BPS` to avoid false alarms.)
-4. **Rotation** — bot keys stay replaceable, but only through a multisig proposal that waits the 48-hour time lock with the watchdog alerting. A lost bot key never strands funds, and a stolen one can be removed.
+2. **Veto window + guardian** — every root waits at least **1 h** (hourly) / **24 h** (weekly) / **4 h** (daily) before anything is claimable. The **guardian** multisig (no time lock) revokes it in that window and switches the publisher key off — see "Emergency: a bad root" below.
+   - **Hourly SOL trade-off (your choice):** 75% per hour with a 1h veto means a stolen publisher key could commit up to 75% of the rewards vault's SOL, and two members must approve the guardian's revoke within the hour. The watchdog checks each hourly root every 5 minutes and alerts at once; keep the Discord alert webhook set up and your approving wallets at hand. If that ever feels too tight, `HOURLY_SOL_BPS` lowers what is paid per hour without a code change.
+3. **Independent verification** — on every run the watchdog downloads each open root's public data file and recomputes the root from the raw recipients and amounts. It alerts on any mismatch, total difference, duplicate recipient, or a wallet taking more than `MAX_LEAF_SHARE_BPS` (default 25%). It also checks that the payouts are *legitimate*: daily and weekly payouts are recomputed exactly from the game's signed feed embedded in the file (a stolen publisher key can't pay wallets that aren't in a feed signed by the game's own key); hourly carried-over amounts must chain from the previous root; and if several of the largest hourly claimants hold almost none of the balance they were paid for, it alerts. Each alert includes the revoke deadline. Tested: a file edited after publishing was flagged `ROOT MISMATCH` immediately. (In the first weeks with few holders, raise `MAX_LEAF_SHARE_BPS` to avoid false alarms.)
+4. **Rotation** — the guardian switches a stolen bot key off at once; a *new* key is set only by the main multisig (48h time lock, watchdog alerting). A lost bot key never strands funds.
+
+### Emergency: a bad root or a stolen bot key
+
+The watchdog alert names the root (`daily epoch 12`, …) and its deadline. From the launch machine:
+```bash
+node scripts/launch.ts guardian-revoke --kind daily --epoch 12 --config launch.config.json   # proposal #N in the guardian
+node scripts/launch.ts guardian-disable --role publisher --config launch.config.json          # proposal #N+1
+```
+Each command proposes in the guardian multisig and casts the deploy wallet's vote; **one more member** approves it in app.squads.so (guardian multisig), then:
+```bash
+node scripts/launch.ts guardian-execute --index <N> --config launch.config.json
+```
+No time lock applies. Afterwards fix the cause and set a new publisher key through the main multisig (`set_roles`, 48h).
 
 Keep the publisher key on a different machine from the deploy key and from `DkUoDn…`, and keep only fee SOL in it.
 
 ## 2-of-3 multisig — what a compromise can and cannot do
 
-No single key controls the multisig. An attacker needs **two** of the three member keys. The deploy wallet is the hot one (it lives on the launch machine), so the realistic risk is deploy key + one other. With two keys an attacker could (each only after the 48-hour time lock, with the watchdog alerting): rotate the keeper/publisher bot keys (a malicious publisher could then push bad reward roots — the reward and airdrop vaults are the exposure), change the dev payout wallet, nominate a new treasury-lock authority (7 more days before it could accept), or **upgrade `token_locks`** — which could change the treasury rules, including the 2028 date. They could **not**: change any split/ratio/schedule, redirect creator fees, or upgrade the frozen `buyback_splitter`. If the deploy key is ever exposed, the other two members can remove it with a config proposal (also time-locked).
+No single key controls the multisig. An attacker needs **two** of the three member keys. The deploy wallet is the hot one (it lives on the launch machine), so the realistic risk is deploy key + one other. With two keys an attacker could (each only after the 48-hour time lock, with the watchdog alerting): rotate the keeper/publisher bot keys (a malicious publisher could then push bad reward roots — the guardian can still veto them and switch the key off), upgrade `buyback_splitter` until it is frozen, nominate a new treasury-lock authority (7 more days before it could accept), or **upgrade `token_locks`** — which could change the treasury rules, including the 2028 date. Two guardian keys could only revoke roots and switch bot keys off (griefing, not theft). Changing the dev payout wallet needs only the dev wallet itself, by design. They could **not**: change any split/ratio/schedule, redirect creator fees, or upgrade `buyback_splitter` once it is frozen. If the deploy key is ever exposed, the other two members can remove it with a config proposal (also time-locked).
 
 ## Findings from the rehearsal (already handled in code)
 

@@ -106,7 +106,10 @@ pub fn split_revenue(ctx: Context<SplitRevenue>) -> Result<()> {
 
     let c = &mut ctx.accounts.config;
     c.roll_dev_month(Clock::get()?.unix_timestamp);
-    c.dev_pending = c.dev_pending.checked_add(s.to_dev).ok_or(TokenomicsError::MathOverflow)?;
+    c.dev_pending = c
+        .dev_pending
+        .checked_add(s.to_dev)
+        .ok_or(TokenomicsError::MathOverflow)?;
     c.total_revenue = c.total_revenue.saturating_add(amount);
     c.total_to_rewards = c.total_to_rewards.saturating_add(s.to_rewards);
     c.total_to_nft_reserve = c.total_to_nft_reserve.saturating_add(s.to_nft_reserve);

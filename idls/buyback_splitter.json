@@ -745,6 +745,53 @@
       ]
     },
     {
+      "name": "disable_role",
+      "docs": [
+        "Guardian (or admin): switch off the keeper (0) or publisher (1) bot key immediately."
+      ],
+      "discriminator": [
+        211,
+        224,
+        245,
+        96,
+        179,
+        213,
+        176,
+        26
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "role",
+          "type": "u8"
+        }
+      ]
+    },
+    {
       "name": "execute_buyback",
       "discriminator": [
         47,
@@ -1316,6 +1363,10 @@
         },
         {
           "name": "publisher",
+          "type": "pubkey"
+        },
+        {
+          "name": "guardian",
           "type": "pubkey"
         }
       ]
@@ -2049,6 +2100,9 @@
       "accounts": [
         {
           "name": "config",
+          "docs": [
+            "The guardian (no time lock — the one that can act inside a veto window) or the admin."
+          ],
           "writable": true,
           "pda": {
             "seeds": [
@@ -2067,11 +2121,8 @@
           }
         },
         {
-          "name": "admin",
-          "signer": true,
-          "relations": [
-            "config"
-          ]
+          "name": "authority",
+          "signer": true
         },
         {
           "name": "distribution",
@@ -2473,9 +2524,10 @@
         {
           "name": "lp_wsol",
           "docs": [
-            "After graduation: LP vault wSOL (its SOL counts toward what the tokens must match)."
+            "LP vault wSOL — always required (created here if missing): its SOL counts toward what the",
+            "LP tokens must match, so leaving it out can't skew the split."
           ],
-          "optional": true,
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -2483,78 +2535,12 @@
                 "path": "lp_vault"
               },
               {
-                "kind": "const",
-                "value": [
-                  6,
-                  221,
-                  246,
-                  225,
-                  215,
-                  101,
-                  161,
-                  147,
-                  217,
-                  203,
-                  225,
-                  70,
-                  206,
-                  235,
-                  121,
-                  172,
-                  28,
-                  180,
-                  133,
-                  237,
-                  95,
-                  91,
-                  55,
-                  145,
-                  58,
-                  140,
-                  245,
-                  133,
-                  126,
-                  255,
-                  0,
-                  169
-                ]
+                "kind": "account",
+                "path": "spl_token_program"
               },
               {
-                "kind": "const",
-                "value": [
-                  6,
-                  155,
-                  136,
-                  87,
-                  254,
-                  171,
-                  129,
-                  132,
-                  251,
-                  104,
-                  127,
-                  99,
-                  70,
-                  24,
-                  192,
-                  53,
-                  218,
-                  196,
-                  57,
-                  220,
-                  26,
-                  235,
-                  59,
-                  85,
-                  152,
-                  160,
-                  240,
-                  0,
-                  0,
-                  0,
-                  0,
-                  1
-                ]
+                "kind": "account",
+                "path": "wsol_mint"
               }
             ],
             "program": {
@@ -2595,6 +2581,14 @@
               ]
             }
           }
+        },
+        {
+          "name": "wsol_mint",
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "name": "spl_token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
         {
           "name": "oracle",
@@ -2656,6 +2650,53 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "set_guardian",
+      "discriminator": [
+        147,
+        243,
+        50,
+        121,
+        154,
+        164,
+        50,
+        30
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "guardian",
+          "type": "pubkey"
+        }
+      ]
     },
     {
       "name": "set_roles",
@@ -3124,6 +3165,19 @@
       ]
     },
     {
+      "name": "GuardianUpdated",
+      "discriminator": [
+        31,
+        95,
+        81,
+        24,
+        90,
+        9,
+        246,
+        32
+      ]
+    },
+    {
       "name": "Initialized",
       "discriminator": [
         208,
@@ -3212,6 +3266,19 @@
         222,
         149,
         232
+      ]
+    },
+    {
+      "name": "RoleDisabled",
+      "discriminator": [
+        68,
+        75,
+        137,
+        233,
+        198,
+        38,
+        206,
+        184
       ]
     },
     {
@@ -3443,7 +3510,7 @@
     {
       "code": 6037,
       "name": "PayoutCapExceeded",
-      "msg": "Distribution exceeds the per-epoch payout cap (weekly 50%, daily 5% of free balance)"
+      "msg": "Distribution exceeds the per-epoch payout cap (hourly 75% of free SOL; weekly / daily 100% of free tokens)"
     },
     {
       "code": 6038,
@@ -3613,7 +3680,7 @@
           {
             "name": "publisher",
             "docs": [
-              "Bot allowed to publish merkle roots for weekly rewards / daily airdrops."
+              "Bot allowed to publish merkle roots (hourly SOL, weekly game tokens, daily airdrops)."
             ],
             "type": "pubkey"
           },
@@ -3644,11 +3711,13 @@
             }
           },
           {
-            "name": "paused",
+            "name": "guardian",
             "docs": [
-              "Unused (always false). Kept so the account layout stays unchanged."
+              "Emergency guardian (a second Squads multisig with NO time lock). It can only revoke a",
+              "distribution during its veto window and switch off the keeper / publisher bot keys —",
+              "it can never move funds, publish, or set new bot keys. Rotated by the admin."
             ],
-            "type": "bool"
+            "type": "pubkey"
           },
           {
             "name": "treasury",
@@ -4014,6 +4083,18 @@
       }
     },
     {
+      "name": "GuardianUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "Initialized",
       "type": {
         "kind": "struct",
@@ -4357,6 +4438,26 @@
           {
             "name": "to_dev",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RoleDisabled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "role",
+            "type": "u8"
+          },
+          {
+            "name": "old",
+            "type": "pubkey"
+          },
+          {
+            "name": "by",
+            "type": "pubkey"
           }
         ]
       }

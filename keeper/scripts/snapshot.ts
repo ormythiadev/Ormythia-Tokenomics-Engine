@@ -1,18 +1,27 @@
-// Hourly holder snapshot → append-only balance-event log used for TWAB + age scoring.
-// Run every hour (cron). Only wallets whose balance changed are appended, so the
-// log stays small. Holdings are aggregated per OWNER wallet across token accounts.
+// Holder snapshot → append-only balance-event log used for TWAB + age scoring.
+// Runs every ~10 minutes at a randomized time (tokenomics-snapshot.timer), so buying just before a
+// predictable snapshot and selling right after doesn't pay. Only wallets whose balance changed are
+// appended. Holdings are aggregated per OWNER wallet across token accounts.
+// Safety: a suspicious RPC answer (holder count collapsing) is refused rather than recorded as
+// mass sells, and state.json is replaced atomically.
 //
 //   RPC_URL=... TOKEN_MINT=... node scripts/snapshot.ts [--dir data]
 //
 // Use a paid RPC (Helius/Triton) — getProgramAccounts on a popular mint is heavy.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { PublicKey } from "@solana/web3.js";
 import { connect, env, tokenProgramOf } from "../src/chain.ts";
+import { acquireLock, atomicWrite } from "../src/files.ts";
 
-const { values } = parseArgs({ options: { dir: { type: "string", default: "data" } } });
+const { values } = parseArgs({ options: { dir: { type: "string", default: process.env.DATA_DIR ?? "data" }, force: { type: "boolean", default: false } } });
 const dir = values.dir!;
 mkdirSync(dir, { recursive: true });
+// its own lock (not the publisher one): a long hourly push must never delay the snapshot
+if (!(await acquireLock(dir, "snapshot.lock"))) {
+  console.log("snapshot: previous snapshot still running — skipping");
+  process.exit(0);
+}
 const statePath = `${dir}/state.json`;
 const eventsPath = `${dir}/events.jsonl`;
 
@@ -34,14 +43,21 @@ for (const { account } of accounts) {
 }
 
 const prev: Record<string, string> = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : {};
+const [nPrev, nNow] = [Object.keys(prev).length, Object.keys(now).length];
+// An RPC that returns an empty / partial list without erroring would otherwise record every
+// missing holder as a sell to 0 (wiping TWAB and holding age). Real holder counts don't drop 20%
+// in 10 minutes; refuse, alert (non-zero exit), and let the next run try again. --force overrides.
+if (!values.force && nPrev >= 20 && nNow < nPrev * 0.8) {
+  console.error(`snapshot REFUSED: holder count fell from ${nPrev} to ${nNow} — likely a bad RPC answer (re-run with --force if real)`);
+  process.exit(1);
+}
 const ts = Math.floor(Date.now() / 1000);
-let changed = 0;
+const lines: string[] = [];
 for (const wallet of new Set([...Object.keys(prev), ...Object.keys(now)])) {
   const balance = now[wallet] ?? "0";
-  if ((prev[wallet] ?? "0") !== balance) {
-    appendFileSync(eventsPath, JSON.stringify({ wallet, ts, balance }) + "\n");
-    changed++;
-  }
+  if ((prev[wallet] ?? "0") !== balance) lines.push(JSON.stringify({ wallet, ts, balance }));
 }
-writeFileSync(statePath, JSON.stringify(now));
+const changed = lines.length;
+if (changed) appendFileSync(eventsPath, lines.join("\n") + "\n"); // one write per snapshot
+atomicWrite(statePath, JSON.stringify(now));
 console.log(`snapshot ${new Date(ts * 1000).toISOString()}: ${Object.keys(now).length} holders, ${changed} changed`);

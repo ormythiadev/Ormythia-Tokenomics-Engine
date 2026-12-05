@@ -89,7 +89,10 @@ pub fn publish_distribution(
     check_vault(c, kind, &ctx.accounts.vault.key(), ctx.program_id)?;
     let k = kind as usize;
 
-    require!(num_leaves > 0 && num_leaves <= MAX_LEAVES, TokenomicsError::TooManyLeaves);
+    require!(
+        num_leaves > 0 && num_leaves <= MAX_LEAVES,
+        TokenomicsError::TooManyLeaves
+    );
     require!(data_uri.len() <= DATA_URI_LEN, TokenomicsError::UriTooLong);
     require!(epoch == c.last_epoch[k] + 1, TokenomicsError::InvalidEpoch);
     require!(
@@ -106,7 +109,10 @@ pub fn publish_distribution(
         let sol_free = spendable(&ctx.accounts.vault.to_account_info())?
             .checked_sub(c.rewards_sol_committed)
             .ok_or(TokenomicsError::Underfunded)?;
-        require!(total_sol <= math::mul_div(sol_free, cap, BPS_DENOMINATOR).unwrap_or(0), TokenomicsError::PayoutCapExceeded);
+        require!(
+            total_sol <= math::mul_div(sol_free, cap, BPS_DENOMINATOR).unwrap_or(0),
+            TokenomicsError::PayoutCapExceeded
+        );
         c.rewards_sol_committed += total_sol;
     } else if kind == KIND_WEEKLY {
         // Weekly game rewards pay tokens only.
@@ -114,7 +120,10 @@ pub fn publish_distribution(
         let tok_free = token_bal
             .checked_sub(c.rewards_token_committed)
             .ok_or(TokenomicsError::Underfunded)?;
-        require!(total_tokens <= math::mul_div(tok_free, cap, BPS_DENOMINATOR).unwrap_or(0), TokenomicsError::PayoutCapExceeded);
+        require!(
+            total_tokens <= math::mul_div(tok_free, cap, BPS_DENOMINATOR).unwrap_or(0),
+            TokenomicsError::PayoutCapExceeded
+        );
         c.rewards_token_committed += total_tokens;
     } else {
         require!(total_sol == 0, TokenomicsError::WrongPayoutAsset);
@@ -231,7 +240,14 @@ pub fn claim(
     require!(now <= d.claim_deadline, TokenomicsError::ClaimWindowClosed);
     require!(index < d.num_leaves, TokenomicsError::IndexOutOfRange);
 
-    let leaf = math::leaf_hash(kind, epoch, index, &a.claimant.key(), sol_amount, token_amount);
+    let leaf = math::leaf_hash(
+        kind,
+        epoch,
+        index,
+        &a.claimant.key(),
+        sol_amount,
+        token_amount,
+    );
     require!(
         math::verify_proof(&proof, &d.merkle_root, leaf),
         TokenomicsError::InvalidProof
@@ -242,11 +258,17 @@ pub fn claim(
         let info = d.to_account_info();
         let mut data = info.try_borrow_mut_data()?;
         let bitmap = &mut data[Distribution::BITMAP_OFFSET..];
-        require!(!math::bit_is_set(bitmap, index), TokenomicsError::AlreadyClaimed);
+        require!(
+            !math::bit_is_set(bitmap, index),
+            TokenomicsError::AlreadyClaimed
+        );
         math::set_bit(bitmap, index);
     }
 
-    d.claimed_sol = d.claimed_sol.checked_add(sol_amount).ok_or(TokenomicsError::MathOverflow)?;
+    d.claimed_sol = d
+        .claimed_sol
+        .checked_add(sol_amount)
+        .ok_or(TokenomicsError::MathOverflow)?;
     d.claimed_tokens = d
         .claimed_tokens
         .checked_add(token_amount)
@@ -306,14 +328,20 @@ pub fn claim(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// revoke (admin, challenge period only) / close (anyone, after deadline)
+// revoke (guardian or admin, challenge period only) / close (anyone, after deadline)
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Accounts)]
 pub struct RevokeDistribution<'info> {
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bumps.config, has_one = admin @ TokenomicsError::Unauthorized)]
+    /// The guardian (no time lock — the one that can act inside a veto window) or the admin.
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.bumps.config,
+        constraint = authority.key() == config.guardian || authority.key() == config.admin @ TokenomicsError::Unauthorized
+    )]
     pub config: Box<Account<'info, Config>>,
-    pub admin: Signer<'info>,
+    pub authority: Signer<'info>,
     #[account(
         mut,
         seeds = [DISTRIBUTION_SEED, &[distribution.kind], &distribution.epoch.to_le_bytes()],

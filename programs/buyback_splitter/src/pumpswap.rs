@@ -45,8 +45,11 @@ pub fn derive_canonical_pool(mint: &Pubkey, token_program: &Pubkey) -> Canonical
 }
 
 pub fn derive_pool_accounts(pool: &Pubkey, mint: &Pubkey, token_program: &Pubkey) -> CanonicalPool {
-    let lp_mint =
-        Pubkey::find_program_address(&[PUMPSWAP_LP_MINT_SEED, pool.as_ref()], &PUMPSWAP_PROGRAM_ID).0;
+    let lp_mint = Pubkey::find_program_address(
+        &[PUMPSWAP_LP_MINT_SEED, pool.as_ref()],
+        &PUMPSWAP_PROGRAM_ID,
+    )
+    .0;
     CanonicalPool {
         pool: *pool,
         lp_mint,

@@ -56,6 +56,9 @@ if (config.graduated) {
     amount = headroom;
   }
 }
+// Unpredictable size: each swap uses a random 60–100% of what the caps allow, so front-runners
+// can't pre-compute it from the public vault balance (BUYBACK_RANDOMIZE=off disables).
+if (process.env.BUYBACK_RANDOMIZE !== "off") amount = (amount * BigInt(600 + Math.floor(Math.random() * 401))) / 1000n;
 if (amount < 10_000_000n) {
   console.log(`nothing to buy this slot (${amount} lamports after caps; min 0.01 SOL) — skipping`);
   process.exit(0);

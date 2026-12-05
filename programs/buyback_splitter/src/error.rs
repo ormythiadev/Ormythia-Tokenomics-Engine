@@ -76,7 +76,7 @@ pub enum TokenomicsError {
     InvalidTreasury,
     #[msg("LP rebalance exceeds the LP vault's SOL surplus")]
     RebalanceTooLarge,
-    #[msg("Distribution exceeds the per-epoch payout cap (weekly 50%, daily 5% of free balance)")]
+    #[msg("Distribution exceeds the per-epoch payout cap (hourly 75% of free SOL; weekly / daily 100% of free tokens)")]
     PayoutCapExceeded,
     #[msg("Swap/LP instructions must be the only instruction in the transaction (besides compute budget) and called directly")]
     NotSoleInstruction,
