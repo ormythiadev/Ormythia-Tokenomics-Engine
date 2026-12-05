@@ -245,3 +245,21 @@ Reviews of the public commit `f6038fe`: on-chain verdict **"Go — no fund-movin
 | Runbook: preflight not via the vault; `-u mainnet-beta` bypassing the Helius key; `security.json` upload claim; rehearsal ordering; installs without `REF`; "alerts optional" | Low (docs) | Corrected |
 
 Accepted: `max_slippage_bps` is permanent — the launch uses 300 bps (PumpSwap's fee is ~1.25 %); if Pump ever raised its fee above that margin, buybacks would pause and the SOL would stay safely in the vaults.
+
+## Fifth review — watchdog (2026-12-05) and fixes
+
+A dedicated bots/watchdog review of the public commit `3c4226b` (all fork tests had passed on it) found ways a stolen publisher key could still fool the hourly check, plus false alarms and robustness gaps. No on-chain code changed in this round. All findings are fixed and each attack is a unit test:
+
+| Finding | Severity | Fix |
+|---|---|---|
+| One wallet listed many times in `scores` multiplied its weight | Critical | Duplicate scores rejected |
+| `carriedOut` never checked — a fake carry-over could be paid the next hour without any balance check | Critical | `carriedOut` must equal exactly what the hour leaves unpaid (recomputed); carry-only payees must still hold tokens (≥3 empty → alert) |
+| Hour window / empty hours taken from the file | High | Window must be exactly one hour ending ≤2 h before the chain publish time; empty hours bounded by the chain time between the two roots |
+| Only the top 10 checked; holding ages unverified (×5) | High | Ages can't exceed the coin's age (`LAUNCH_TS`); Σ TWAB and Σ end balances ≤ supply; every payee taking ≥1% (up to 30) checked against all its on-chain token accounts; one inflated payee taking ≥20% alerts on its own |
+| `maxShareBps` taken from the file | High | Pinned (`HOURLY_MAX_SHARE_BPS`) |
+| Hourly roots not checked against the required exclusions; excluded wallets could be scored | High | Exclusions pinned for hourly too (plus `REQUIRED_EXCLUDED`); an excluded wallet in the scores alerts |
+| O(leaves × scores) lookups could time the watchdog out | High | Map lookups; per-run balance cache |
+| False alarms: a whale selling during the veto window; balance checks run late on old roots; organic growth / price-floor jumps | Medium | Single thin payee only alerts at ≥25% of the root; balance checks only inside the veto window; switch rule needs ≤5 newcomers; halving rule ignores a jump in the USD floor |
+| Transient fetch/RPC errors became alerts or crashed the run | Medium | Data files retried (no redirects); each section isolated; every RPC request has a timeout |
+| Daily/weekly feed could be replayed | Low | Each root's feed must be newer than the previous root's |
+| Webhook only Discord-shaped; `EXCLUDE_FILE` not pinned; sort comparator | Low | `{content, text}` (Discord + Slack); `REQUIRED_EXCLUDED`; comparator fixed |

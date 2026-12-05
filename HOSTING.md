@@ -114,7 +114,7 @@ Fill in the launch values from this computer, then re-run the installer. It enab
 cd keeper
 node scripts/vault.ts server-push keeper ormythia-keeper --set TOKEN_MINT=<mint>
 node scripts/vault.ts server-push publisher ormythia-publisher --set TOKEN_MINT=<mint> --set SQUADS_VAULT=<vault>
-node scripts/vault.ts server-push watchdog ormythia-publisher --set TOKEN_MINT=<mint> --set EXPECTED_MULTISIG=<vault> --set MULTISIG=<multisig> --set GUARDIAN_MULTISIG=<guardian multisig> --set EXPECTED_GUARDIAN=<guardian vault>
+node scripts/vault.ts server-push watchdog ormythia-publisher --set TOKEN_MINT=<mint> --set EXPECTED_MULTISIG=<vault> --set MULTISIG=<multisig> --set GUARDIAN_MULTISIG=<guardian multisig> --set EXPECTED_GUARDIAN=<guardian vault> --set LAUNCH_TS=<unix time of the coin's launch> --set REQUIRED_EXCLUDED=<the exchange/team wallets from exclude.json, comma-separated>
 ssh ormythia-keeper "REF=$REF bash install.sh keeper" && ssh ormythia-publisher "REF=$REF bash install.sh publisher watchdog"
 ssh ormythia-keeper "systemctl list-timers 'tokenomics-*'"
 ssh ormythia-keeper journalctl -u tokenomics-pipeline -f     # watch the first few minutes (Ctrl-C to stop)

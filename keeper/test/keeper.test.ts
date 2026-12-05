@@ -405,47 +405,65 @@ test("watchdog recompute: honest daily root passes; lowered minimum / dropped ex
   assert.ok(recomputeDaily(foreign, kp.publicKey.toBase58(), pins).some((i) => /not in the signed connects feed/.test(i)));
 });
 
-test("watchdog carry chain: must chain from epoch − 1; accrual bounded by the watchdog's own minimum", async () => {
+test("watchdog carry chain: must chain from epoch − 1; accrual and empty hours bounded by chain time", async () => {
   const { checkCarryChain } = await import("../src/recompute.ts");
   const prev = buildDistribution(2, 4n, [{ claimant: wallet(9), sol: 5_000_000n, tokens: 0n }], { epochEnd: 7200, carriedOut: { [wallet(1)]: "400000" } });
-  const ok = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1_400_000n, tokens: 0n }], { epochStart: 7200, carriedFromEpoch: "4", carriedIn: { [wallet(1)]: "400000" }, emptyHours: 0 });
-  assert.deepEqual(checkCarryChain(ok, prev, { epoch: 5n, minSolPayout: 1_000_000n }), []);
-  const unchained = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1n, tokens: 0n }], { epochStart: 7200, carriedFromEpoch: null, carriedIn: { [wallet(2)]: "9000000" } });
-  assert.ok(checkCarryChain(unchained, prev, { epoch: 5n, minSolPayout: 1_000_000n }).length >= 2);
-  const inflated = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1n, tokens: 0n }], { epochStart: 7200 + 3 * 3600, carriedFromEpoch: "4", carriedIn: { [wallet(1)]: "9000000" }, accruedSinceLastRoot: { [wallet(1)]: "8600000" }, emptyHours: 3 });
-  assert.ok(checkCarryChain(inflated, prev, { epoch: 5n, minSolPayout: 1_000_000n }).some((i) => /accrued/.test(i)), "accrual above min × empty hours is flagged");
-  assert.ok(checkCarryChain(buildDistribution(2, 5n, [{ claimant: wallet(3), sol: 1n, tokens: 0n }], { epochStart: 7200, carriedFromEpoch: "4", emptyHours: 50 }), prev, { epoch: 5n, minSolPayout: 1n }).some((i) => /empty hours/.test(i)));
+  const o = { epoch: 5n, minSolPayout: 1_000_000n, maxEmptyHours: 3 };
+  const ok = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1_400_000n, tokens: 0n }], { carriedFromEpoch: "4", carriedIn: { [wallet(1)]: "400000" }, emptyHours: 0 });
+  assert.deepEqual(checkCarryChain(ok, prev, o), []);
+  const unchained = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1n, tokens: 0n }], { carriedFromEpoch: null, carriedIn: { [wallet(2)]: "9000000" } });
+  assert.ok(checkCarryChain(unchained, prev, o).length >= 2);
+  const inflated = buildDistribution(2, 5n, [{ claimant: wallet(1), sol: 1n, tokens: 0n }], { carriedFromEpoch: "4", carriedIn: { [wallet(1)]: "9000000" }, accruedSinceLastRoot: { [wallet(1)]: "8600000" }, emptyHours: 3 });
+  assert.ok(checkCarryChain(inflated, prev, o).some((i) => /accrued/.test(i)), "accrual above min × empty hours is flagged");
+  const longGap = buildDistribution(2, 5n, [{ claimant: wallet(3), sol: 1n, tokens: 0n }], { carriedFromEpoch: "4", emptyHours: 50 });
+  assert.ok(checkCarryChain(longGap, prev, o).some((i) => /empty hours/.test(i)), "empty hours beyond the chain gap are flagged");
 });
 
-test("watchdog recompute: hourly payouts must follow exactly from the scores in the file", async () => {
+test("watchdog recompute: hourly payouts and carry-over must follow exactly from the scores", async () => {
   const { recomputeHourly } = await import("../src/recompute.ts");
   const end = 2_000_000_000;
   const events = [
     { wallet: wallet(1), ts: end - 200 * 86_400, balance: 5_000_000n },
     { wallet: wallet(2), ts: end - 40 * 86_400, balance: 3_000_000n },
     { wallet: wallet(3), ts: end - 86_400, balance: 2_000_000n },
+    { wallet: wallet(4), ts: end - 86_400, balance: 1n }, // dust: its share stays below the minimum → carried
   ];
-  const p: HourlyParams = { ...DEFAULT_HOURLY, epochStart: end - 3600, epochEnd: end, minTwab: 0n, excluded: [] };
+  const vault = wallet(70);
+  const p: HourlyParams = { ...DEFAULT_HOURLY, epochStart: end - 3600, epochEnd: end, minTwab: 0n, excluded: [vault] };
   const budget = 3_000_000_000n;
   const top = 50_000_000n;
   const carryIn = new Map([[wallet(3), 400_000n]]);
-  const { scored, payouts } = hourlyPayouts(events, p, budget - top, carryIn);
-  const file = (pay: { claimant: string; sol: bigint; tokens: bigint }[], sc = scored) =>
+  const { scored, payouts, carry } = hourlyPayouts(events, p, budget - top, carryIn);
+  const outOf = (c: Map<string, bigint>) => Object.fromEntries([...c].map(([k, v]) => [k, v.toString()]));
+  const file = (pay: { claimant: string; sol: bigint; tokens: bigint }[], over: Record<string, unknown> = {}, sc: any[] = scored) =>
     buildDistribution(2, 7n, [{ claimant: wallet(50), sol: top, tokens: 0n }, ...pay], {
+      epochStart: p.epochStart,
+      epochEnd: p.epochEnd,
       maxShareBps: p.maxShareBps,
+      excluded: [vault],
       budget: budget.toString(),
       botTopUps: { [wallet(50)]: top.toString() },
       carriedIn: { [wallet(3)]: "400000" },
+      carriedOut: outOf(carry),
       scores: sc.map((s) => ({ ...s, twab: s.twab.toString(), endBalance: s.endBalance.toString() })),
+      ...over,
     });
-  const o = { minSolPayout: p.minSolPayout, botTopUpMax: 50_000_000n, botKeys: [wallet(50)] };
+  const o = { minSolPayout: p.minSolPayout, botTopUpMax: 50_000_000n, botKeys: [wallet(50)], maxShareBps: 10_000, requiredExcluded: [vault], publishedAt: end + 180, launchTs: end - 365 * 86_400, supply: 10n ** 15n };
   assert.deepEqual(recomputeHourly(file(payouts), o), [], "the honest root recomputes exactly");
-  assert.ok(recomputeHourly(file(payouts), { ...o, botKeys: [wallet(51)] }).some((i) => /not the on-chain keeper or publisher/.test(i)), "top-ups only to the real bots");
-  // an extra wallet that isn't scored, or a shifted amount, is caught
-  assert.ok(recomputeHourly(file([...payouts, { claimant: wallet(9), sol: 1_000_000n, tokens: 0n }]), o).length > 0);
+  const has = (f: any, re: RegExp, opts = o) => recomputeHourly(f, opts).some((i) => re.test(i));
+  assert.ok(has(file(payouts), /not the on-chain keeper or publisher/, { ...o, botKeys: [wallet(51)] }), "top-ups only to the real bots");
+  assert.ok(recomputeHourly(file([...payouts, { claimant: wallet(9), sol: 1_000_000n, tokens: 0n }]), o).length > 0, "an unscored wallet");
   const shifted = payouts.map((x, i) => (i === 0 ? { ...x, sol: x.sol + 1000n } : i === 1 ? { ...x, sol: x.sol - 1000n } : x));
-  assert.ok(recomputeHourly(file(shifted), o).some((i) => /recomputation gives/.test(i)));
-  // inflating a score's weight without its TWAB is caught
-  const fake = scored.map((s, i) => (i === 2 ? { ...s, weight: s.weight * 10 } : s));
-  assert.ok(recomputeHourly(file(payouts, fake), o).some((i) => /weight/.test(i)));
+  assert.ok(has(file(shifted), /recomputation gives/), "shifted amounts");
+  assert.ok(has(file(payouts, {}, scored.map((s, i) => (i === 2 ? { ...s, weight: s.weight * 10 } : s))), /weight/), "inflated weight");
+  // the attacks from the review:
+  assert.ok(has(file(payouts, {}, [...scored, scored[0]]), /more than once/), "a wallet scored twice");
+  assert.ok(has(file(payouts, { carriedOut: { [wallet(66)]: "9000000" } }), /carriedOut/), "forged carry-over for a later hour");
+  assert.ok(has(file(payouts, { epochStart: end - 7200 }), /not one hour/), "a stretched window");
+  assert.ok(has(file(payouts), /publish time/, { ...o, publishedAt: end + 5 * 3600 }), "an hour that doesn't fit the publish time");
+  assert.ok(has(file(payouts), /older than the coin/, { ...o, launchTs: end - 10 * 86_400 }), "age bracket older than the coin");
+  assert.ok(has(file(payouts), /more tokens than exist/, { ...o, supply: 1_000n }), "scores beyond the supply");
+  assert.ok(has(file(payouts), /share cap/, { ...o, maxShareBps: 500 }), "a different share cap");
+  assert.ok(has(file(payouts, { excluded: [] }), /exclusion list drops/), "dropped exclusions");
+  assert.ok(has(file(payouts, {}, scored.map((s, i) => (i === 0 ? { ...s, wallet: vault } : s))), /excluded wallet .* is scored/), "an excluded wallet scored");
 });

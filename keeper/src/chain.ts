@@ -35,7 +35,12 @@ export function loadKeypair(path: string): Keypair {
 export function connect(keypairEnv = "KEYPAIR") {
   const signer = loadKeypair(env(keypairEnv, "~/.config/solana/id.json"));
   // HELIUS_REBATES=on → backrun rebates paid to this bot's wallet (src/fees.ts)
-  const connection = new Connection(withRebateAddress(env("RPC_URL", "http://127.0.0.1:8899"), signer.publicKey.toBase58()), "confirmed");
+  // every RPC request gets a timeout, so a hung provider can't stall a bot past its systemd limit
+  const rpcTimeoutMs = Number(process.env.RPC_TIMEOUT_MS ?? "120000");
+  const connection = new Connection(withRebateAddress(env("RPC_URL", "http://127.0.0.1:8899"), signer.publicKey.toBase58()), {
+    commitment: "confirmed",
+    fetch: (url: any, init?: any) => fetch(url, { ...init, signal: AbortSignal.timeout(rpcTimeoutMs) }),
+  });
   const provider = new AnchorProvider(connection, new Wallet(signer), { commitment: "confirmed" });
   installPriorityFees(provider); // Helius estimate (or fixed), capped per tx — see src/fees.ts
   const tokenomics = new Program(JSON.parse(readFileSync(idlPath("buyback_splitter"), "utf8")), provider);
