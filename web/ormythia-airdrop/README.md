@@ -1,4 +1,20 @@
-# Ormythia Daily Airdrop — drop-in for the ormythia.fun Next.js site
+# Ormythia Daily Airdrop — check-in site (airdrop.ormythia.fun)
+
+**Two ways to use it:** deploy this folder as its own small site (recommended when the main site is built elsewhere — ormythia.fun is a Grok-built Vite site, so this runs at `airdrop.ormythia.fun` on a free Vercel account and the main site links to it), or copy the files into an existing Next.js site (section 1).
+
+### Deploy as its own site (Vercel, from this folder)
+
+```bash
+cd ~/buyback_splitter/web/ormythia-airdrop
+npx vercel                      # log in in the browser, accept the defaults → a preview URL
+npx vercel env add UPSTASH_REDIS_REST_URL production
+npx vercel env add UPSTASH_REDIS_REST_TOKEN production
+npx vercel env add CONNECTS_FEED_SECRET_KEY production < ~/connects-feed-key.json
+npx vercel env add FEED_HTTP_TOKEN production < ~/feed-http-token.txt
+npx vercel --prod
+```
+
+Then in Vercel → Project → Settings → Domains add `airdrop.ormythia.fun`, and in Cloudflare DNS add the CNAME it shows (`airdrop` → `cname.vercel-dns.com`, proxy off / grey cloud). The feed URL for the publisher is then `https://airdrop.ormythia.fun/feeds/connects/latest`.
 
 A check-in page plus the small backend the airdrop needs: a player connects their wallet and signs a free message once a day (no transaction, no fee); the site keeps the list and serves it, signed, to the airdrop publisher. Tokens land in wallets at **00:00 UTC**.
 
@@ -56,10 +72,10 @@ node scripts/feed.ts keygen --out ~/connects-feed-key.json
 It prints a **public key**: that is `CONNECTS_FEED_SIGNER` for the publisher and watchdog. The file's contents (a list of 64 numbers) are the site's `CONNECTS_FEED_SECRET_KEY`.
 
 ```bash
-openssl rand -hex 32
+(umask 077; openssl rand -hex 32 > ~/feed-http-token.txt)
 ```
 
-That's `FEED_HTTP_TOKEN` (the password the publisher uses to fetch the feed).
+That file holds `FEED_HTTP_TOKEN` (the password the publisher uses to fetch the feed).
 
 ## 5. Website environment variables (hosting dashboard → Environment Variables)
 
