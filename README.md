@@ -48,6 +48,7 @@ Pump creator fees (100% locked to the revenue PDA)
 | `keeper/ops/server/` | One-shot server installer and sandboxed systemd units. |
 | `idls/` | Program interfaces (ours and Pump's). |
 | `web/ormythia-eggs/` | Drop-in Next.js egg shop page for ormythia.fun (no backend needed). |
+| `web/ormythia-airdrop/` | Drop-in Next.js daily check-in page + signed feed for the 00:00 UTC airdrop. |
 
 ## Documents
 

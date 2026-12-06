@@ -33,7 +33,7 @@ A wallet may appear in a feed only after its owner **proved ownership by signing
 ## 2. What counts as points (recommendations)
 
 - **Game:** server-authoritative events only, never client-reported, e.g. matches completed, quests, Ormythians bred, time played with daily caps. Cap per player per day so bots can't grind.
-- **Connects:** one record per wallet that signed in on the website that UTC day; `streakDays` = consecutive days, which your backend tracks.
+- **Connects:** one record per wallet that signed in on the website that airdrop day (19:30 → 19:30 UTC); `streakDays` = consecutive days, which your backend tracks.
 - Exclude staff, test and bot accounts. Points must be whole numbers ≥ 0.
 
 ## 3. The feed file (signed envelope)
@@ -51,7 +51,7 @@ A wallet may appear in a feed only after its owner **proved ownership by signing
 }
 ```
 
-- **Epoch:** weekly feeds cover exactly 7 days (±6h) ending at `epochEnd` (unix seconds, UTC); each week must end after the last published one, and a feed (by its SHA-256) can never be published twice. A daily `connects` feed covers one UTC day (≤ 26h) and must be at most 2 days old.
+- **Epoch:** weekly feeds cover exactly 7 days (±6h) ending at `epochEnd` (unix seconds, UTC); each week must end after the last published one, and a feed (by its SHA-256) can never be published twice. A daily `connects` feed covers one airdrop day (19:30 → 19:30 UTC, ≤ 26h) and must be at most 2 days old.
 - **Signature:** Ed25519 over the UTF-8 bytes of the canonical JSON:
   `JSON.stringify({v, source, epochStart, epochEnd, generatedAt, records})`, with **records sorted by `wallet`** (plain string order) and each record's keys in the order shown (`wallet`, then `points` or `streakDays`). No spaces. `signFeed()` / `canonical()` in `keeper/src/feeds.ts` are the reference; other languages must produce byte-identical JSON.
 - **Rejected:** a wrong signer, a bad signature, an invalid wallet address, a duplicate wallet, non-integer or negative values, more than 78,000 records, the wrong epoch, stale or future feeds.
@@ -82,18 +82,20 @@ CONNECTS_FEED_URL=https://<game website>/feeds/connects/latest   # serves the ne
 FEED_HTTP_TOKEN=<bearer token, if the feeds are served over HTTPS>
 ```
 Weekly run: `tk-run publisher weekly.ts --game-feed <url|file> --publish --auto-upload`. The week is the feed's own `epochStart`–`epochEnd`. The exact signed feed and its SHA-256 are embedded in each published distribution file, so players can re-verify every point that influenced a payout.
-Daily airdrop: automatic once `CONNECTS_FEED_URL` is set. `tokenomics-daily.timer` checks the URL every hour and airdrops each new day once (a feed whose day was already paid is skipped).
+Daily airdrop: automatic once `CONNECTS_FEED_URL` is set. `tokenomics-daily.timer` publishes at 19:35 UTC, pays at 00:00 UTC, and checks hourly at :20 as a fallback; each day is airdropped once (a feed whose day was already paid is skipped).
 
 **Rotating a feed key:** generate a new key on the source server, update the pinned public key on the publisher, and retire the old key. A leaked game-feed key could redirect that week's token rewards (up to 100% of the free tokens) to wallets of the attacker's choosing; the 24h veto window, the watchdog and the published feed let you catch and revoke it. Rotate immediately if a key may have leaked.
 
 ## What the game website has to provide for the daily airdrop
 
-Nothing on your website is wired in yet — the publisher only needs **one URL** and **one public key**:
+**Ready-made:** `web/ormythia-airdrop/` is a drop-in Next.js package that does all of this (check-in page, storage, signed feed); its README has the setup steps. The airdrop day runs **19:30 → 19:30 UTC**: the publisher publishes at 19:35, the 4h veto ends 23:35, and wallets are paid at **00:00 UTC**. Check-ins after 19:30 count for the next airdrop.
+
+The publisher only needs **one URL** and **one public key**:
 
 1. **Wallet sign-in** on the website: the player connects a wallet and signs a message (Sign-In With Solana; `linkMessage()` / `verifyWalletLink()` in `keeper/src/feeds.ts` are the reference). Your backend verifies the signature and records "this wallet signed in on day D", plus the player's consecutive-day streak.
 2. **A signing key for the feed**, kept on the website's server: `node keeper/scripts/feed.ts keygen --out connects-feed-key.json` prints its public key → that is `CONNECTS_FEED_SIGNER` (publisher and watchdog).
-3. **Once per UTC day**, after the day ends, the backend writes the day's list `[{ "wallet": "...", "streakDays": n }]` and signs it: `node keeper/scripts/feed.ts sign --source connects --start <day start> --end <day end> --in day.json --key connects-feed-key.json --out feed.json` (or the same in your backend's language — the format is above).
+3. **Once per airdrop day**, after it ends at 19:30 UTC, the backend writes the day's list `[{ "wallet": "...", "streakDays": n }]` and signs it: `node keeper/scripts/feed.ts sign --source connects --start <day start> --end <day end> --in day.json --key connects-feed-key.json --out feed.json` (or the same in your backend's language — the format is above).
 4. **Serve the newest signed day at a fixed HTTPS URL**, e.g. `https://<your site>/feeds/connects/latest` (optionally behind a bearer token = `FEED_HTTP_TOKEN`). That URL is `CONNECTS_FEED_URL`.
-5. Put the three values in the vault (`vault.ts set ENV_PUBLISHER_CONNECTS_FEED_URL …`, `ENV_PUBLISHER_CONNECTS_FEED_SIGNER …`, and `ENV_WATCHDOG_CONNECTS_FEED_SIGNER …`) and `server-push` both. The publisher checks the URL every hour at :20 and airdrops each new day once.
+5. Put the three values in the vault (`vault.ts set ENV_PUBLISHER_CONNECTS_FEED_URL …`, `ENV_PUBLISHER_CONNECTS_FEED_SIGNER …`, and `ENV_WATCHDOG_CONNECTS_FEED_SIGNER …`) and `server-push` both. The publisher publishes at 19:35 UTC (hourly :20 runs are the fallback for a late feed), and pays wallets at 00:00 UTC once the 4h veto has passed.
 
 Holdings are **not** part of the feed: the publisher takes them from its own on-chain snapshots (every ~10 minutes), so the website only proves who signed in.

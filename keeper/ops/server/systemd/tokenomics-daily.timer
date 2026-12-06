@@ -1,9 +1,11 @@
 [Unit]
-Description=Daily airdrop: every hour at :20 (publishes once a day when a new connects feed is out; pushes claims ≤1h after each 4h veto window)
+Description=Daily airdrop: publishes at 19:35 UTC (the sign-in day ends 19:30 UTC), so the 4h veto ends 23:35 and the 00:00 UTC run pays wallets. Hourly :20 runs are the fallback for a late feed and retry failed pushes.
 
 [Timer]
-OnCalendar=*-*-* *:20:00
-RandomizedDelaySec=30
+OnCalendar=*-*-* 19:35:00 UTC
+OnCalendar=*-*-* 00:00:00 UTC
+OnCalendar=*-*-* *:20:00 UTC
+AccuracySec=1s
 Persistent=true
 
 [Install]
