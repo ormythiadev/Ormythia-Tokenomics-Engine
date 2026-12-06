@@ -49,19 +49,7 @@ Sinks (hard-coded in `constants.rs`, so anyone can verify them):
 
 `set_treasury` accepts only that exact address, only if it is a real TimeLock that unlocks at exactly 2028-01-01 00:00 UTC, and only once. The dev wallet is set automatically at `initialize`; afterwards only the dev can change it (`rotate_dev_beneficiary`). `split_revenue` refuses to run until the treasury is registered. Because the treasury address is derived from the creator wallet, **mainnet setup must be run from `Evic8y…Zb9D`**.
 
-## Devnet deployment (rehearsal)
-
-| | Address |
-|---|---|
-| `buyback_splitter` | `3YNZBJpZyJuaGqneEpibEyftFFvQV2yJ6iYDFYLd2GjT` |
-| `token_locks` | `3nkDGeUsszhAZj9X7tfmCtbd5iUGM74ykd4fPphQgxUE` |
-| Test token (stand-in for the real mint) | `8LWiyyxA83eBBfcUaazSKDa4Qee9L8jefrn3ZAbZfW8M` |
-| Revenue vault (send SOL here) | `7MNSsXvw7ptJJUVcfHKupjhoKxkFuE6sGvoJfyCkN1cs` |
-| Treasury lock — devnet only: legacy test lock (unlocks 2027-12-02); mainnet lock is created fresh with the 2028 date | `Ed77UoZ7otqhLjCjfxXat49k7Efm5Xq5v3tyxpumRMBa` |
-
-Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0.2 SOL test split sent 0.01 SOL to each of the treasury and dev shares.
-
-## Decisions I made that you should confirm
+## Design parameters
 
 1. **Incoming SOL split 50 / 40 / 5 / 5** (rewards / buyback / treasury / dev) — hard-coded per your spec. Rounding dust goes to the buyback side.
 2. **LP ratio** — per your spec, 1/3 of buyback SOL goes to LP with its *matching token value*; the remaining tokens split 50/50 airdrop/rewards. After graduation the program reads the pool reserves and sends the LP vault exactly the tokens that pair with its SOL. Before graduation (no pool price) it sends 50%. At current PumpSwap pricing that is ~60% of bought tokens to LP and ~20% each to airdrop/rewards.
@@ -71,18 +59,6 @@ Upgrade authority and admin: `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`. A 0
 6. **Treasury SOL goes into a TimeLock** (unlocks 2028-01-01, authority = the multisig vault), so it is locked and later governed together. No project tokens are locked there.
 7. **Dev SOL vests monthly**: SOL received during a calendar month (UTC) is released on the 1st of the next month; anyone can crank the release.
 8. **Treasury and dev shares are SOL only.** No project tokens go to the treasury or to dev vesting at launch. Neither schedule can ever be changed (see "Permissions after launch").
-
-## What changed vs. your draft (bugs fixed)
-
-| Issue in draft | Fix |
-|---|---|
-| Anyone could call `initialize` first and become authority | Only the program's upgrade authority can initialize |
-| Weekly/daily vault token accounts unvalidated — a wrong account would be locked in config | All vaults are ATAs of program PDAs, enforced by constraints |
-| LP burn used the classic Token program; PumpSwap LP mints are Token-2022 | Burn uses the LP mint's own token program |
-| Nothing actually swapped SOL for the token | `execute_buyback`: Jupiter CPI with size cap, min-out, router-tampering checks, and a pool-reserve price guard after graduation |
-| `mark_graduated` was admin-trusted | `register_graduation` is permissionless and verifies the canonical PumpSwap pool by PDA derivation + owner |
-| `wsol_mint` not checked; Token-2022 project mints unsupported | Native mint pinned; both token programs supported |
-| SOL PDAs could fail on first small transfer (below rent) | All SOL PDAs pre-funded to rent-exempt at init |
 
 ## How rewards stay trustworthy
 
@@ -125,7 +101,7 @@ Inputs from your platforms:
 - `connects-<day>.json` (daily) — `[{wallet, streakDays}]`; include only wallets that proved ownership with Sign-In-With-Solana.
 
 
-## Verification status (2026-12-01)
+## Pre-launch verification (2026-12-01)
 
 | Mechanism | Where verified | Result |
 |---|---|---|
@@ -144,14 +120,14 @@ Inputs from your platforms:
 | Buyback swap CPI into real PumpSwap, price guard | mainnet fork | pass |
 | LP deposit into real PumpSwap + 100% LP burn | mainnet fork | pass |
 
-Re-run: `node keeper/scripts/dev/verify-devnet.ts` (devnet) and `keeper/scripts/dev/fork-test.ts` (fork).
+Devnet rows were run on the devnet rehearsal deployment (since retired). Fork suites re-run with `keeper/scripts/dev/run-fork-test.sh`.
 
 **Live-PumpSwap findings the fork exposed (now handled):**
 - PumpSwap's published IDL is stale: buys need 3 extra trailing accounts — `pool_v2` = PDA(["pool-v2", mint]) and a buyback-fee recipient listed in `global_config` + its wSOL ATA. `keeper/src/pumpswap.ts` adds them.
 - LP deposits must use the pool's internal `lp_supply` (Pump burns migration LP, so the mint supply is ~0).
 - PumpSwap swaps price off **vault + `virtual_quote_reserves`** (matches real output to 99.97%), but LP deposits pair at the **real-vault** ratio. The price guard now reads the pool's virtual reserves (default 300 bps works again). When virtual reserves are large, bought tokens can't cover the LP's SOL; `rebalance_lp` swaps exactly the SOL surplus (sized by the keeper with impact + fees, capped on-chain). Fork result in a pool with virtual ≈ 2.4× real: 0.45% SOL / 1.24% tokens carried to the next deposit (was 76% SOL stranded).
 
-## Launch: creator wallet & routing ALL creator fees to the revenue PDA
+## Creator fees: 100% locked to the revenue PDA (how launch set it up)
 
 Pump's fee-sharing feature (Pump Fees program) gives a documented, permissionless, lockable route:
 
@@ -171,7 +147,7 @@ Undocumented details the forks exposed (all handled in code):
 
 ## Permissions after launch (what the multisig can and cannot do)
 
-`buyback_splitter` is frozen with `--final`, so its code can never change. `token_locks` (the treasury lock) stays upgradeable **only by the multisig vault**, behind its 48h time lock, so a governance framework can be added later.
+`buyback_splitter` is still upgradeable **only by the multisig vault** (48h time lock, watchdog alerts) during the bake-in; once it has run cleanly through graduation and several reward epochs it will be frozen with `--final`, and its code can then never change. `token_locks` (the treasury lock) stays upgradeable **only by the multisig vault**, behind its 48h time lock, so a governance framework can be added later.
 
 | Who | Can | Cannot |
 |---|---|---|
@@ -212,26 +188,21 @@ No contract you deploy can constrain another program's upgrade authority. Using 
 
 **What we do instead: verify continuously.** `keeper/scripts/watchdog.ts` (read-only, anyone can run it) alerts within minutes if Pump upgrades any of its programs or changes their authority, if shareholders/lock/creator fields change, or if our own authorities drift. Publish it so holders can run it too. If Pump ever interferes, the damage is limited to future creator fees — every lamport already in your vaults is governed only by your frozen programs.
 
-## Launch checklist — must do before mainnet
+## Launch status
 
-1. **Verify PumpSwap assumptions** (I could not test against a live pool):
-   `RPC_URL=<mainnet> node scripts/verify-pumpswap.ts <any already-graduated pump mint>` — every line must say OK.
-   Re-check the `deposit` account order: `anchor idl fetch pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA`.
-2. **Fork test** buyback + LP on a mainnet fork (you have `surfpool`) with a real graduated coin.
-3. **Revenue source**: creator fees reach the revenue PDA via Pump fee sharing locked at 100% (see above).
-4. **No token allocations**: treasury and dev receive SOL only (5% each of revenue); nothing is reserved from supply.
-5. **Key management**: Squads multisig = admin + treasury-lock authority + `token_locks` upgrade authority + coin creator; keeper and publisher are separate hot keys with small SOL balances.
-6. **Finalize `buyback_splitter`** after verifying the deployed builds (`solana-verify` / `anchor verify`): `launch.ts finalize-propose` → approve → `finalize-execute` (after the time lock). Irreversible: do it only after the fork tests, an audit and, if you want a bake-in, a successful first week. `token_locks` goes to the multisig (`launch.ts locks-authority`), not frozen.
-7. **Exclusion list** for scoring: CEX wallets, team wallets, and any market-maker wallets (`--exclude`). Program vaults, the pool and the bonding curve are excluded automatically.
-8. **Independent audit** of both programs before significant funds flow through them.
-9. **Legal** — paying holders SOL pro-rata to holdings can look like a security in some jurisdictions. Get counsel to review before launch.
+Done at launch: PumpSwap assumptions and fork suites verified; creator fees locked 100% to the revenue PDA (`admin_revoked`); no token allocations; Squads 2-of-3 (48h time lock) holds admin, treasury-lock authority and all three upgrade authorities; guardian multisig set; bots on separate servers; self-audit plus five independent AI review rounds (AUDIT.md).
+
+Still open:
+1. **Finalize `buyback_splitter`** after the bake-in: `launch.ts finalize-propose` → approve → `finalize-execute` (irreversible).
+2. **Exclusion list** (`exclude.json` on the publisher): add CEX, team and market-maker wallets as they appear. Program vaults, the pool, the bonding curve, the treasury lock and the multisig vault are excluded automatically.
+3. **Legal:** paying holders SOL pro-rata to holdings can look like a security in some jurisdictions; get counsel to review.
 
 ## Tests
 
 ```bash
-anchor build                                   # both programs
-cargo test -p buyback_splitter -p token_locks  # 13 unit + 10 LiteSVM integration tests
-cd keeper && npm test && npx tsc --noEmit      # 9 keeper tests + typecheck
+anchor build                                   # all three programs
+cargo test -p buyback_splitter -p token_locks -p egg_shop  # 15 unit + 19 LiteSVM flow + 11 property + 6 egg shop
+cd keeper && npm test && npx tsc --noEmit                 # 27 keeper tests + typecheck
 ```
 
 The merkle leaf encoding is pinned by the same test vector in Rust (`math.rs`) and TypeScript (`keeper/test`), so on-chain and off-chain hashing can't drift apart.

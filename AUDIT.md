@@ -79,20 +79,6 @@ Mainnet-fork suites, which clone the real Pump, PumpSwap, Pump Fees and Squads p
 - `scripts/dev/fork-fee-sharing.ts` — bonding-curve fees to the revenue PDA; lock enforcement.
 - `scripts/launch.ts` steps — the whole launch with Squads, including a `token_locks` upgrade through the multisig.
 - `scripts/dev/fork-treasury.ts` — an approved multisig withdrawal before 2028 is refused by `token_locks`.
-- `scripts/dev/verify-devnet.ts` — live devnet run (30 checks).
-
-## Before you send it out (self-audit, about a day)
-
-1. `cargo clippy -p buyback_splitter -p token_locks` (currently clean apart from a doc-format nit).
-2. `cargo install cargo-audit && cargo audit` — dependency advisories.
-3. Fuzz the pure math with property tests:
-   - `split_revenue` / `split_tokens_with_lp` conserve every lamport
-   - `matched_lp_tokens` ≤ total
-   - `lp_rebalance_max_sol` makes the vault pair exactly
-   - merkle verify rejects any modified leaf
-
-   Ackee's **Trident** fuzzer works with Anchor programs.
-4. Freeze the commit, tag it (e.g. `v1.0.0-audit`), and give the auditor that exact hash.
 
 ## Self-audit results (2026-12-02)
 
@@ -120,30 +106,6 @@ No paid third-party audit is planned; the code went through the self-audit above
 - **Start small.** Exposure grows with fees, so problems show up while the vaults are small.
 - **Invite review.** Publish the verified build and `SECURITY.md`, and offer a bug bounty (even "case by case").
 - **Watch.** The watchdog alerts on every on-chain invariant it can check.
-
-## Choosing an auditor
-
-Pick a firm with deep **Solana/Anchor and CPI** experience, ideally prior DeFi/AMM-integration audits. Well-known Solana auditors include OtterSec, Neodyme, Zellic, Sec3, Halborn, Ackee Blockchain, Accretion and Offside Labs. Ask each for:
-- a quote and timeline for ~2.5k lines of Rust, with heavy external CPIs (PumpSwap/Jupiter) and a merkle distributor
-- a fix-review round included
-- a public report
-
-Get at least two quotes. Prices and availability vary widely, so don't rely on any number here.
-
-**What to tell them:** the invariants above, the known issues, and the threat model:
-- the keeper, publisher and admin keys may be compromised
-- users are adversarial
-- Pump may change underneath you
-
-## After the audit
-
-1. Fix the findings and get the fix review.
-2. Fill in `security.json` (security contact, policy URL, source repo and commit). It still has Anchor's template placeholders; it's published with the program for whitehats.
-3. Make a **verifiable build** and publish verification:
-   - `solana-verify build`, deploy, then `solana-verify verify-from-repo --program-id <id> <public repo URL>`
-   - this lets anyone confirm the on-chain bytecode matches the audited source; do it *before* `finalize` (and for every later `token_locks` upgrade)
-4. Optional: run a **bug bounty** (e.g. Immunefi) with the vault exposure as the reward basis.
-5. Then run `launch.ts preflight`, follow `LAUNCH.md`, and `finalize` once you're confident.
 
 ## Independent AI review (2026-12-04) and fixes
 

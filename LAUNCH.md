@@ -1,5 +1,7 @@
 # Mainnet launch runbook
 
+> **Launch is complete** (coin minted 2026-12-05, all steps through the guardian, handover, treasury and 48h time lock done; see the README for live addresses). Kept as the record of how it was done and for the one remaining step: [Step 6 — freeze `buyback_splitter`](#step-6--freeze-buyback_splitter-irreversible) after the bake-in.
+
 Every step below was rehearsed end-to-end on a mainnet fork (including the 2-of-3 multisig) running the
 **real** Squads v4, Pump, Pump Fees, PumpSwap and Mayhem programs — multisig → coin minted by the
 multisig with fees locked to the revenue PDA in the same transaction → program init → treasury

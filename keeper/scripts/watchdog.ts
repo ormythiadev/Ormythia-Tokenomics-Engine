@@ -21,7 +21,7 @@ import { Program } from "@anchor-lang/core";
 import { PublicKey } from "@solana/web3.js";
 import { readFileSync as rf } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { canonicalPool, chainNow, connect, env, pdas, tokenProgramOf } from "../src/chain.ts";
+import { canonicalPool, chainNow, connect, env, pdas, spendableLamports, tokenProgramOf } from "../src/chain.ts";
 import { PUMP_AMM_PROGRAM, PUMP_FEES_PROGRAM, PUMP_PROGRAM, sharingConfigOf } from "../src/pumpfees.ts";
 
 const { values } = parseArgs({ options: { state: { type: "string", default: "data/watchdog.json" } } });
@@ -474,7 +474,11 @@ try {
   if (lastHourly > 0) {
     const ago = Math.floor(Date.now() / 1000) - lastHourly;
     const maxGap = Number(process.env.MAX_HOURLY_GAP_SECS ?? String(3 * 3600));
-    expect(ago <= maxGap, `hourly SOL rewards: last root ${Math.round(ago / 60)} min ago`, `HOURLY REWARDS STALLED: last root ${Math.round(ago / 3600)}h ago — check the publisher server (systemctl status tokenomics-hourly.timer)`);
+    // with little volume the hour's budget is below the per-holder minimum and carries over (no root):
+    // that's normal, so only call it a stall when the vault holds enough free SOL for a payout to be due
+    const freeSol = Number((await spendableLamports(connection, P.rewards)) - BigInt(c7.rewardsSolCommitted.toString())) / 1e9;
+    const dueSol = Number(process.env.MIN_HOURLY_DUE_SOL ?? "0.1");
+    expect(ago <= maxGap || freeSol < dueSol, `hourly SOL rewards: last root ${Math.round(ago / 60)} min ago (vault free ${freeSol.toFixed(4)} SOL)`, `HOURLY REWARDS STALLED: last root ${Math.round(ago / 3600)}h ago — check the publisher server (systemctl status tokenomics-hourly.timer)`);
   }
   // creator fees should be split within minutes; unsplit revenue that keeps growing = crank stalled
   const rev = BigInt(await connection.getBalance(P.revenue));

@@ -1,5 +1,7 @@
 # Hosting the bots: Helius RPC + servers
 
+> **Live:** keeper (server A), publisher (server B) and the separate watchdog (server C) are running. Use this guide to rebuild or move a server; pin installs to a commit with `REF=<full hash>`.
+
 This guide sets up the **keeper** (every-minute pipeline), the **publisher** (holder snapshot every 10 min, hourly holder SOL rewards, the daily airdrop, plus the weekly game-token roots) and the **watchdog** (read-only alerts). Everything here is scripted in `keeper/ops/server/`. Do steps 1–4 **before launch day**, because the bot addresses go into `launch.config.json`. Turn the bots on in step 5, right after `launch.ts init`.
 
 ## What you'll have
