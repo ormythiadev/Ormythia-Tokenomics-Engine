@@ -161,6 +161,20 @@ function roleEnv(s: Secrets, role: string): Record<string, string> {
 function renderEnv(s: Secrets, role: string, args: string[]): string {
   const tpl = readFileSync(new URL(`../ops/server/${role}.env.example`, import.meta.url), "utf8");
   const e = roleEnv(s, role);
+  // public launch addresses come from the launch state, so a push never resets them to <placeholders>
+  const statePath = new URL("../launch-state.mainnet-beta.json", import.meta.url);
+  if (existsSync(statePath)) {
+    const st = JSON.parse(readFileSync(statePath, "utf8"));
+    const pub: Record<string, string | undefined> = {
+      TOKEN_MINT: st.mint,
+      SQUADS_VAULT: st.vault,
+      EXPECTED_MULTISIG: st.vault,
+      MULTISIG: st.multisig,
+      GUARDIAN_MULTISIG: st.guardianMultisig,
+      EXPECTED_GUARDIAN: st.guardian,
+    };
+    for (const [k, v] of Object.entries(pub)) if (typeof v === "string" && v && e[k] === undefined && new RegExp(`^${k}=`, "m").test(tpl)) e[k] = v;
+  }
   args.forEach((a, i) => {
     if (args[i - 1] === "--set") {
       const m = a.match(/^([A-Z_]+)=(.*)$/);
@@ -240,8 +254,12 @@ try {
     case "set": {
       const name = rest[0];
       if (!name || !/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error("usage: vault.ts set NAME   (UPPER_SNAKE_CASE)");
+      // --from-file <path>: take the value from a file (e.g. a generated token) so it's never typed or shown
+      const fi = rest.indexOf("--from-file");
+      const fromFile = fi >= 0 ? rest[fi + 1] : undefined;
+      if (fi >= 0 && !fromFile) throw new Error("usage: vault.ts set NAME --from-file <path>");
       const { secrets, passphrase } = await unlock();
-      const v = (await ask(`${name} (hidden): `)).trim();
+      const v = (fromFile ? readFileSync(fromFile, "utf8") : await ask(`${name} (hidden): `)).trim();
       if (!v) throw new Error("empty value — nothing changed");
       secrets[name] = v;
       save(secrets, passphrase);
