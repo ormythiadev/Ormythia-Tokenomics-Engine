@@ -58,3 +58,27 @@ export async function finishedDayFeed(day: number): Promise<unknown> {
   await redis("SET", fk, JSON.stringify(feed), "NX", "EX", KEEP_SECS);
   return JSON.parse((await redis<string>("GET", fk)) ?? JSON.stringify(feed)); // a parallel request may have won
 }
+
+/** Every wallet with a check-in still stored (check-ins are kept 14 days): days checked in, last day, best streak. */
+export async function recentCheckIns(): Promise<{ wallet: string; days: number; lastDay: number; bestStreak: number }[]> {
+  const keys: string[] = [];
+  let cursor = "0";
+  do {
+    const [next, batch] = await redis<[string, string[]]>("SCAN", cursor, "MATCH", "ormy:ci:*", "COUNT", 500);
+    keys.push(...batch);
+    cursor = next;
+  } while (cursor !== "0");
+  const byWallet = new Map<string, { wallet: string; days: number; lastDay: number; bestStreak: number }>();
+  for (const k of keys) {
+    const day = Number(k.slice("ormy:ci:".length));
+    const flat = (await redis<string[] | null>("HGETALL", k)) ?? [];
+    for (let i = 0; i + 1 < flat.length; i += 2) {
+      const w = byWallet.get(flat[i]) ?? { wallet: flat[i], days: 0, lastDay: day, bestStreak: 0 };
+      w.days++;
+      w.lastDay = Math.max(w.lastDay, day);
+      w.bestStreak = Math.max(w.bestStreak, Number(flat[i + 1]));
+      byWallet.set(flat[i], w);
+    }
+  }
+  return [...byWallet.values()].sort((a, b) => b.lastDay - a.lastDay || b.days - a.days);
+}
