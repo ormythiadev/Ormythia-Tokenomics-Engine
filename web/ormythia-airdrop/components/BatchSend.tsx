@@ -8,6 +8,7 @@ import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { ORM_MINT } from "../lib/airdropDay";
+import { base58Encode as bs58encode } from "../lib/base58";
 
 const MINT = new PublicKey(ORM_MINT);
 const DECIMALS = 6;
@@ -87,26 +88,35 @@ export default function BatchSend() {
       });
       setMsg(`Approve ${txs.length} transaction(s) in your wallet…`);
       const signed = await signAllTransactions(txs);
-      for (const [i, tx] of signed.entries()) {
-        const b = batches[i];
-        try {
-          const sig = await connection.sendRawTransaction(tx.serialize(), { maxRetries: 5 });
-          // confirm by polling (works through the site's RPC relay, which has no websocket)
-          for (let k = 0; ; k++) {
-            await new Promise((r) => setTimeout(r, 2000));
-            const st = (await connection.getSignatureStatuses([sig])).value[0];
-            if (st?.err) throw new Error(`failed on-chain: ${JSON.stringify(st.err)}`);
-            if (st?.confirmationStatus === "confirmed" || st?.confirmationStatus === "finalized") break;
-            if ((await connection.getBlockHeight("confirmed")) > lastValidBlockHeight) throw new Error("expired before confirming — re-send these lines");
-            if (k > 60) throw new Error("not confirmed after 2 minutes — check Solscan before re-sending");
-          }
-          b.forEach((r) => { r.status = "sent"; r.sig = sig; });
-        } catch (e) {
-          b.forEach((r) => { r.status = `failed: ${String((e as Error).message).slice(0, 80)}`; });
-        }
+      // send EVERY transaction right away (they share one blockhash that's only valid ~1 minute),
+      // then confirm them together, re-broadcasting until each confirms or the blockhash expires
+      const raws = signed.map((tx) => tx.serialize());
+      const sigs: (string | null)[] = await Promise.all(raws.map((raw) => connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null)));
+      const sigOf = (tx: Transaction) => bs58encode(tx.signature!);
+      const all = signed.map(sigOf);
+      const done = new Set<number>();
+      setMsg(`Sent ${signed.length} transaction(s) — confirming…`);
+      for (let round = 0; done.size < signed.length; round++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const st = (await connection.getSignatureStatuses(all)).value;
+        st.forEach((x, i) => {
+          if (done.has(i) || !x) return;
+          if (x.err) { batches[i].forEach((r) => { r.status = `failed on-chain: ${JSON.stringify(x.err).slice(0, 60)}`; }); done.add(i); }
+          else if (x.confirmationStatus === "confirmed" || x.confirmationStatus === "finalized") { batches[i].forEach((r) => { r.status = "sent"; r.sig = all[i]; }); done.add(i); }
+        });
         setRows([...rows]);
-        setMsg(`Sent ${i + 1}/${signed.length} transactions…`);
+        setMsg(`Confirmed ${[...done].filter((i) => batches[i][0].status === "sent").length}/${signed.length} transactions…`);
+        if (done.size === signed.length) break;
+        const expired = (await connection.getBlockHeight("confirmed")) > lastValidBlockHeight;
+        if (expired || round > 60) {
+          signed.forEach((_, i) => { if (!done.has(i)) batches[i].forEach((r) => { r.status = expired ? "not sent in time (expired) — safe to retry" : "unconfirmed — check Solscan before retrying"; r.sig = all[i]; }); });
+          break;
+        }
+        // re-broadcast the ones still pending
+        await Promise.all(raws.map((raw, i) => (done.has(i) ? null : connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null))));
       }
+      void sigs;
+      setRows([...rows]);
       const failed = good.filter((r) => r.status !== "sent").length;
       setMsg(failed ? `Done with ${failed} failed — download the log, fix and re-send only those lines.` : `Done: ${good.length} wallets paid.`);
     } catch (e) {
@@ -145,6 +155,9 @@ export default function BatchSend() {
         <button onClick={review} disabled={busy}>Review</button>
         {rows && <button onClick={send} disabled={busy || !publicKey || good.length === 0}>{publicKey ? `Send ${total.toLocaleString()} $ORM to ${good.length} wallets` : "Connect wallet to send"}</button>}
         {rows && <button onClick={download}>Download log (CSV)</button>}
+        {rows && rows.some((r) => !r.error && r.status && r.status !== "sent") && (
+          <button onClick={() => { const f = rows.filter((r) => !r.error && r.status && r.status !== "sent" && !/unconfirmed/.test(r.status)); setText(f.map((r) => `${r.wallet}, ${r.amount}`).join("\n")); setRows(null); setMsg(`Loaded ${f.length} failed line(s) — click Review, then Send.`); }}>Retry failed lines</button>
+        )}
       </div>
       {msg && <p style={{ color: "#f6e2a8" }}>{msg}</p>}
       {rows && (
