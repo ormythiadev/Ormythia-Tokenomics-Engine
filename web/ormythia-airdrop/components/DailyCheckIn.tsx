@@ -10,6 +10,15 @@ import { getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID } from "@solana/sp
 import { MIN_HOLDING_ORM, ORM_MINT, checkInMessage, dayBounds, dayIndex, payoutTime } from "../lib/airdropDay";
 import { base58Encode } from "../lib/base58";
 
+/** A random id kept in this browser — lets the server limit how many wallets one device checks in per day. */
+function deviceId(): string {
+  try {
+    let id = localStorage.getItem("ormy-device");
+    if (!id) { id = crypto.randomUUID(); localStorage.setItem("ormy-device", id); }
+    return id;
+  } catch { return ""; }
+}
+
 const fmtLocal = (unix: number) => new Date(unix * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 const fmtLeft = (secs: number) => {
   const h = Math.floor(secs / 3600);
@@ -67,7 +76,7 @@ export default function DailyCheckIn() {
       const r = await fetch("/api/airdrop/checkin", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ wallet, message, signature: base58Encode(sig) }),
+        body: JSON.stringify({ wallet, message, signature: base58Encode(sig), device: deviceId() }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? "check-in failed");
