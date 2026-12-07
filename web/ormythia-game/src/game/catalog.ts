@@ -10,13 +10,13 @@ export const RARITIES = [
 ] as const; // weights out of 1000 → 50 / 30 / 15 / 4 / 1 %
 export type RarityIndex = 0 | 1 | 2 | 3 | 4;
 
-/** Five body models, equal odds. Base stats: STR / AGI / VIT / ARC / SPI. */
+/** Five mythical body models, equal odds (the ORDER is part of the roll — never reorder). Base stats: STR / AGI / VIT / ARC / SPI. */
 export const BODIES = [
   { id: "griffin", name: "Griffin", base: { str: 12, agi: 16, vit: 11, arc: 10, spi: 13 } },
   { id: "dragon", name: "Dragon", base: { str: 15, agi: 11, vit: 13, arc: 15, spi: 8 } },
-  { id: "wolf", name: "Dire Wolf", base: { str: 13, agi: 15, vit: 12, arc: 8, spi: 14 } },
-  { id: "lynx", name: "Moon Lynx", base: { str: 10, agi: 18, vit: 10, arc: 13, spi: 11 } },
-  { id: "bear", name: "Elder Bear", base: { str: 17, agi: 8, vit: 17, arc: 9, spi: 11 } },
+  { id: "fenrir", name: "Fenrir", base: { str: 16, agi: 13, vit: 15, arc: 8, spi: 10 } },
+  { id: "kitsune", name: "Kitsune", base: { str: 9, agi: 17, vit: 10, arc: 15, spi: 13 } },
+  { id: "qilin", name: "Qilin", base: { str: 11, agi: 12, vit: 14, arc: 12, spi: 17 } },
 ] as const;
 export type BodyId = (typeof BODIES)[number]["id"];
 

@@ -115,3 +115,13 @@ select { background: var(--ink); color: var(--fg); border: 1px solid var(--gold)
 .rig-cross { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 2px solid #ff4fd8; border-radius: 50%; pointer-events: none; box-shadow: 0 0 0 2px rgba(0,0,0,0.4); }
 .rig-gallery { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 8px; }
 .rig-gallery > div { cursor: pointer; text-align: center; border: 1px solid rgba(226,179,74,0.2); border-radius: 8px; }
+
+/* promo cards */
+.promo { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; padding: 20px; }
+.promo-card canvas { width: 100%; height: auto; display: block; border-radius: 12px; }
+.promo-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+
+.samples { grid-template-columns: repeat(3, 1fr); padding: 12px; }
+
+.promo-one { max-width: 560px; margin: 0 auto; padding: 16px; }
+.promo-tabs { display: flex; gap: 8px; margin-bottom: 10px; }

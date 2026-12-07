@@ -134,3 +134,19 @@ export function ormName(o: Ormythian): string {
   const b = (i: number) => parseInt(o.seedHex.slice(i * 2, i * 2 + 2), 16);
   return NAME_A[b(24) % NAME_A.length] + NAME_B[b(25) % NAME_B.length] + NAME_C[b(26) % NAME_C.length];
 }
+
+/** Stats for a composed (non-rolled) Ormythian, e.g. showcase builds: same rules as a roll, no natural variation. */
+export function statsFor(o: Pick<Ormythian, "body" | "traits" | "aura">): { stats: Record<StatId, number>; power: number; fullSet: ThemeIndex | null } {
+  const body = BODIES.find((b) => b.id === o.body)!;
+  const base = { ...body.base } as Record<StatId, number>;
+  for (const t of o.traits) {
+    const slot = SLOTS.find((s) => s.id === t.slot)!;
+    base[slot.stat] += RARITIES[t.rarity].stat;
+    for (const st of STATS) base[st.id] += Math.floor(RARITIES[t.rarity].stat / 4);
+  }
+  if (o.aura !== null) for (const st of STATS) base[st.id] += AURA_STAT_BONUS;
+  const fullSet = o.traits.every((t) => t.theme === o.traits[0].theme) ? o.traits[0].theme : null;
+  const mult = fullSet !== null ? 1 + SET_BONUS : 1;
+  const stats = Object.fromEntries(STATS.map((st) => [st.id, Math.round(base[st.id] * mult)])) as Record<StatId, number>;
+  return { stats, power: STATS.reduce((a, st) => a + stats[st.id], 0), fullSet };
+}

@@ -2,7 +2,27 @@
 
 Turns AI-generated images into the game's layered, animated Ormythians. You make images; the tools do the rest.
 
-## 1. Generate (your image AI)
+## 1. Generate — automatic (xAI API, the Grok Imagine model)
+
+One-time: create an API key at console.x.ai (add a few dollars of credit) and store it privately:
+
+```bash
+mkdir -p ~/.config/ormythia && (umask 077; read -rsp "xAI API key: " K && echo "$K" > ~/.config/ormythia/xai-key; echo)
+```
+
+```bash
+npm run art:generate -- --only body --variants 3   # 5 bodies, 3 candidates each (~$0.60)
+```
+
+Look at `art/raw/body-*.jpg` and `art/candidates/`; move your favorite of each into `art/raw/` (same name). Then:
+
+```bash
+npm run art:generate        # every other piece, drawn in the style of your bodies (~$11 total)
+```
+
+Already-generated pieces are skipped; `--force` redoes, `--only wings` / `--only wings-ember-3` limits, `--dry-run` shows the cost first.
+
+## 1b. Generate — by hand (any image AI)
 
 Open **`PROMPTS.md`**: 140 numbered pieces, each with a ready-to-paste prompt and its file name.
 

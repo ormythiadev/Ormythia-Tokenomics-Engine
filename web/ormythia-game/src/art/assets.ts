@@ -18,30 +18,34 @@ export const assetId = {
 };
 
 export const STYLE =
-  "high-quality fantasy anime illustration, painterly cel shading with soft gradients, smooth flowing linework, " +
-  "gentle rim light, lighting from the upper left, rich but harmonious color, polished mobile-game character asset, " +
-  "same art style as a luminous blue-and-gold fantasy glade painting";
+  "hand-painted anime film illustration in the style of classic 1990s Japanese hand-drawn animated fantasy films: " +
+  "soft watercolor and gouache textures, gentle clean ink linework, warm natural muted palette with luminous highlights, " +
+  "simple soft cel shading, whimsical gentle expressive character design, cozy storybook charm, " +
+  "flat 2D hand-painted look — NOT photorealistic, NOT a 3D render, NOT digital airbrush";
 const ISOLATED = "isolated on a plain flat light-grey background, no ground, no cast shadow, no text, no border, no frame, whole subject visible with empty margin around it";
 const ON_BLACK = "on a pure black background, glowing light effect only, no creature, no text, no border";
 
 const BODY_POSE =
   "full body, standing calmly on all four legs, three-quarter side view facing RIGHT, head raised looking forward, mouth closed, " +
-  "NO wings, NO horns, NO tail (rump smooth, tail removed), the whole coat painted in NEUTRAL GREY tones only (light grey highlights, mid grey, dark grey shadows) so it can be recolored, " +
-  "plain dark eyes";
+  "NO wings, NO horns, NO tail (rump smooth, tail removed), the coat / scales / feathers are a soft PALE CREAM-WHITE (it will be recolored in-game) " +
+  "painted with full warm watercolor shading and soft blue-violet shadows, big gentle expressive anime eyes, an endearing companion-creature charm";
 
 const BODY_ANATOMY: Record<string, string> = {
   griffin:
-    "a majestic griffin: eagle head with a hooked golden beak and feathered crest, feathered neck and chest, FRONT LEGS are scaled eagle legs with golden talons, " +
-    "HIND LEGS and hindquarters are a muscular lion's with paws; the feathers blend smoothly into fur at mid-body",
+    "a griffin, a mythical creature: eagle head with a hooked golden beak and feathered crest, feathered neck and chest, FRONT LEGS are scaled eagle legs with golden talons, " +
+    "HIND LEGS and hindquarters are a lion's with paws; feathers blend smoothly into fur at mid-body",
   dragon:
-    "an elegant young dragon: long graceful neck, reptilian head with a refined snout, scaled body with smooth belly plates, four strong scaled legs with claws, " +
-    "a row of small back ridges along the spine (no wings)",
-  wolf:
-    "a noble dire wolf: lean muscular wolf body, thick flowing neck ruff, long wolf muzzle, upright pointed ears, four long wolf legs with large paws",
-  lynx:
-    "a graceful moon lynx: sleek feline body, round cat face with ear tufts on tall pointed ears and cheek ruffs, four slender feline legs with soft paws",
-  bear:
-    "a mighty elder bear: massive rounded bear body with a shoulder hump, broad head with small round ears and short muzzle, four thick heavy bear legs with big paws",
+    "a young dragon, a mythical creature with friendly anime proportions: a sturdy rounded body, a MEDIUM-length neck in proportion (not snake-like), " +
+    "a cute dragon head with a short rounded snout, small fins at the cheeks, smooth belly plates, four sturdy legs with claws, a row of small soft back ridges",
+  fenrir:
+    "Fenrir, a giant mythical spirit wolf: large powerful wolf body, thick flowing mane-like neck ruff, broad noble wolf head with a long muzzle and upright ears, " +
+    "four strong legs with large paws, a few faint ancient markings in the fur",
+  kitsune:
+    "a kitsune, a mythical Japanese fox spirit: slender elegant fox body, delicate fox face with large ears and fluffy cheek fur, " +
+    "four slim legs with dainty paws, a faint spirit glow at the ear tips",
+  qilin:
+    "a qilin, a mythical Chinese chimera: graceful deer-like body with hooves, scales over the back and flanks, a flowing mane, " +
+    "a gentle dragon-like face with a short snout and small whiskers, four slender legs with cloven hooves",
 };
 
 const RARITY_LOOK = [

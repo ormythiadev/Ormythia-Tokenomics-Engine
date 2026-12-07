@@ -1,4 +1,4 @@
-// npm run art:process — turns raw AI images in art/raw/ into game-ready layers in public/art/c/.
+// npm run art:process   (--tint-only: just rebuild tint masks from the processed images) — turns raw AI images in art/raw/ into game-ready layers in public/art/c/.
 //   light-background pieces: AI background removal → trim → resize → webp with transparency
 //   black-background glow pieces (runes, auras): black becomes transparency (brightness → alpha)
 //   bodies: also a tint mask (grey areas take the creature's random color; beaks, claws, eyes keep theirs)
@@ -82,6 +82,16 @@ function guessPivot(kind: string, rgba: Buffer, w: number, h: number): [number, 
 }
 
 const assets = allAssets();
+if (args.includes("--tint-only")) {
+  for (const a of assets.filter((x) => (x.kind === "body" || x.kind === "tail") && manifest[x.id])) {
+    const { data, info } = await sharp(`${OUT}/${a.id}.webp`).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    writeFileSync(`${OUT}/${a.id}-tint.webp`, await tintMask(data, info.width, info.height));
+    manifest[a.id] = { ...manifest[a.id], tint: true, v: Date.now() };
+  }
+  writeFileSync(MANIFEST, JSON.stringify(manifest, null, 1) + "\n");
+  console.log("tint masks rebuilt");
+  process.exit(0);
+}
 const files = new Map(readdirSync(RAW).map((f) => [f.replace(/\.(png|jpe?g|webp)$/i, ""), `${RAW}/${f}`]));
 let done = 0, skipped = 0;
 const failed: string[] = [];
@@ -99,10 +109,12 @@ for (const a of assets as AssetDef[]) {
     const { data, info } = await img.clone().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     writeFileSync(outFile, await sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).webp({ quality: 88, alphaQuality: 90 }).toBuffer());
     const entry: Manifest[string] = { w: info.width, h: info.height, v: Date.now() };
-    if (a.kind === "body") {
+    if (a.kind === "body" || a.kind === "tail") {
+      // pale fur/scales take the creature's random color; themed details (flames, fins, smoke) keep theirs
       writeFileSync(`${OUT}/${a.id}-tint.webp`, await tintMask(data, info.width, info.height));
       entry.tint = true;
-    } else if (!rig.parts[a.id]) {
+    }
+    if (a.kind !== "body" && !rig.parts[a.id]) {
       rig.parts[a.id] = { pivot: guessPivot(a.kind, data, info.width, info.height).map((v) => +v.toFixed(3)) };
     }
     manifest[a.id] = entry;

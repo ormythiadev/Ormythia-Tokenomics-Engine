@@ -47,8 +47,9 @@ export function IllustratedCreature({ o, m = defaultManifest, rig = defaultRig, 
       filter: GLOW[t.rarity], ["--g" as string]: THEMES[t.theme].glow, zIndex: z,
     };
     return (
-      <div key={key} className={`ill-part ${cls} ${highlight === slot ? "ill-hl" : ""}`} style={style}>
+      <div key={key} className={`ill-part ${cls} ${highlight === slot ? "ill-hl" : ""}`} style={{ ...style, isolation: m[id].tint ? "isolate" : undefined }}>
         <img src={src(m, id)} alt="" draggable={false} style={extra && extra.s < 1 ? { filter: "brightness(0.72) saturate(0.9)" } : undefined} />
+        {m[id].tint && <div className="ill-tint" style={{ background: color, WebkitMaskImage: `url(${src(m, id, "-tint")})`, maskImage: `url(${src(m, id, "-tint")})` }} />}
       </div>
     );
   };
@@ -69,19 +70,22 @@ export function IllustratedCreature({ o, m = defaultManifest, rig = defaultRig, 
 
   const auraEl = o.aura !== null && m[assetId.aura(o.aura)] ? (
     <img className="ill-aura" src={src(m, assetId.aura(o.aura))} alt="" draggable={false}
-      style={{ left: pct(BODY_CX - body.w * 0.95), top: pct(body.top + body.h / 2 - body.w * 0.95), width: pct(body.w * 1.9), height: pct(body.w * 1.9) }} />
+      style={{ left: pct(BODY_CX - body.h * 0.8), top: pct(body.top + body.h / 2 - body.h * 0.8), width: pct(body.h * 1.6), height: pct(body.h * 1.6) }} />
   ) : null;
 
   const top = o.traits.reduce((a, t) => (t.rarity > a.rarity ? t : a), o.traits[0]);
   return (
     <div className="ill-stage" style={{ aspectRatio: "1 / 1" }}>
       <div className="ill-back">{auraEl}</div>
-      <div className="ill-shadow" style={{ left: pct(BODY_CX - body.w * 0.48), top: pct(GROUND_Y - 22), width: pct(body.w * 0.96), height: pct(44) }} />
+      <div className="ill-shadow" style={{ left: pct(BODY_CX - body.w * 0.5), top: pct(GROUND_Y - 22), width: pct(body.w), height: pct(44) }} />
       <div className="ill-mid">
+        {/* every attached part grows from BEHIND the body, so the body's painted outline hides each seam */}
         {part("wings", "ill-flap ill-far", br.farWing, "wing-far")}
         {part("tail", "ill-sway")}
+        {part("wings", "ill-flap", undefined, "wing-near")}
         <div className="ill-breathe" style={{ transformOrigin: `${(BODY_CX / STAGE) * 100}% ${(GROUND_Y / STAGE) * 100}%` }}>
           {part("horns", "ill-far", br.farHorn, "horn-far")}
+          {part("horns", "", undefined, "horn-near")}
           <div className="ill-part" style={{ left: pct(body.left), top: pct(body.top), width: pct(body.w), height: pct(body.h), isolation: "isolate" }}>
             <img src={src(m, bodyId)} alt="" draggable={false} />
             {m[bodyId]?.tint && (
@@ -89,10 +93,14 @@ export function IllustratedCreature({ o, m = defaultManifest, rig = defaultRig, 
             )}
           </div>
           {runes}
-          {part("eyes", o.traits.find((t) => t.slot === "eyes")!.rarity >= 2 ? "ill-pulse-soft" : "")}
-          {part("horns", "", undefined, "horn-near")}
+          {part("eyes", `ill-iris ${o.traits.find((t) => t.slot === "eyes")!.rarity >= 2 ? "ill-pulse-soft" : ""}`)}
+          {br.eye2 && (() => {
+            const t = trait.eyes, id = assetId.part("eyes", t.theme, t.rarity);
+            if (!m[id]) return null;
+            const b = partBox(m, rig, id, "eyes", body, { ...br.eye2, r: br.anchors.eyes.r });
+            return <div className="ill-part ill-iris" style={{ left: pct(b.left), top: pct(b.top), width: pct(b.w), height: pct(b.h), filter: GLOW[t.rarity], ["--g" as string]: THEMES[t.theme].glow } as CSSProperties}><img src={src(m, id)} alt="" draggable={false} /></div>;
+          })()}
         </div>
-        {part("wings", "ill-flap", undefined, "wing-near")}
       </div>
       <div className="ill-front">
         {top.rarity >= 3 && <Sparkles box={{ left: body.left - 60, top: body.top - 160, w: body.w + 120, h: body.h + 120 }} n={top.rarity === 4 ? 14 : 7} color={top.rarity === 4 ? "#ffd86b" : THEMES[top.theme].light} />}

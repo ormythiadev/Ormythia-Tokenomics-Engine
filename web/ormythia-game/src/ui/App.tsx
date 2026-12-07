@@ -6,6 +6,7 @@ import { ownedEggs, type OwnedEgg } from "../game/chain.ts";
 import { composeOrmythian, ormName, previewOrmythian, rollFromSeed, type Ormythian } from "../game/roll.ts";
 import { Creature } from "../render/Creature.tsx";
 import { RigEditor } from "./RigEditor.tsx";
+import { ComposeSnaps, ExportCards, Promo, SampleSnaps } from "./Promo.tsx";
 
 const RPC_URL = import.meta.env.VITE_SOLANA_RPC_URL ?? "https://api.mainnet-beta.solana.com";
 const EGG_SHOP_URL = "https://ormythia.fun";
@@ -26,9 +27,31 @@ function Sheet({ theme, aura }: { theme: ThemeIndex; aura: number | null }) {
   );
 }
 
+/** /?samples — a page of random hatches (preview seeds), to see what ordinary rolls look like. */
+function Samples() {
+  const [list, setList] = useState<Ormythian[]>([]);
+  useEffect(() => { Promise.all(Array.from({ length: 9 }, (_, i) => previewOrmythian(`sample-${i}-${location.hash}`))).then(setList); }, []);
+  return (
+    <div className="grid samples">
+      {list.map((o) => (
+        <div key={o.seedHex} className="card" style={{ ["--rc" as string]: RARITIES[o.topRarity].color }}>
+          <Creature o={o} interactive={false} />
+          <strong>{ormName(o)}</strong>
+          <span className="small">{BODIES.find((b) => b.id === o.body)!.name} · {o.traits.map((t) => RARITIES[t.rarity].name[0]).join("")}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function App() {
   const q = new URLSearchParams(location.search);
   if (q.has("rig")) return <RigEditor />;
+  if (q.has("promo")) return <Promo />;
+  if (q.has("samples")) return <Samples />;
+  if (q.has("snap")) return <SampleSnaps />;
+  if (q.has("compose")) return <ComposeSnaps />;
+  if (q.has("export")) return <ExportCards />;
   if (q.has("sheet")) return <Sheet theme={Number(q.get("sheet")) as ThemeIndex} aura={q.has("aura") ? Number(q.get("aura")) : null} />;
   return (
     <ConnectionProvider endpoint={RPC_URL} config={{ commitment: "confirmed" }}>

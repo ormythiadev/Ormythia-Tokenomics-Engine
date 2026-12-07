@@ -86,8 +86,11 @@ function Torso({ f, p, k = 1, belly = true, tex = true }: { f: Fills; p: BodyPal
 }
 
 // ---------- the five bodies ----------
+const PLACEHOLDER: Record<BodyId, string> = { griffin: "griffin", dragon: "dragon", fenrir: "wolf", kitsune: "lynx", qilin: "bear" };
+
+/** Placeholder art only — the illustrated layers replace it. */
 export function bodyLayers(id: BodyId, p: BodyPalette, f: Fills): BodyLayers {
-  switch (id) {
+  switch (PLACEHOLDER[id]) {
     case "wolf":
       return {
         far: (
@@ -300,4 +303,5 @@ export function bodyLayers(id: BodyId, p: BodyPalette, f: Fills): BodyLayers {
         anchors: { shoulder: [224, 172], headTop: [298, 76], eye: [314, 90], eyeSize: 5.5, tailRoot: [117, 210], flank: [182, 214], flankR: 33, neckPivot: [250, 196], headScale: 0.95 },
       };
   }
+  throw new Error(`no placeholder for ${id}`);
 }

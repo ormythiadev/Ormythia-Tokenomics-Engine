@@ -1,0 +1,61 @@
+{
+ "seedHex": "9336b5f93df16f4c425ad0c84eaa1e590555f6ef73a3516a3162c3df5b50a67c",
+ "body": "fenrir",
+ "color": {
+  "hue": 351,
+  "sat": 59,
+  "light": 55,
+  "accentHue": 54
+ },
+ "traits": [
+  {
+   "slot": "wings",
+   "rarity": 1,
+   "theme": 4,
+   "name": "Shade Wings"
+  },
+  {
+   "slot": "horns",
+   "rarity": 0,
+   "theme": 4,
+   "name": "Dusk Horns"
+  },
+  {
+   "slot": "eyes",
+   "rarity": 0,
+   "theme": 2,
+   "name": "Sprout Eyes"
+  },
+  {
+   "slot": "tail",
+   "rarity": 0,
+   "theme": 1,
+   "name": "Brook Tail"
+  },
+  {
+   "slot": "runes",
+   "rarity": 0,
+   "theme": 0,
+   "name": "Cinder Runes"
+  }
+ ],
+ "aura": null,
+ "fullSet": null,
+ "stats": {
+  "str": 19,
+  "agi": 19,
+  "vit": 21,
+  "arc": 14,
+  "spi": 14
+ },
+ "baseStats": {
+  "str": 19,
+  "agi": 19,
+  "vit": 21,
+  "arc": 14,
+  "spi": 14
+ },
+ "power": 87,
+ "topRarity": 1,
+ "name": "Xaniris"
+}

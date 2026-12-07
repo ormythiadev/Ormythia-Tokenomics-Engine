@@ -73,3 +73,7 @@
 .ill-spark { position: absolute; width: 7px; height: 7px; clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); animation: orm-twinkle 2.4s ease-in-out infinite; }
 .ill-hl { outline: 2px dashed #ffd86b; outline-offset: 2px; }
 .orm-still .ill-stage *, .orm-still.ill-stage * { animation-play-state: paused !important; }
+
+/* eye traits recolor just the iris of the body's own painted eye: a soft round window onto the trait art */
+.ill-iris { -webkit-mask-image: radial-gradient(ellipse 21% 30% at 50% 50%, #000 62%, transparent 100%); mask-image: radial-gradient(ellipse 21% 30% at 50% 50%, #000 62%, transparent 100%); opacity: 0.94; }
+.ill-part > img { filter: drop-shadow(0 0 0.6px rgba(0,0,0,0.25)); }

@@ -3,3 +3,6 @@ dist
 .vercel
 .env*
 art/raw/
+art/candidates/
+art/promo/
+public/promo/
