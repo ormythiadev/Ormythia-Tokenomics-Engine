@@ -1,0 +1,82 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DAY_MS, emptyState, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, firstAlert, isTicketChannel, type State } from "../src/rules.ts";
+
+const ev = { start: Date.UTC(2026, 11, 7), end: Date.UTC(2026, 11, 18) };
+const t0 = ev.start + DAY_MS;
+const old = t0 - 400 * DAY_MS;
+function join(s: State, member: string, inviter: string | null, o: { at?: number; created?: number; left?: boolean } = {}) {
+  s.joins[member] = { member, inviter, joinedAt: o.at ?? t0, accountCreatedAt: o.created ?? old, ...(o.left ? { leftAt: t0 + 1000 } : {}) };
+}
+
+test("only real invites count", () => {
+  const s = emptyState();
+  join(s, "m1", "alice");
+  join(s, "m2", "alice", { created: t0 - 2 * DAY_MS }); // 2-day-old account
+  join(s, "m3", "alice", { left: true });
+  join(s, "m4", "alice"); s.alts.push("m4");
+  join(s, "m5", "alice", { at: ev.start - 1000 }); // before the event
+  join(s, "alice", "alice");
+  join(s, "m6", null);
+  assert.equal(verdict(s.joins.m1, s, ev), "valid");
+  assert.equal(verdict(s.joins.m2, s, ev), "too-new");
+  assert.equal(verdict(s.joins.m3, s, ev), "left");
+  assert.equal(verdict(s.joins.m4, s, ev), "alt");
+  assert.equal(verdict(s.joins.m5, s, ev), "outside-window");
+  assert.equal(verdict(s.joins.alice, s, ev), "self");
+  assert.equal(verdict(s.joins.m6, s, ev), "unknown-inviter");
+  const lb = leaderboard(s, ev);
+  assert.deepEqual(lb, [{ inviter: "alice", valid: 1, notCounted: 4 }]);
+});
+
+test("leaderboard: top 10 by valid invites, ties go to whoever got there first", () => {
+  const s = emptyState();
+  for (let i = 0; i < 12; i++) for (let k = 0; k <= i; k++) join(s, `u${i}-${k}`, `inv${i}`, { at: t0 + k * 1000 });
+  join(s, "x1", "late", { at: t0 + 50_000 }); join(s, "x2", "late", { at: t0 + 60_000 });
+  join(s, "y1", "early", { at: t0 + 100 }); join(s, "y2", "early", { at: t0 + 200 });
+  const lb = leaderboard(s, ev);
+  assert.equal(lb.length, 10);
+  assert.equal(lb[0].inviter, "inv11");
+  assert.equal(lb[0].valid, 12);
+  const twos = leaderboard(s, ev, 100).filter((r) => r.valid === 2).map((r) => r.inviter);
+  assert.ok(twos.indexOf("early") < twos.indexOf("late"));
+});
+
+test("flagged alt inviters can't win", () => {
+  const s = emptyState();
+  join(s, "a", "cheater"); join(s, "b", "cheater"); s.alts.push("cheater");
+  assert.equal(leaderboard(s, ev).length, 0);
+});
+
+test("suspicious inviters: many brand-new or departed recruits", () => {
+  const s = emptyState();
+  for (let i = 0; i < 3; i++) join(s, `n${i}`, "farmer", { created: t0 - DAY_MS });
+  for (let i = 0; i < 2; i++) join(s, `ok${i}`, "honest");
+  assert.deepEqual(suspiciousInviters(s, ev), [{ inviter: "farmer", tooNew: 3, left: 0 }]);
+});
+
+test("finds Solana wallets in ticket text, ignores junk", () => {
+  const a = "CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR", b = "KE2Yu2gjNPRh5637F1KicXZZD8wm49a38CYtKErVSNN";
+  assert.deepEqual(walletsIn(`my wallet: ${a} thanks! also ${b}. id 1234567890123456789012345678901234`).sort(), [a, b].sort());
+  assert.deepEqual(walletsIn("no wallet here, just hello"), []);
+});
+
+test("ticket abuse flags: shared wallet, multiple wallets, new account", () => {
+  const s = emptyState();
+  const w1 = "CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR", w2 = "CmFDQKBa4wi3ac3tScmFyDn88QecZdNJer2uvJwABwVL";
+  assert.deepEqual(recordTicketWallet(s, "u1", w1, "l1", t0, old), []);
+  const f2 = recordTicketWallet(s, "u2", w1, "l2", t0, old);
+  assert.deepEqual(f2.map((f) => f.kind), ["wallet-shared"]);
+  const f3 = recordTicketWallet(s, "u1", w2, "l3", t0, old);
+  assert.deepEqual(f3.map((f) => f.kind), ["multi-wallet"]);
+  const f4 = recordTicketWallet(s, "u9", "KE2Yu2gjNPRh5637F1KicXZZD8wm49a38CYtKErVSNN", "l4", t0, t0 - 3 * DAY_MS);
+  assert.deepEqual(f4, [{ kind: "new-account", user: "u9", ageDays: 3 }]);
+});
+
+test("alert de-duplication and ticket channel detection", () => {
+  const s = emptyState();
+  assert.equal(firstAlert(s, "k", t0), true);
+  assert.equal(firstAlert(s, "k", t0 + 1000), false);
+  assert.equal(firstAlert(s, "k", t0 + 2 * DAY_MS), true);
+  assert.ok(isTicketChannel("ticket-0042") && isTicketChannel("airdrop-claims") && !isTicketChannel("general"));
+});

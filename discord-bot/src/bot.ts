@@ -1,0 +1,292 @@
+// Ormythia Discord bot: recruitment invite leaderboard + ticket wallet abuse scanner.
+// Env (see deploy/README): DISCORD_TOKEN, ALERT_WEBHOOK_URL, optional AIRDROP_ADMIN_TOKEN, LEADERBOARD_CHANNEL,
+// EVENT_START, EVENT_END, AIRDROP_SITE, DATA_DIR.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Guild, Invite, Message, PermissionFlagsBits, SlashCommandBuilder, TextChannel,
+  type ChatInputCommandInteraction, type GuildMember, type PartialGuildMember,
+} from "discord.js";
+import { DAY_MS, emptyState, firstAlert, isTicketChannel, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, type Flag, type State } from "./rules.ts";
+
+const env = (k: string, d?: string) => { const v = process.env[k] ?? d; if (v === undefined) throw new Error(`${k} is not set`); return v; };
+const TOKEN = env("DISCORD_TOKEN");
+const WEBHOOK = process.env.ALERT_WEBHOOK_URL;
+const SITE = env("AIRDROP_SITE", "https://airdrop.ormythia.fun");
+const ADMIN = process.env.AIRDROP_ADMIN_TOKEN;
+const EV = { start: Date.parse(env("EVENT_START", "2026-12-07T00:00:00Z")), end: Date.parse(env("EVENT_END", "2026-12-18T00:00:00Z")) };
+const DATA = env("DATA_DIR", new URL("../data/", import.meta.url).pathname);
+const PRIZE = env("EVENT_PRIZE", "200,000 $ORM");
+const AUTO_CLOSE = (process.env.AUTO_CLOSE ?? "on") !== "off"; // lock clear-cut invalid claim tickets
+mkdirSync(DATA, { recursive: true });
+const FILE = `${DATA}/state.json`;
+
+// ── state ──
+const state: State = existsSync(FILE) ? { ...emptyState(), ...JSON.parse(readFileSync(FILE, "utf8")) } : emptyState();
+let dirty = false;
+const save = () => { dirty = true; };
+setInterval(() => {
+  if (!dirty) return;
+  dirty = false;
+  writeFileSync(`${FILE}.tmp`, JSON.stringify(state));
+  renameSync(`${FILE}.tmp`, FILE);
+}, 2000);
+
+// ── alerts (Discord webhook, never pings anyone) ──
+async function alert(key: string, title: string, lines: string[]) {
+  if (!firstAlert(state, key, Date.now())) return;
+  save();
+  console.log(`ALERT ${title}: ${lines.join(" | ")}`);
+  if (!WEBHOOK) return;
+  await fetch(WEBHOOK, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ content: `🚩 **${title}**\n${lines.join("\n")}`.slice(0, 1900), allowed_mentions: { parse: [] } }),
+  }).catch((e) => console.error("webhook", e));
+}
+const short = (w: string) => `${w.slice(0, 4)}…${w.slice(-4)}`;
+
+// ── airdrop-site audit (blocked / linked wallets), cached 10 min ──
+let audit: { at: number; blocked: Set<string>; linked: Map<string, string[]> } | null = null;
+async function auditInfo() {
+  if (!ADMIN) return null;
+  if (audit && Date.now() - audit.at < 600_000) return audit;
+  try {
+    const r = await fetch(`${SITE}/api/airdrop/wallets`, { headers: { authorization: `Bearer ${ADMIN}` }, signal: AbortSignal.timeout(15_000) });
+    if (!r.ok) return audit;
+    const j: any = await r.json();
+    audit = { at: Date.now(), blocked: new Set(j.blocked ?? []), linked: new Map((j.wallets ?? []).map((w: any) => [w.wallet, w.linkedWallets ?? []])) };
+  } catch { /* keep the old cache */ }
+  return audit;
+}
+
+// ── invites ──
+const inviteUses = new Map<string, Map<string, { uses: number; inviter: string | null }>>(); // guild → code → uses
+async function snapshotInvites(g: Guild) {
+  const m = new Map<string, { uses: number; inviter: string | null }>();
+  const invites = await g.invites.fetch().catch(() => null);
+  invites?.forEach((i: Invite) => m.set(i.code, { uses: i.uses ?? 0, inviter: i.inviter?.id ?? null }));
+  inviteUses.set(g.id, m);
+  return m;
+}
+
+async function onJoin(member: GuildMember) {
+  const before = inviteUses.get(member.guild.id) ?? new Map();
+  const after = await snapshotInvites(member.guild);
+  let inviter: string | null = null;
+  for (const [code, v] of after) if (v.uses > (before.get(code)?.uses ?? 0)) { inviter = v.inviter; break; }
+  if (!inviter) for (const [code, v] of before) if (!after.has(code) && v.uses + 1 >= 1) { inviter = v.inviter; break; } // single-use invite consumed
+  state.joins[member.id] = { member: member.id, inviter, joinedAt: member.joinedTimestamp ?? Date.now(), accountCreatedAt: member.user.createdTimestamp };
+  save();
+  const j = state.joins[member.id];
+  const v = verdict(j, state, EV);
+  if (v === "too-new" && inviter)
+    await alert(`newacct:${member.id}`, "Recruitment: brand-new account joined (not counted)", [
+      `<@${member.id}> — account ${Math.floor((j.joinedAt - j.accountCreatedAt) / DAY_MS)} day(s) old, invited by <@${inviter}>`,
+    ]);
+  for (const s of suspiciousInviters(state, EV))
+    await alert(`farm:${s.inviter}:${s.tooNew + s.left}`, "Recruitment: possible invite farming", [
+      `<@${s.inviter}> — ${s.tooNew} brand-new account(s), ${s.left} recruit(s) already left. Use /invites to review, /flag-alt to exclude alts.`,
+    ]);
+}
+
+function onLeave(member: GuildMember | PartialGuildMember) {
+  const j = state.joins[member.id];
+  if (j && j.leftAt === undefined) { j.leftAt = Date.now(); save(); }
+}
+
+// ── leaderboard ──
+let lbChannel: TextChannel | null = null;
+function findLeaderboardChannel(g: Guild): TextChannel | null {
+  const want = process.env.LEADERBOARD_CHANNEL;
+  const ch = g.channels.cache.find((c) => c.type === ChannelType.GuildText && (want ? c.id === want || c.name === want : /invite/i.test(c.name) && /leader|board|rank/i.test(c.name)));
+  return (ch as TextChannel) ?? null;
+}
+
+function leaderboardEmbed(final = false) {
+  const rows = leaderboard(state, EV);
+  const medal = (i: number) => ["🥇", "🥈", "🥉"][i] ?? `**${i + 1}.**`;
+  const left = EV.end - Date.now();
+  const e = new EmbedBuilder()
+    .setColor(0xe2b34a)
+    .setTitle(final ? "🏆 Recruitment Event — FINAL RESULTS" : "🏆 Recruitment Event — Top 10 Inviters")
+    .setDescription(
+      (rows.length ? rows.map((r, i) => `${medal(i)} <@${r.inviter}> — **${r.valid}** invite${r.valid === 1 ? "" : "s"}${r.notCounted ? ` *(+${r.notCounted} not counted)*` : ""}`).join("\n") : "*No valid invites yet — be the first!*") +
+      `\n\n🎁 **Top 10 win ${PRIZE} each** — enough for a pair of eggs.` +
+      (final ? "\n\nCongratulations! Prizes are sent after a final review for alts." : `\n⏳ Ends <t:${Math.floor(EV.end / 1000)}:F> (<t:${Math.floor(EV.end / 1000)}:R>)`),
+    )
+    .setFooter({ text: "Counted: members whose account is 7+ days old, still in the server, not flagged as an alt. Updates every 5 min." });
+  if (!final && left <= 0) e.setFooter({ text: "Event ended — final results being posted." });
+  return e;
+}
+
+async function refreshLeaderboard() {
+  if (!lbChannel) return;
+  const final = Date.now() >= EV.end;
+  if (final && state.finalPosted) return;
+  const embed = leaderboardEmbed(final);
+  if (final) {
+    await lbChannel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+    state.finalPosted = true;
+    save();
+    await alert("final", "Recruitment event ended", leaderboard(state, EV).map((r, i) => `${i + 1}. <@${r.inviter}> — ${r.valid}`));
+    return;
+  }
+  try {
+    if (state.leaderboardMessageId) {
+      const msg = await lbChannel.messages.fetch(state.leaderboardMessageId);
+      await msg.edit({ embeds: [embed], allowedMentions: { parse: [] } });
+      return;
+    }
+  } catch { /* message deleted — post a new one */ }
+  const msg = await lbChannel.send({ embeds: [embed], allowedMentions: { parse: [] } });
+  state.leaderboardMessageId = msg.id;
+  save();
+}
+
+// ── auto-close: post the reason and lock the ticket (nothing is deleted; /reopen-ticket undoes it) ──
+async function closeTicket(m: Message, reason: string) {
+  if (!AUTO_CLOSE) return;
+  const ch: any = m.channel;
+  const key = `closed:${ch.id}`;
+  if (state.alerted[key]) return;
+  try {
+    await ch.send({
+      embeds: [new EmbedBuilder().setColor(0xc0392b).setTitle("This $ORM claim was closed")
+        .setDescription(`${reason}\n\nOne claim per person. If you think this is a mistake, contact a moderator — they can reopen it.`)],
+      allowedMentions: { parse: [] },
+    });
+    if (ch.isThread?.()) { await ch.setLocked(true); await ch.setArchived(true); }
+    else await ch.permissionOverwrites.edit(m.author.id, { SendMessages: false });
+    state.alerted[key] = Date.now();
+    save();
+    await alert(key, "Ticket auto-closed", [`<@${m.author.id}> — ${reason}`, m.url]);
+  } catch (e) {
+    await alert(`closefail:${ch.id}`, "Ticket should be closed but the bot lacks permission", [`<@${m.author.id}> — ${reason}`, m.url, `(${(e as Error).message})`]);
+  }
+}
+
+// ── ticket scanner ──
+function ticketLike(m: Message) {
+  const ch: any = m.channel;
+  return isTicketChannel(ch.name ?? "") || (ch.isThread?.() && isTicketChannel(ch.parent?.name ?? ""));
+}
+async function scanMessage(m: Message, live = true) {
+  if (m.author.bot || !m.guild || !ticketLike(m)) return;
+  const wallets = walletsIn(m.content);
+  if (!wallets.length) return;
+  const a = await auditInfo();
+  if (live && state.alts.includes(m.author.id)) return closeTicket(m, "This account is flagged as an alt.");
+  for (const w of wallets) {
+    const flags: Flag[] = recordTicketWallet(state, m.author.id, w, m.url, m.createdTimestamp, m.author.createdTimestamp);
+    save();
+    for (const f of flags) {
+      if (f.kind === "wallet-shared") {
+        await alert(`shared:${w}:${f.users.length}`, "Ticket: same wallet used by different members", [`wallet \`${short(w)}\` posted by ${f.users.map((u) => `<@${u}>`).join(", ")}`, m.url]);
+        if (live && f.users[0] !== m.author.id) await closeTicket(m, `This wallet (\`${short(w)}\`) was already submitted by another member.`);
+      }
+      if (f.kind === "multi-wallet")
+        await alert(`multi:${f.user}:${f.wallets.length}`, "Ticket: one member posted several wallets", [`<@${f.user}> — ${f.wallets.map(short).map((x) => `\`${x}\``).join(", ")}`, m.url]);
+      if (f.kind === "new-account" && live) {
+        await alert(`newticket:${f.user}`, "Ticket: brand-new Discord account", [`<@${f.user}> — account ${f.ageDays} day(s) old, wallet \`${short(w)}\``, m.url]);
+        await closeTicket(m, `Discord accounts must be at least 7 days old to claim (this one is ${f.ageDays} day(s) old).`);
+      }
+    }
+    if (a?.blocked.has(w)) {
+      await alert(`blocked:${w}`, "Ticket: wallet is BLOCKED by the airdrop audit", [`<@${m.author.id}> — \`${short(w)}\``, m.url]);
+      if (live) await closeTicket(m, "This wallet is not eligible (flagged by the anti-farming audit).");
+    }
+    const linked = a?.linked.get(w) ?? [];
+    if (linked.length) await alert(`linked:${w}`, "Ticket: wallet linked to other wallets (shared network/device)", [`<@${m.author.id}> — \`${short(w)}\` linked to ${linked.length} other wallet(s)`, m.url]);
+  }
+}
+
+// ── slash commands (server managers only) ──
+const commands = [
+  new SlashCommandBuilder().setName("leaderboard").setDescription("Refresh the recruitment leaderboard now"),
+  new SlashCommandBuilder().setName("invites").setDescription("Show who a member invited and which count").addUserOption((o) => o.setName("member").setDescription("Inviter").setRequired(true)),
+  new SlashCommandBuilder().setName("flag-alt").setDescription("Mark a member as an alt (their joins and invites never count)").addUserOption((o) => o.setName("member").setDescription("Member").setRequired(true)),
+  new SlashCommandBuilder().setName("unflag-alt").setDescription("Remove an alt flag").addUserOption((o) => o.setName("member").setDescription("Member").setRequired(true)),
+  new SlashCommandBuilder().setName("wallet-check").setDescription("Who posted this wallet in tickets, and is it flagged?").addStringOption((o) => o.setName("wallet").setDescription("Solana address").setRequired(true)),
+  new SlashCommandBuilder().setName("reopen-ticket").setDescription("Reopen a ticket the bot closed (run inside it)").addUserOption((o) => o.setName("member").setDescription("The ticket's member").setRequired(true)),
+  new SlashCommandBuilder().setName("scan-tickets").setDescription("Scan existing ticket channels/threads for wallets (last 100 messages each)"),
+].map((c) => c.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).toJSON());
+
+async function onCommand(i: ChatInputCommandInteraction) {
+  const reply = (content: string) => i.reply({ content: content.slice(0, 1900), ephemeral: true, allowedMentions: { parse: [] } });
+  switch (i.commandName) {
+    case "leaderboard": await refreshLeaderboard(); return reply(lbChannel ? `Leaderboard refreshed in <#${lbChannel.id}>.` : "No invite-leaderboard channel found.");
+    case "invites": {
+      const u = i.options.getUser("member", true);
+      const mine = Object.values(state.joins).filter((j) => j.inviter === u.id);
+      if (!mine.length) return reply(`<@${u.id}> hasn't invited anyone (since the bot started tracking).`);
+      return reply(`<@${u.id}> invited ${mine.length}:\n` + mine.map((j) => `• <@${j.member}> — ${verdict(j, state, EV)}`).join("\n"));
+    }
+    case "flag-alt": case "unflag-alt": {
+      const u = i.options.getUser("member", true);
+      state.alts = i.commandName === "flag-alt" ? [...new Set([...state.alts, u.id])] : state.alts.filter((x) => x !== u.id);
+      save();
+      await refreshLeaderboard();
+      return reply(`${i.commandName === "flag-alt" ? "Flagged" : "Unflagged"} <@${u.id}>${i.commandName === "flag-alt" ? " — their joins and invites no longer count." : "."}`);
+    }
+    case "wallet-check": {
+      const w = i.options.getString("wallet", true).trim();
+      const rec = state.wallets[w];
+      const a = await auditInfo();
+      return reply([
+        `Wallet \`${w}\``,
+        rec ? `Posted in tickets by ${rec.users.map((u) => `<@${u}>`).join(", ")}${rec.links[0] ? `\nFirst: ${rec.links[0]}` : ""}` : "Not seen in tickets.",
+        a ? (a.blocked.has(w) ? "⛔ Blocked by the airdrop audit." : (a.linked.get(w)?.length ? `⚠️ Linked to ${a.linked.get(w)!.length} other wallet(s) on the airdrop site.` : "Airdrop audit: no flags.")) : "Airdrop audit: not configured.",
+      ].join("\n"));
+    }
+    case "reopen-ticket": {
+      const u = i.options.getUser("member", true);
+      const ch: any = i.channel;
+      if (ch?.isThread?.()) { await ch.setArchived(false); await ch.setLocked(false); }
+      else await ch?.permissionOverwrites?.edit(u.id, { SendMessages: null });
+      delete state.alerted[`closed:${ch?.id}`];
+      save();
+      return reply(`Reopened for <@${u.id}>.`);
+    }
+    case "scan-tickets": {
+      await i.deferReply({ ephemeral: true });
+      let channels = 0, found = 0;
+      const g = i.guild!;
+      const targets: any[] = [...g.channels.cache.filter((c: any) => c.isTextBased?.() && isTicketChannel(c.name ?? "")).values()];
+      const threads = await g.channels.fetchActiveThreads().catch(() => null);
+      threads?.threads.forEach((t) => { if (isTicketChannel(t.name) || isTicketChannel(t.parent?.name ?? "")) targets.push(t); });
+      for (const ch of targets) {
+        const msgs = await ch.messages?.fetch({ limit: 100 }).catch(() => null);
+        if (!msgs) continue;
+        channels++;
+        for (const m of [...msgs.values()].reverse()) { const before = Object.keys(state.wallets).length; await scanMessage(m, false); found += Object.keys(state.wallets).length - before; }
+      }
+      return i.editReply(`Scanned ${channels} ticket channel(s)/thread(s); ${found} new wallet(s) recorded. Flags went to the alert webhook.`);
+    }
+  }
+}
+
+// ── wiring ──
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
+
+client.once(Events.ClientReady, async (c) => {
+  console.log(`logged in as ${c.user.tag} in ${c.guilds.cache.size} server(s)`);
+  for (const g of c.guilds.cache.values()) {
+    await snapshotInvites(g);
+    await g.commands.set(commands).catch((e) => console.error("commands", e.message));
+    // anyone who left while the bot was offline
+    const members = await g.members.fetch().catch(() => null);
+    if (members) for (const j of Object.values(state.joins)) if (j.leftAt === undefined && !members.has(j.member)) j.leftAt = Date.now();
+    lbChannel ??= findLeaderboardChannel(g);
+  }
+  save();
+  console.log(lbChannel ? `leaderboard channel: #${lbChannel.name}` : "no invite-leaderboard channel found (set LEADERBOARD_CHANNEL)");
+  await refreshLeaderboard().catch((e) => console.error("leaderboard", e.message));
+  setInterval(() => refreshLeaderboard().catch((e) => console.error("leaderboard", e.message)), 5 * 60_000);
+});
+client.on(Events.InviteCreate, (i) => { const m = inviteUses.get(i.guild!.id); m?.set(i.code, { uses: i.uses ?? 0, inviter: i.inviter?.id ?? null }); });
+client.on(Events.InviteDelete, (i) => { setTimeout(() => inviteUses.get(i.guild!.id)?.delete(i.code), 3000); });
+client.on(Events.GuildMemberAdd, (m) => { onJoin(m).catch((e) => console.error("join", e)); });
+client.on(Events.GuildMemberRemove, onLeave);
+client.on(Events.MessageCreate, (m) => { scanMessage(m).catch((e) => console.error("scan", e)); });
+client.on(Events.InteractionCreate, (i) => { if (i.isChatInputCommand()) onCommand(i).catch((e) => console.error("command", e)); });
+
+client.login(TOKEN);

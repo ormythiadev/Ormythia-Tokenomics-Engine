@@ -1,0 +1,17 @@
+{
+  "name": "ormythia-discord-bot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/bot.ts",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.4",
+    "discord.js": "^14.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^5.9.3"
+  }
+}
