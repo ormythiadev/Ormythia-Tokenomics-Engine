@@ -16,6 +16,7 @@ export interface State {
   alts: string[]; // members flagged as alts by mods (their joins never count)
   wallets: Record<string, { users: string[]; firstSeen: number; links: string[] }>; // wallet → users who posted it in tickets
   leaderboardMessageId?: string;
+  priceMessageId?: string;
   finalPosted?: boolean;
   alerted: Record<string, number>; // de-duplication keys → time
 }

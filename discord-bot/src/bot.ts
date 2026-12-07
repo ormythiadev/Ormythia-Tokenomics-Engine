@@ -6,6 +6,7 @@ import {
   ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Guild, Invite, Message, PermissionFlagsBits, SlashCommandBuilder, TextChannel,
   type ChatInputCommandInteraction, type GuildMember, type PartialGuildMember,
 } from "discord.js";
+import { fetchQuote, fmtPct, fmtPrice, fmtUsd, milestone } from "./price.ts";
 import { DAY_MS, emptyState, firstAlert, isTicketChannel, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, type Flag, type State } from "./rules.ts";
 
 const env = (k: string, d?: string) => { const v = process.env[k] ?? d; if (v === undefined) throw new Error(`${k} is not set`); return v; };
@@ -164,6 +165,52 @@ async function closeTicket(m: Message, reason: string) {
   }
 }
 
+// ── $ORM live price feed: one embed in the tracker channel, edited every minute ──
+const MINT = env("ORM_MINT", "KE2Yu2gjNPRh5637F1KicXZZD8wm49a38CYtKErVSNN");
+let priceChannel: TextChannel | null = null;
+function findPriceChannel(g: Guild): TextChannel | null {
+  const want = process.env.PRICE_CHANNEL;
+  const ch = g.channels.cache.find((c) => c.type === ChannelType.GuildText && (want ? c.id === want || c.name === want : /orm|token/i.test(c.name) && /track|price|chart|feed|ticker/i.test(c.name)));
+  return (ch as TextChannel) ?? null;
+}
+async function refreshPrice() {
+  if (!priceChannel) return;
+  const q = await fetchQuote(MINT).catch(() => null);
+  if (!q) return; // keep the last good message rather than showing an error
+  const ms = milestone(q.marketCap);
+  const up = (q.change.h24 ?? 0) >= 0;
+  const e = new EmbedBuilder()
+    .setColor(up ? 0x5fd07a : 0xe57373)
+    .setTitle(`$ORM  ${fmtPrice(q.priceUsd)}`)
+    .setURL(q.url)
+    .setDescription(`**${fmtPrice(q.priceSol, "")} SOL** · ${q.dex === "pumpfun" ? "Pump.fun bonding curve" : q.dex}`)
+    .addFields(
+      { name: "1h", value: fmtPct(q.change.h1), inline: true },
+      { name: "6h", value: fmtPct(q.change.h6), inline: true },
+      { name: "24h", value: fmtPct(q.change.h24), inline: true },
+      { name: "Market cap", value: fmtUsd(q.marketCap), inline: true },
+      { name: "24h volume", value: fmtUsd(q.volume24h), inline: true },
+      { name: "24h trades", value: `🟢 ${q.buys24h} buys · 🔴 ${q.sells24h} sells`, inline: true },
+      ...(q.liquidityUsd ? [{ name: "Liquidity", value: fmtUsd(q.liquidityUsd), inline: true }] : []),
+      ms.next
+        ? { name: `Next milestone: ${fmtUsd(ms.next.mc)} MC — ${ms.next.label}`, value: `\`${ms.bar}\` ${ms.pct.toFixed(1)}%` }
+        : { name: "Milestones", value: "All Alpha milestones reached! 🎉" },
+      { name: "Links", value: `[Chart](${q.url}) · [Pump.fun](https://pump.fun/coin/${MINT}) · [Eggs](https://ormythia.fun) · [Daily airdrop](https://airdrop.ormythia.fun)` },
+    )
+    .setFooter({ text: `Contract ${MINT} · updates every minute` })
+    .setTimestamp(new Date());
+  try {
+    if (state.priceMessageId) {
+      const msg = await priceChannel.messages.fetch(state.priceMessageId);
+      await msg.edit({ embeds: [e] });
+      return;
+    }
+  } catch { /* deleted — post again */ }
+  const msg = await priceChannel.send({ embeds: [e] });
+  state.priceMessageId = msg.id;
+  save();
+}
+
 // ── ticket scanner ──
 function ticketLike(m: Message) {
   const ch: any = m.channel;
@@ -276,11 +323,15 @@ client.once(Events.ClientReady, async (c) => {
     const members = await g.members.fetch().catch(() => null);
     if (members) for (const j of Object.values(state.joins)) if (j.leftAt === undefined && !members.has(j.member)) j.leftAt = Date.now();
     lbChannel ??= findLeaderboardChannel(g);
+    priceChannel ??= findPriceChannel(g);
   }
   save();
   console.log(lbChannel ? `leaderboard channel: #${lbChannel.name}` : "no invite-leaderboard channel found (set LEADERBOARD_CHANNEL)");
   await refreshLeaderboard().catch((e) => console.error("leaderboard", e.message));
   setInterval(() => refreshLeaderboard().catch((e) => console.error("leaderboard", e.message)), 5 * 60_000);
+  console.log(priceChannel ? `price channel: #${priceChannel.name}` : "no $ORM tracker channel found (set PRICE_CHANNEL)");
+  await refreshPrice().catch((e) => console.error("price", e.message));
+  setInterval(() => refreshPrice().catch((e) => console.error("price", e.message)), 60_000);
 });
 client.on(Events.InviteCreate, (i) => { const m = inviteUses.get(i.guild!.id); m?.set(i.code, { uses: i.uses ?? 0, inviter: i.inviter?.id ?? null }); });
 client.on(Events.InviteDelete, (i) => { setTimeout(() => inviteUses.get(i.guild!.id)?.delete(i.code), 3000); });
