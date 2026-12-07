@@ -12,6 +12,9 @@ import { base58Encode as bs58encode } from "../lib/base58";
 
 const MINT = new PublicKey(ORM_MINT);
 const DECIMALS = 6;
+// Every wallet the team pays airdrops from. The duplicate check scans ALL of them (plus the connected one), so
+// switching wallets can't hide an earlier payment. Add any new payout wallet here.
+const TEAM_SENDERS = ["CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR"];
 const PER_TX = 6; // transfers per transaction (with account creation) — stays under Solana's size limit
 
 interface Row { line: number; wallet: string; amount: number; error?: string; status?: string; sig?: string }
@@ -31,18 +34,28 @@ function parse(text: string, exclude: Set<string>): Row[] {
   }).filter((r): r is Row => !!r);
 }
 
-/** Wallets that already received $ORM from `sender` (scans the sender's recent transactions). */
+/** Wallets that already received $ORM from the team: scans every team payout wallet's history (up to 2,000 txs each). */
 async function alreadyPaidFrom(connection: any, sender: PublicKey): Promise<Map<string, number>> {
   const out = new Map<string, number>();
-  const sigs = (await connection.getSignaturesForAddress(sender, { limit: 400 })).filter((x: any) => !x.err);
-  for (let i = 0; i < sigs.length; i += 8) {
-    const txs = await Promise.all(sigs.slice(i, i + 8).map((x: any) => connection.getParsedTransaction(x.signature, { maxSupportedTransactionVersion: 1 }).catch(() => null)));
-    for (const tx of txs) {
-      if (!tx?.meta) throw new Error("some of your past transactions couldn't be read — the duplicate check is incomplete"); // fail safe
-      const pre = new Map<string, number>((tx.meta.preTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT).map((b: any) => [b.owner, Number(b.uiTokenAmount.uiAmountString)]));
-      for (const b of (tx.meta.postTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT && b.owner !== sender.toBase58())) {
-        const d = Number(b.uiTokenAmount.uiAmountString) - (pre.get(b.owner) ?? 0);
-        if (d > 0) out.set(b.owner, (out.get(b.owner) ?? 0) + d);
+  const senders = [...new Set([...TEAM_SENDERS, sender.toBase58()])];
+  for (const from of senders) {
+    const sigs: any[] = [];
+    let before: string | undefined;
+    for (let page = 0; page < 2; page++) {
+      const p = await connection.getSignaturesForAddress(new PublicKey(from), { limit: 1000, ...(before ? { before } : {}) });
+      sigs.push(...p.filter((x: any) => !x.err));
+      if (p.length < 1000) break;
+      before = p[p.length - 1].signature;
+    }
+    for (let i = 0; i < sigs.length; i += 4) {
+      const txs = await Promise.all(sigs.slice(i, i + 4).map((x: any) => connection.getParsedTransaction(x.signature, { maxSupportedTransactionVersion: 1 }).catch(() => null)));
+      for (const tx of txs) {
+        if (!tx?.meta) throw new Error("some past transactions couldn't be read — the duplicate check is incomplete"); // fail safe
+        const pre = new Map<string, number>((tx.meta.preTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT).map((b: any) => [b.owner, Number(b.uiTokenAmount.uiAmountString)]));
+        for (const b of (tx.meta.postTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT && !senders.includes(b.owner))) {
+          const d = Number(b.uiTokenAmount.uiAmountString) - (pre.get(b.owner) ?? 0);
+          if (d > 0) out.set(b.owner, (out.get(b.owner) ?? 0) + d);
+        }
       }
     }
   }
@@ -103,10 +116,17 @@ export default function BatchSend() {
     if (!publicKey || !signAllTransactions || !rows) return;
     if (balance === null) return setMsg("Your $ORM balance couldn't be read yet — click Review again before sending.");
     if (!dupOk) return setMsg("The duplicate-payment check hasn't passed — click Review again before sending.");
+    if (rows.some((r) => r.status)) return setMsg("This list was already sent once. Click Review again — the duplicate check will skip everyone who got paid.");
     if (total > balance) return setMsg(`Not enough $ORM: sending ${total.toLocaleString()} but the wallet holds ${balance.toLocaleString()}.`);
     if (!confirm(`Send ${total.toLocaleString()} $ORM to ${good.length} wallets from ${publicKey.toBase58().slice(0, 4)}…? Your wallet will ask you to approve ${Math.ceil(good.length / PER_TX)} transaction(s). Token transfers can't be undone.`)) return;
     setBusy(true);
+    setDupOk(false); // one send per review, always
     try {
+      // re-check right before signing: something may have landed since Review
+      setMsg("Re-checking for earlier payments…");
+      const paidNow = await alreadyPaid(publicKey);
+      const late = good.filter((r) => paidNow.has(r.wallet));
+      if (late.length) { late.forEach((r) => { r.error = `already received ${paidNow.get(r.wallet)!.toLocaleString()} $ORM`; }); setRows([...rows]); throw new Error(`${late.length} wallet(s) were paid since Review — they're now skipped. Click Review, then Send.`); }
       const from = getAssociatedTokenAddressSync(MINT, publicKey, false, TOKEN_2022_PROGRAM_ID);
       const batches: Row[][] = [];
       for (let i = 0; i < good.length; i += PER_TX) batches.push(good.slice(i, i + PER_TX));
@@ -154,7 +174,14 @@ export default function BatchSend() {
         if (done.size === signed.length) break;
         const expired = (await connection.getBlockHeight("confirmed")) > lastValidBlockHeight;
         if (expired || round > 60) {
-          signed.forEach((_, i) => { if (!done.has(i)) batches[i].forEach((r) => { r.status = expired ? `not sent in time (expired) — safe to retry${sendErr[i] ? ` [${sendErr[i]}]` : ""}` : "unconfirmed — check Solscan before retrying"; r.sig = all[i]; }); });
+          // last look with full history before calling anything failed (a node can lag behind the chain)
+          await new Promise((r) => setTimeout(r, 5000));
+          const fin = (await connection.getSignatureStatuses(all, { searchTransactionHistory: true })).value;
+          signed.forEach((_, i) => {
+            if (done.has(i)) return;
+            const x = fin[i];
+            batches[i].forEach((r) => { r.sig = all[i]; r.status = x && !x.err ? "sent" : x?.err ? `failed on-chain: ${JSON.stringify(x.err).slice(0, 60)}` : `not confirmed — Review again before retrying${sendErr[i] ? ` [${sendErr[i]}]` : ""}`; });
+          });
           break;
         }
         // re-broadcast the ones still pending

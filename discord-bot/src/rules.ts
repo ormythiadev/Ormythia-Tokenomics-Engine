@@ -29,8 +29,9 @@ export interface Claim {
   link: string;
   at: number;
   accountCreatedAt: number;
-  status: "pending" | "compiled" | "closed";
+  status: "pending" | "compiled" | "closed" | "paid";
   compiledAt?: number;
+  paidAt?: number;
 }
 export const emptyState = (): State => ({ joins: {}, alts: [], wallets: {}, alerted: {}, claims: {}, prompted: [] });
 
@@ -132,10 +133,14 @@ export function claimProblems(c: Claim, s: State, opts: { blocked: Set<string>; 
 }
 
 /** The payout list: one row per eligible pending claim (or every eligible claim if `includeCompiled`). */
-export function compileClaims(s: State, amount: number, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string>; includeCompiled?: boolean }) {
+/** `paid`: wallets that already received $ORM on-chain from the payout wallets — never listed again, whatever the claim status. */
+export function compileClaims(s: State, amount: number, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string>; paid: Map<string, number>; includeCompiled?: boolean }) {
   const pay: Claim[] = [], review: { claim: Claim; problems: ClaimProblem[] }[] = [];
-  const seenWallets = new Set<string>();
+  const seenWallets = new Set<string>(opts.paid.keys());
+  const nowPaid: Claim[] = [];
   for (const c of Object.values(s.claims).sort((a, b) => a.at - b.at)) {
+    if (c.status === "paid") continue;
+    if (opts.paid.has(c.wallet)) { nowPaid.push(c); continue; }
     if (c.status === "compiled" && !opts.includeCompiled) continue;
     const problems = claimProblems(c, s, opts);
     if (seenWallets.has(c.wallet)) problems.push("wallet-shared");
@@ -144,7 +149,7 @@ export function compileClaims(s: State, amount: number, opts: { blocked: Set<str
     pay.push(c);
   }
   const csv = pay.map((c) => `${c.wallet}, ${amount}`).join("\n") + (pay.length ? "\n" : "");
-  return { pay, review, csv, total: pay.length * amount };
+  return { pay, review, csv, total: pay.length * amount, nowPaid };
 }
 
 export const isClaimThread = (name: string, parentName: string) => /claim/i.test(name) || /orm-requests|claim/i.test(parentName);

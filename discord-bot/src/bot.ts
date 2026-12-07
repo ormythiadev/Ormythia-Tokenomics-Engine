@@ -7,6 +7,7 @@ import {
   type ChatInputCommandInteraction, type GuildMember, type PartialGuildMember,
 } from "discord.js";
 import { fetchQuote, fmtPct, fmtPrice, fmtUsd, milestone } from "./price.ts";
+import { paidOnChain } from "./paid.ts";
 import { compileClaims, isClaimThread, DAY_MS, emptyState, firstAlert, isTicketChannel, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, type Flag, type State } from "./rules.ts";
 
 const env = (k: string, d?: string) => { const v = process.env[k] ?? d; if (v === undefined) throw new Error(`${k} is not set`); return v; };
@@ -279,6 +280,12 @@ async function onClaimButton(i: any) {
   return i.showModal(modal);
 }
 
+// on-chain payouts, refreshed in the background every 5 minutes (a claim reply can't wait for the ~30s scan)
+let paidMemo: Map<string, number> | null = null;
+const refreshPaid = () => paidOnChain(MINT).then((m) => { paidMemo = m; }, (e) => console.error("paid scan", e));
+setInterval(refreshPaid, 5 * 60_000);
+refreshPaid();
+
 /** The one set of claim rules, shared by the claim button and the ticket import. Records the claim and alerts on problems. */
 async function evaluateClaim(userId: string, accountCreatedAt: number, w: string, src: { thread: string; link: string; label: string }) {
   const now = Date.now();
@@ -292,6 +299,8 @@ async function evaluateClaim(userId: string, accountCreatedAt: number, w: string
   const other = Object.values(state.claims).find((c) => c.wallet === w && c.user !== userId);
   const flags = recordTicketWallet(state, userId, w, src.link || src.label, now, accountCreatedAt);
   if (other) { record("closed"); await alert(`claimshared:${w}`, "Claim refused: wallet already claimed by another member", [`<@${userId}> tried \`${short(w)}\`, first claimed by <@${other.user}> (${src.label})${where}`]); return { ok: false as const, reason: "wallet already claimed by another member", recorded: true }; }
+  const pc = paidMemo;
+  if (pc?.has(w)) { record("closed"); await alert(`claimpaid:${w}`, "Claim refused: wallet was already paid", [`<@${userId}> — \`${short(w)}\` already received ${pc.get(w)!.toLocaleString()} $ORM (${src.label})${where}`]); return { ok: false as const, reason: "wallet already paid", recorded: true }; }
   const a = await auditInfo();
   if (a?.blocked.has(w)) { record("closed"); await alert(`claimblocked:${w}`, "Claim refused: wallet blocked by the airdrop audit", [`<@${userId}> — \`${short(w)}\` (${src.label})${where}`]); return { ok: false as const, reason: "wallet blocked by anti-farming audit", recorded: true }; }
   record("pending");
@@ -311,6 +320,7 @@ async function onClaimModal(i: any) {
     "flagged alt": "Sorry, this account isn't eligible to claim.",
     "wallet already claimed by another member": "This wallet has already been used for a claim by another member. One claim per person.",
     "wallet blocked by anti-farming audit": "This wallet isn't eligible (flagged by the anti-farming checks).",
+    "wallet already paid": "This wallet has already received its $ORM. One claim per person.",
   };
   return say(msg[r.reason] ?? (r.reason.startsWith("account") ? `Discord accounts must be at least 7 days old to claim (yours: ${r.reason.replace("account ", "")}).` : `You've ${r.reason}. One claim per person.`));
 }
@@ -496,13 +506,17 @@ async function onCommand(i: ChatInputCommandInteraction) {
       const amount = i.options.getInteger("amount") ?? CLAIM_AMOUNT;
       const includeCompiled = i.options.getBoolean("include_compiled") ?? false;
       const a = await auditInfo();
-      const r = compileClaims(state, amount, { blocked: a?.blocked ?? new Set(), linked: a?.linked ?? new Map(), staff: staffIds(), includeCompiled });
+      let paid: Map<string, number>;
+      try { paid = await paidOnChain(MINT); paidMemo = paid; } catch (e) { return i.editReply(`⚠️ Couldn't read past payouts on-chain (${String((e as Error).message).slice(0, 80)}), so no list was built — nobody gets paid twice. Try again in a minute.`); }
+      const r = compileClaims(state, amount, { blocked: a?.blocked ?? new Set(), linked: a?.linked ?? new Map(), staff: staffIds(), paid, includeCompiled });
+      for (const c of r.nowPaid) { c.status = "paid"; c.paidAt = Date.now(); }
       if (!includeCompiled) for (const c of r.pay) { c.status = "compiled"; c.compiledAt = Date.now(); }
       save();
       const files = r.pay.length ? [new AttachmentBuilder(Buffer.from(r.csv), { name: `orm-claims-${new Date().toISOString().slice(0, 10)}.csv` })] : [];
       const review = r.review.slice(0, 25).map((x) => `• <@${x.claim.user}> \`${short(x.claim.wallet)}\` — ${x.problems.join(", ")} (${x.claim.link})`).join("\n");
       return i.editReply({
         content: [
+          `Checked on-chain: ${paid.size} wallet(s) already received $ORM from the payout wallet — never listed again${r.nowPaid.length ? ` (${r.nowPaid.length} claim(s) marked paid now)` : ""}.`,
           `**${r.pay.length} wallet(s) × ${amount.toLocaleString()} $ORM = ${r.total.toLocaleString()} $ORM**${r.pay.length ? " — upload the CSV at https://airdrop.ormythia.fun/batch" : " — nothing new to pay."}`,
           includeCompiled ? "(re-export: claims were not re-marked)" : r.pay.length ? "These claims are now marked as exported, so they won't appear in the next compile." : "",
           r.review.length ? `\n**Needs review (not included): ${r.review.length}**\n${review}${r.review.length > 25 ? `\n…and ${r.review.length - 25} more` : ""}` : "",

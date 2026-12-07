@@ -95,7 +95,7 @@ test("compile claims: one row per eligible claim, problems go to review, no doub
   s.claims.u2 = claim("u2", W[1], { accountCreatedAt: t0 - DAY_MS }); // brand-new account
   s.claims.u3 = claim("u3", W[2]); s.wallets[W[2]] = { users: ["u3", "u9"], firstSeen: t0, links: [] }; // shared wallet
   s.claims.u4 = claim("u4", W[3]);
-  const opts = { blocked: new Set([W[3]]), linked: new Map(), staff: new Set<string>() };
+  const opts = { blocked: new Set([W[3]]), linked: new Map(), staff: new Set<string>(), paid: new Map<string, number>() };
   let r = compileClaims(s, 1000, opts);
   assert.deepEqual(r.pay.map((c) => c.user), ["u1"]);
   assert.equal(r.csv, `${W[0]}, 1000\n`);
@@ -105,4 +105,8 @@ test("compile claims: one row per eligible claim, problems go to review, no doub
   r = compileClaims(s, 1000, opts);
   assert.equal(r.pay.length, 0, "already-compiled claims are not paid twice");
   assert.equal(compileClaims(s, 1000, { ...opts, includeCompiled: true }).pay.length, 1);
+  // paid on-chain → never listed again, even on a re-export
+  const r2 = compileClaims(s, 1000, { ...opts, includeCompiled: true, paid: new Map([[W[0], 1000]]) });
+  assert.equal(r2.pay.length, 0);
+  assert.deepEqual(r2.nowPaid.map((c) => c.user), ["u1"]);
 });
