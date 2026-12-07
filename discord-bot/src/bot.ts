@@ -3,7 +3,7 @@
 // EVENT_START, EVENT_END, AIRDROP_SITE, DATA_DIR.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import {
-  AttachmentBuilder, ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Guild, Invite, Message, PermissionFlagsBits, SlashCommandBuilder, TextChannel,
+  ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle, ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Guild, Invite, Message, PermissionFlagsBits, SlashCommandBuilder, TextChannel,
   type ChatInputCommandInteraction, type GuildMember, type PartialGuildMember,
 } from "discord.js";
 import { fetchQuote, fmtPct, fmtPrice, fmtUsd, milestone } from "./price.ts";
@@ -261,6 +261,56 @@ async function refreshPrice() {
   save();
 }
 
+// ── one-click claims: a button → a wallet pop-up → instant check, private reply (no tickets) ──
+const CLAIM_CH = env("CLAIM_CHANNEL", "1k-orm-requests");
+const claimPanel = () => ({
+  embeds: [new EmbedBuilder().setColor(0xe2b34a).setTitle(`💰 Claim ${CLAIM_AMOUNT.toLocaleString()} $ORM`)
+    .setDescription(`Click the button and paste your **Solana wallet address** — that's it.\n\n• One claim per person: one wallet, one Discord account\n• Your Discord account must be at least 7 days old\n• Claims are checked automatically and paid in batches by the team`)
+    .setFooter({ text: "Only you see your reply. Never share your seed phrase — we only need your public address." })],
+  components: [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId("orm_claim").setStyle(ButtonStyle.Success).setLabel(`Claim ${CLAIM_AMOUNT.toLocaleString()} $ORM`).setEmoji("💰"))],
+});
+
+async function onClaimButton(i: any) {
+  const c = state.claims[i.user.id];
+  if (c) return i.reply({ content: c.status === "closed" ? "Your claim was closed — contact a moderator if this is a mistake." : `You already claimed with \`${short(c.wallet)}\` (${c.status === "compiled" ? "queued for payment" : "pending review"}). One claim per person.`, flags: 64 });
+  const modal = new ModalBuilder().setCustomId("orm_claim_modal").setTitle(`Claim ${CLAIM_AMOUNT.toLocaleString()} $ORM`).addComponents(
+    new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("wallet").setLabel("Your Solana wallet address").setStyle(TextInputStyle.Short).setMinLength(32).setMaxLength(44).setRequired(true).setPlaceholder("e.g. 7xKX…9fQ (public address only)")),
+  );
+  return i.showModal(modal);
+}
+
+async function onClaimModal(i: any) {
+  const raw = String(i.fields.getTextInputValue("wallet") ?? "").trim();
+  const w = walletsIn(raw)[0];
+  const say = (content: string) => i.reply({ content, flags: 64, allowedMentions: { parse: [] } });
+  if (!w || w !== raw) return say("That doesn't look like a Solana wallet address. Copy the public address from your wallet (Phantom, Solflare…) and try again.");
+  const user = i.user, now = Date.now();
+  if (state.claims[user.id]) return say(`You already claimed with \`${short(state.claims[user.id].wallet)}\`. One claim per person.`);
+  const record = (status: "pending" | "closed") => { state.claims[user.id] = { user: user.id, wallet: w, thread: "", link: "", at: now, accountCreatedAt: user.createdTimestamp, status }; save(); };
+  if (state.alts.includes(user.id)) { record("closed"); await alert(`claimalt:${user.id}`, "Claim refused: flagged alt", [`<@${user.id}> — \`${short(w)}\``]); return say("Sorry, this account isn't eligible to claim."); }
+  const ageDays = Math.floor((now - user.createdTimestamp) / DAY_MS);
+  if (now - user.createdTimestamp < 7 * DAY_MS) { record("closed"); await alert(`claimnew:${user.id}`, "Claim refused: brand-new Discord account", [`<@${user.id}> — account ${ageDays} day(s) old, wallet \`${short(w)}\``]); return say(`Discord accounts must be at least 7 days old to claim (yours is ${ageDays} day(s) old).`); }
+  const other = Object.values(state.claims).find((c) => c.wallet === w && c.user !== user.id);
+  const flags = recordTicketWallet(state, user.id, w, "claim button", now, user.createdTimestamp);
+  if (other) { record("closed"); await alert(`claimshared:${w}`, "Claim refused: wallet already claimed by another member", [`<@${user.id}> tried \`${short(w)}\`, first claimed by <@${other.user}>`]); return say("This wallet has already been used for a claim by another member. One claim per person."); }
+  const a = await auditInfo();
+  if (a?.blocked.has(w)) { record("closed"); await alert(`claimblocked:${w}`, "Claim refused: wallet blocked by the airdrop audit", [`<@${user.id}> — \`${short(w)}\``]); return say("This wallet isn't eligible (flagged by the anti-farming checks)."); }
+  record("pending");
+  if ((a?.linked.get(w)?.length ?? 0) > 0) await alert(`claimlinked:${w}`, "Claim needs review: wallet linked to other wallets", [`<@${user.id}> — \`${short(w)}\` (will show under "Needs review" in /compile-claims)`]);
+  for (const f of flags) if (f.kind === "multi-wallet") await alert(`multi:${f.user}:${f.wallets.length}`, "Claim: member has used several wallets", [`<@${f.user}> — ${f.wallets.map(short).join(", ")}`]);
+  return say(`✅ Claim recorded: **${CLAIM_AMOUNT.toLocaleString()} $ORM** to \`${short(w)}\`. The team pays claims in batches — you'll see it in your wallet once your batch is sent.`);
+}
+
+async function postClaimPanel(g: Guild) {
+  const ch = channelNamed(g, CLAIM_CH);
+  if (!ch) return null;
+  const pinned = await ch.messages.fetch({ limit: 20 }).catch(() => null);
+  const mine = pinned?.find((m) => m.author.id === client.user?.id && m.components.length > 0);
+  if (mine) await mine.edit(claimPanel());
+  else await ch.send(claimPanel());
+  return ch;
+}
+
 // ── ticket scanner ──
 function ticketLike(m: Message) {
   const ch: any = m.channel;
@@ -327,6 +377,7 @@ const commands = [
   new SlashCommandBuilder().setName("unflag-alt").setDescription("Remove an alt flag").addUserOption((o) => o.setName("member").setDescription("Member").setRequired(true)),
   new SlashCommandBuilder().setName("wallet-check").setDescription("Who posted this wallet in tickets, and is it flagged?").addStringOption((o) => o.setName("wallet").setDescription("Solana address").setRequired(true)),
   new SlashCommandBuilder().setName("reopen-ticket").setDescription("Reopen a ticket the bot closed (run inside it)").addUserOption((o) => o.setName("member").setDescription("The ticket's member").setRequired(true)),
+  new SlashCommandBuilder().setName("post-claim-panel").setDescription("Post (or refresh) the one-click Claim $ORM button in the claims channel"),
   new SlashCommandBuilder().setName("prompt-claims").setDescription("Ask every open claim thread without a wallet to post one"),
   new SlashCommandBuilder().setName("compile-claims").setDescription("Build the payout CSV (wallet, amount) for the batch sender")
     .addIntegerOption((o) => o.setName("amount").setDescription("$ORM per wallet (default 1000)").setMinValue(1))
@@ -369,6 +420,10 @@ async function onCommand(i: ChatInputCommandInteraction) {
       delete state.alerted[`closed:${ch?.id}`];
       save();
       return reply(`Reopened for <@${u.id}>.`);
+    }
+    case "post-claim-panel": {
+      const ch = await postClaimPanel(i.guild!);
+      return reply(ch ? `Claim button posted in <#${ch.id}>.` : `Couldn't find the claims channel (${CLAIM_CH}).`);
     }
     case "prompt-claims": {
       await i.deferReply({ flags: 64 });
@@ -440,7 +495,11 @@ client.on(Events.GuildCreate, async (g) => {
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`logged in as ${c.user.tag} in ${c.guilds.cache.size} server(s)`);
-  for (const g of c.guilds.cache.values()) await setupGuild(g);
+  for (const g of c.guilds.cache.values()) {
+    await setupGuild(g);
+    const ch = await postClaimPanel(g).catch((e) => (console.error("claim panel", e.message), null));
+    console.log(ch ? `claim button live in #${ch.name}` : `claims channel not found (${CLAIM_CH})`);
+  }
   { const st = staffIds(); const raw = leaderboard(state, EV, 3); console.log(`staff excluded from rankings: ${st.size}; current top raw inviters: ${raw.map((r) => `${r.inviter.slice(-4)}=${r.valid}${st.has(r.inviter) ? " (staff)" : ""}`).join(", ") || "none"}`); }
   console.log(`channels — leaderboard: ${lbChannel ? "#" + lbChannel.name : `MISSING (${LEADERBOARD_CH})`}, price: ${priceChannel ? "#" + priceChannel.name : `MISSING (${PRICE_CH})`}, invites: ${invitesChannel ? "#" + invitesChannel.name : `MISSING (${INVITES_CH})`}`);
   await refreshLeaderboard().catch((e) => console.error("leaderboard", e.message));
@@ -463,9 +522,13 @@ client.on(Events.GuildMemberUpdate, (_o, n) => {
 });
 client.on(Events.ChannelUpdate, () => resolveChannels());
 client.on(Events.ThreadCreate, (t, isNew) => {
-  if (isNew && claimThread(t)) setTimeout(() => promptThread(t).catch((e) => console.error("prompt", e.message)), 4000);
+  if (isNew && claimThread(t) && process.env.PROMPT_TICKETS === "on") setTimeout(() => promptThread(t).catch((e) => console.error("prompt", e.message)), 4000);
 });
 client.on(Events.MessageCreate, (m) => { scanMessage(m).catch((e) => console.error("scan", e)); });
-client.on(Events.InteractionCreate, (i) => { if (i.isChatInputCommand()) onCommand(i).catch((e) => console.error("command", e)); });
+client.on(Events.InteractionCreate, (i) => {
+  if (i.isChatInputCommand()) onCommand(i).catch((e) => console.error("command", e));
+  else if (i.isButton() && i.customId === "orm_claim") onClaimButton(i).catch((e) => console.error("claim button", e));
+  else if (i.isModalSubmit() && i.customId === "orm_claim_modal") onClaimModal(i).catch((e) => console.error("claim modal", e));
+});
 
 client.login(TOKEN);
