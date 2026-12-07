@@ -110,10 +110,14 @@ export default function BatchSend() {
       const from = getAssociatedTokenAddressSync(MINT, publicKey, false, TOKEN_2022_PROGRAM_ID);
       const batches: Row[][] = [];
       for (let i = 0; i < good.length; i += PER_TX) batches.push(good.slice(i, i + PER_TX));
+      const fees = await connection.getRecentPrioritizationFees().catch(() => []);
+      const sorted = fees.map((f) => f.prioritizationFee).sort((a, b) => a - b);
+      const fee = Math.min(2_000_000, Math.max(100_000, sorted[Math.floor(sorted.length * 0.9)] ?? 0)); // ≥ the 90th percentile
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
       const txs = batches.map((b) => {
         const tx = new Transaction({ feePayer: publicKey, recentBlockhash: blockhash });
-        tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 20_000 }));
+        tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 90_000 * b.length + 20_000 }));
+        tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: fee }));
         for (const r of b) {
           const owner = new PublicKey(r.wallet);
           const to = getAssociatedTokenAddressSync(MINT, owner, true, TOKEN_2022_PROGRAM_ID);
@@ -127,8 +131,12 @@ export default function BatchSend() {
       // send EVERY transaction right away (they share one blockhash that's only valid ~1 minute),
       // then confirm them together, re-broadcasting until each confirms or the blockhash expires
       const raws = signed.map((tx) => tx.serialize());
-      const sigs: (string | null)[] = [];
-      for (const raw of raws) { sigs.push(await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null)); await new Promise((r) => setTimeout(r, 300)); }
+      // dry-run the first one so a broken transaction stops here with a real error instead of silently expiring
+      const sim = await connection.simulateTransaction(signed[0]);
+      if (sim.value.err) throw new Error(`test run failed: ${JSON.stringify(sim.value.err)} ${(sim.value.logs ?? []).slice(-2).join(" | ")}`);
+      const sendErr: (string | null)[] = [];
+      for (const raw of raws) { sendErr.push(await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 5 }).then(() => null, (e) => String(e?.message ?? e).slice(0, 80))); await new Promise((r) => setTimeout(r, 300)); }
+      if (sendErr.every(Boolean)) throw new Error(`the node refused every transaction: ${sendErr[0]}`);
       const sigOf = (tx: Transaction) => bs58encode(tx.signature!);
       const all = signed.map(sigOf);
       const done = new Set<number>();
@@ -146,13 +154,12 @@ export default function BatchSend() {
         if (done.size === signed.length) break;
         const expired = (await connection.getBlockHeight("confirmed")) > lastValidBlockHeight;
         if (expired || round > 60) {
-          signed.forEach((_, i) => { if (!done.has(i)) batches[i].forEach((r) => { r.status = expired ? "not sent in time (expired) — safe to retry" : "unconfirmed — check Solscan before retrying"; r.sig = all[i]; }); });
+          signed.forEach((_, i) => { if (!done.has(i)) batches[i].forEach((r) => { r.status = expired ? `not sent in time (expired) — safe to retry${sendErr[i] ? ` [${sendErr[i]}]` : ""}` : "unconfirmed — check Solscan before retrying"; r.sig = all[i]; }); });
           break;
         }
         // re-broadcast the ones still pending
-        for (const [i, raw] of raws.entries()) if (!done.has(i)) { await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null); await new Promise((r) => setTimeout(r, 250)); }
+        for (const [i, raw] of raws.entries()) if (!done.has(i)) { await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 5 }).catch(() => null); await new Promise((r) => setTimeout(r, 250)); }
       }
-      void sigs;
       setRows([...rows]);
       const failed = good.filter((r) => r.status !== "sent").length;
       setMsg(failed ? `Done with ${failed} failed — download the log, fix and re-send only those lines.` : `Done: ${good.length} wallets paid.`);

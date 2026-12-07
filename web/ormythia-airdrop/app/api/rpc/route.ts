@@ -24,6 +24,14 @@ export async function POST(req: Request) {
   try { body = JSON.parse(text); } catch { return NextResponse.json({ error: "bad json" }, { status: 400 }); }
   const calls = Array.isArray(body) ? body : [body];
   if (calls.length > 20 || calls.some((c) => !ALLOWED.has(c?.method))) return NextResponse.json({ error: "method not allowed" }, { status: 403 });
-  const r = await fetch(UPSTREAM, { method: "POST", headers: { "content-type": "application/json" }, body: text, cache: "no-store" });
-  return new NextResponse(await r.text(), { status: r.status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  // retry rate limits / empty bodies a few times so the page never gets an unparseable reply
+  let status = 502, out = "";
+  for (let k = 0; k < 4; k++) {
+    const r = await fetch(UPSTREAM, { method: "POST", headers: { "content-type": "application/json" }, body: text, cache: "no-store" }).catch(() => null);
+    status = r?.status ?? 502; out = r ? await r.text() : "";
+    if (r && status !== 429 && status < 500 && out) break;
+    await new Promise((res) => setTimeout(res, 400 * (k + 1)));
+  }
+  if (!out) out = JSON.stringify({ jsonrpc: "2.0", id: Array.isArray(body) ? null : body.id ?? null, error: { code: -32000, message: `upstream ${status}` } });
+  return new NextResponse(out, { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
