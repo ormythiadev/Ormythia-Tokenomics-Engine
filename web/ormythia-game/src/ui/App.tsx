@@ -6,6 +6,7 @@ import { ownedEggs, type OwnedEgg } from "../game/chain.ts";
 import { composeOrmythian, ormName, previewOrmythian, rollFromSeed, type Ormythian } from "../game/roll.ts";
 import { Creature } from "../render/Creature.tsx";
 import { RigEditor } from "./RigEditor.tsx";
+import { Posters } from "./Poster.tsx";
 import { ComposeSnaps, ExportCards, Promo, SampleSnaps } from "./Promo.tsx";
 
 const RPC_URL = import.meta.env.VITE_SOLANA_RPC_URL ?? "https://api.mainnet-beta.solana.com";
@@ -47,6 +48,7 @@ function Samples() {
 export function App() {
   const q = new URLSearchParams(location.search);
   if (q.has("rig")) return <RigEditor />;
+  if (q.has("poster")) return <Posters />;
   if (q.has("promo")) return <Promo />;
   if (q.has("samples")) return <Samples />;
   if (q.has("snap")) return <SampleSnaps />;

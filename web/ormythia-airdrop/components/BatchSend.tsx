@@ -1,0 +1,149 @@
+"use client";
+// Batch $ORM sender: paste "wallet, amount" lines → validate, de-duplicate, review totals → the connected wallet
+// approves every transaction itself (nothing is ever signed or held by the site). Recipients without an ORM
+// account get one created (paid by the sender, ~0.002 SOL each). Results can be downloaded as CSV.
+import { useMemo, useState } from "react";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
+import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
+import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
+import { ORM_MINT } from "../lib/airdropDay";
+
+const MINT = new PublicKey(ORM_MINT);
+const DECIMALS = 6;
+const PER_TX = 6; // transfers per transaction (with account creation) — stays under Solana's size limit
+
+interface Row { line: number; wallet: string; amount: number; error?: string; status?: string; sig?: string }
+
+function parse(text: string, exclude: Set<string>): Row[] {
+  const seen = new Map<string, number>();
+  return text.split(/\r?\n/).map((raw, i) => {
+    const [w, a] = raw.split(/[,\s\t;]+/).filter(Boolean);
+    if (!w) return null;
+    const row: Row = { line: i + 1, wallet: w, amount: Number(a) };
+    try { new PublicKey(w); } catch { row.error = "not a valid Solana address"; }
+    if (!row.error && !(row.amount > 0)) row.error = "amount missing or not a positive number";
+    if (!row.error && exclude.has(w)) row.error = "on your exclude / blocked list";
+    if (!row.error && seen.has(w)) row.error = `duplicate of line ${seen.get(w)}`;
+    if (!row.error) seen.set(w, i + 1);
+    return row;
+  }).filter((r): r is Row => !!r);
+}
+
+export default function BatchSend() {
+  const { connection } = useConnection();
+  const { publicKey, signAllTransactions } = useWallet();
+  const [text, setText] = useState("");
+  const [excl, setExcl] = useState("");
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [balance, setBalance] = useState<number | null>(null);
+
+  const exclude = useMemo(() => new Set(excl.split(/[\s,;]+/).filter(Boolean)), [excl]);
+  const good = (rows ?? []).filter((r) => !r.error);
+  const total = good.reduce((a, r) => a + r.amount, 0);
+
+  const review = async () => {
+    const r = parse(text, exclude);
+    if (publicKey) for (const x of r) if (!x.error && x.wallet === publicKey.toBase58()) x.error = "this is your own wallet";
+    setRows(r);
+    setMsg("");
+    if (publicKey) {
+      const b = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(MINT, publicKey, false, TOKEN_2022_PROGRAM_ID)).catch(() => null);
+      setBalance(b ? Number(b.value.uiAmountString) : 0);
+    }
+  };
+
+  const send = async () => {
+    if (!publicKey || !signAllTransactions || !rows) return;
+    if (balance !== null && total > balance) return setMsg(`Not enough $ORM: sending ${total.toLocaleString()} but the wallet holds ${balance.toLocaleString()}.`);
+    if (!confirm(`Send ${total.toLocaleString()} $ORM to ${good.length} wallets from ${publicKey.toBase58().slice(0, 4)}…? Your wallet will ask you to approve ${Math.ceil(good.length / PER_TX)} transaction(s). Token transfers can't be undone.`)) return;
+    setBusy(true);
+    try {
+      const from = getAssociatedTokenAddressSync(MINT, publicKey, false, TOKEN_2022_PROGRAM_ID);
+      const batches: Row[][] = [];
+      for (let i = 0; i < good.length; i += PER_TX) batches.push(good.slice(i, i + PER_TX));
+      const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+      const txs = batches.map((b) => {
+        const tx = new Transaction({ feePayer: publicKey, recentBlockhash: blockhash });
+        tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 20_000 }));
+        for (const r of b) {
+          const owner = new PublicKey(r.wallet);
+          const to = getAssociatedTokenAddressSync(MINT, owner, true, TOKEN_2022_PROGRAM_ID);
+          tx.add(createAssociatedTokenAccountIdempotentInstruction(publicKey, to, owner, MINT, TOKEN_2022_PROGRAM_ID));
+          tx.add(createTransferCheckedInstruction(from, MINT, to, publicKey, BigInt(Math.round(r.amount * 10 ** DECIMALS)), DECIMALS, [], TOKEN_2022_PROGRAM_ID));
+        }
+        return tx;
+      });
+      setMsg(`Approve ${txs.length} transaction(s) in your wallet…`);
+      const signed = await signAllTransactions(txs);
+      for (const [i, tx] of signed.entries()) {
+        const b = batches[i];
+        try {
+          const sig = await connection.sendRawTransaction(tx.serialize(), { maxRetries: 5 });
+          await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+          b.forEach((r) => { r.status = "sent"; r.sig = sig; });
+        } catch (e) {
+          b.forEach((r) => { r.status = `failed: ${String((e as Error).message).slice(0, 80)}`; });
+        }
+        setRows([...rows]);
+        setMsg(`Sent ${i + 1}/${signed.length} transactions…`);
+      }
+      const failed = good.filter((r) => r.status !== "sent").length;
+      setMsg(failed ? `Done with ${failed} failed — download the log, fix and re-send only those lines.` : `Done: ${good.length} wallets paid.`);
+    } catch (e) {
+      setMsg(`Cancelled or failed: ${String((e as Error).message).slice(0, 160)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const download = () => {
+    const csv = ["line,wallet,amount,status,signature", ...(rows ?? []).map((r) => [r.line, r.wallet, r.amount, r.error ? `skipped: ${r.error}` : r.status ?? "not sent", r.sig ?? ""].join(","))].join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    a.download = `orm-batch-${new Date().toISOString().slice(0, 19).replace(/:/g, "")}.csv`;
+    a.click();
+  };
+
+  return (
+    <div style={{ maxWidth: 860, margin: "0 auto", padding: 20 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h2 style={{ fontFamily: "Cinzel, serif", color: "#f6e2a8" }}>Batch $ORM sender</h2>
+        <WalletMultiButton />
+      </div>
+      <p style={{ opacity: 0.8 }}>One recipient per line: <code>wallet, amount</code> (amount in whole $ORM). Duplicates, bad addresses and excluded wallets are skipped automatically.</p>
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={10} placeholder={"7xKX…9fQ, 5000\nCmFD…wABwVL, 2500"} style={{ width: "100%", fontFamily: "monospace", background: "#10233f", color: "#f6e2a8", border: "1px solid #e2b34a", borderRadius: 8, padding: 10 }} />
+      <details style={{ margin: "8px 0" }}>
+        <summary>Exclude list (optional) — e.g. wallets blocked by the farming audit</summary>
+        <textarea value={excl} onChange={(e) => setExcl(e.target.value)} rows={3} style={{ width: "100%", fontFamily: "monospace", background: "#10233f", color: "#f6e2a8", border: "1px solid #555", borderRadius: 8, padding: 10 }} />
+      </details>
+      <div style={{ display: "flex", gap: 10, margin: "10px 0" }}>
+        <button onClick={review} disabled={busy}>Review</button>
+        {rows && <button onClick={send} disabled={busy || !publicKey || good.length === 0}>{publicKey ? `Send ${total.toLocaleString()} $ORM to ${good.length} wallets` : "Connect wallet to send"}</button>}
+        {rows && <button onClick={download}>Download log (CSV)</button>}
+      </div>
+      {msg && <p style={{ color: "#f6e2a8" }}>{msg}</p>}
+      {rows && (
+        <>
+          <p>{good.length} to pay · {rows.length - good.length} skipped · total {total.toLocaleString()} $ORM{balance !== null ? ` · your balance ${balance.toLocaleString()} $ORM` : ""} · ~{(good.length * 0.0021).toFixed(3)} SOL max for new accounts + fees</p>
+          <table style={{ width: "100%", fontSize: 13, borderCollapse: "collapse" }}>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.line} style={{ borderBottom: "1px solid #223" }}>
+                  <td style={{ opacity: 0.6 }}>{r.line}</td>
+                  <td style={{ fontFamily: "monospace" }}>{r.wallet.slice(0, 6)}…{r.wallet.slice(-6)}</td>
+                  <td>{Number.isFinite(r.amount) ? r.amount.toLocaleString() : "—"}</td>
+                  <td style={{ color: r.error ? "#e57373" : r.status === "sent" ? "#5fd07a" : r.status ? "#e57373" : "#aaa" }}>
+                    {r.error ? `skip: ${r.error}` : r.status === "sent" ? <a href={`https://solscan.io/tx/${r.sig}`} target="_blank" rel="noreferrer">sent ↗</a> : r.status ?? "ready"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </div>
+  );
+}
