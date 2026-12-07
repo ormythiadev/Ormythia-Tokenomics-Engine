@@ -279,26 +279,75 @@ async function onClaimButton(i: any) {
   return i.showModal(modal);
 }
 
+/** The one set of claim rules, shared by the claim button and the ticket import. Records the claim and alerts on problems. */
+async function evaluateClaim(userId: string, accountCreatedAt: number, w: string, src: { thread: string; link: string; label: string }) {
+  const now = Date.now();
+  const existing = state.claims[userId];
+  if (existing) return { ok: false as const, reason: existing.wallet === w ? "already claimed" : `already claimed with ${short(existing.wallet)}`, recorded: false };
+  const record = (status: "pending" | "closed") => { state.claims[userId] = { user: userId, wallet: w, thread: src.thread, link: src.link, at: now, accountCreatedAt, status }; save(); };
+  const where = src.link ? ` · ${src.link}` : "";
+  if (state.alts.includes(userId)) { record("closed"); await alert(`claimalt:${userId}`, "Claim refused: flagged alt", [`<@${userId}> — \`${short(w)}\` (${src.label})${where}`]); return { ok: false as const, reason: "flagged alt", recorded: true }; }
+  const ageDays = Math.floor((now - accountCreatedAt) / DAY_MS);
+  if (now - accountCreatedAt < 7 * DAY_MS) { record("closed"); await alert(`claimnew:${userId}`, "Claim refused: brand-new Discord account", [`<@${userId}> — account ${ageDays} day(s) old, wallet \`${short(w)}\` (${src.label})${where}`]); return { ok: false as const, reason: `account ${ageDays} day(s) old`, recorded: true }; }
+  const other = Object.values(state.claims).find((c) => c.wallet === w && c.user !== userId);
+  const flags = recordTicketWallet(state, userId, w, src.link || src.label, now, accountCreatedAt);
+  if (other) { record("closed"); await alert(`claimshared:${w}`, "Claim refused: wallet already claimed by another member", [`<@${userId}> tried \`${short(w)}\`, first claimed by <@${other.user}> (${src.label})${where}`]); return { ok: false as const, reason: "wallet already claimed by another member", recorded: true }; }
+  const a = await auditInfo();
+  if (a?.blocked.has(w)) { record("closed"); await alert(`claimblocked:${w}`, "Claim refused: wallet blocked by the airdrop audit", [`<@${userId}> — \`${short(w)}\` (${src.label})${where}`]); return { ok: false as const, reason: "wallet blocked by anti-farming audit", recorded: true }; }
+  record("pending");
+  if ((a?.linked.get(w)?.length ?? 0) > 0) await alert(`claimlinked:${w}`, "Claim needs review: wallet linked to other wallets", [`<@${userId}> — \`${short(w)}\` (shows under "Needs review" in /compile-claims)${where}`]);
+  for (const f of flags) if (f.kind === "multi-wallet") await alert(`multi:${f.user}:${f.wallets.length}`, "Claim: member has used several wallets", [`<@${f.user}> — ${f.wallets.map(short).join(", ")}`]);
+  return { ok: true as const, reason: "", recorded: true };
+}
+
 async function onClaimModal(i: any) {
   const raw = String(i.fields.getTextInputValue("wallet") ?? "").trim();
   const w = walletsIn(raw)[0];
   const say = (content: string) => i.reply({ content, flags: 64, allowedMentions: { parse: [] } });
   if (!w || w !== raw) return say("That doesn't look like a Solana wallet address. Copy the public address from your wallet (Phantom, Solflare…) and try again.");
-  const user = i.user, now = Date.now();
-  if (state.claims[user.id]) return say(`You already claimed with \`${short(state.claims[user.id].wallet)}\`. One claim per person.`);
-  const record = (status: "pending" | "closed") => { state.claims[user.id] = { user: user.id, wallet: w, thread: "", link: "", at: now, accountCreatedAt: user.createdTimestamp, status }; save(); };
-  if (state.alts.includes(user.id)) { record("closed"); await alert(`claimalt:${user.id}`, "Claim refused: flagged alt", [`<@${user.id}> — \`${short(w)}\``]); return say("Sorry, this account isn't eligible to claim."); }
-  const ageDays = Math.floor((now - user.createdTimestamp) / DAY_MS);
-  if (now - user.createdTimestamp < 7 * DAY_MS) { record("closed"); await alert(`claimnew:${user.id}`, "Claim refused: brand-new Discord account", [`<@${user.id}> — account ${ageDays} day(s) old, wallet \`${short(w)}\``]); return say(`Discord accounts must be at least 7 days old to claim (yours is ${ageDays} day(s) old).`); }
-  const other = Object.values(state.claims).find((c) => c.wallet === w && c.user !== user.id);
-  const flags = recordTicketWallet(state, user.id, w, "claim button", now, user.createdTimestamp);
-  if (other) { record("closed"); await alert(`claimshared:${w}`, "Claim refused: wallet already claimed by another member", [`<@${user.id}> tried \`${short(w)}\`, first claimed by <@${other.user}>`]); return say("This wallet has already been used for a claim by another member. One claim per person."); }
-  const a = await auditInfo();
-  if (a?.blocked.has(w)) { record("closed"); await alert(`claimblocked:${w}`, "Claim refused: wallet blocked by the airdrop audit", [`<@${user.id}> — \`${short(w)}\``]); return say("This wallet isn't eligible (flagged by the anti-farming checks)."); }
-  record("pending");
-  if ((a?.linked.get(w)?.length ?? 0) > 0) await alert(`claimlinked:${w}`, "Claim needs review: wallet linked to other wallets", [`<@${user.id}> — \`${short(w)}\` (will show under "Needs review" in /compile-claims)`]);
-  for (const f of flags) if (f.kind === "multi-wallet") await alert(`multi:${f.user}:${f.wallets.length}`, "Claim: member has used several wallets", [`<@${f.user}> — ${f.wallets.map(short).join(", ")}`]);
-  return say(`✅ Claim recorded: **${CLAIM_AMOUNT.toLocaleString()} $ORM** to \`${short(w)}\`. The team pays claims in batches — you'll see it in your wallet once your batch is sent.`);
+  const r = await evaluateClaim(i.user.id, i.user.createdTimestamp, w, { thread: "", link: "", label: "claim button" });
+  if (r.ok) return say(`✅ Claim recorded: **${CLAIM_AMOUNT.toLocaleString()} $ORM** to \`${short(w)}\`. The team pays claims in batches — you'll see it in your wallet once your batch is sent.`);
+  const msg: Record<string, string> = {
+    "flagged alt": "Sorry, this account isn't eligible to claim.",
+    "wallet already claimed by another member": "This wallet has already been used for a claim by another member. One claim per person.",
+    "wallet blocked by anti-farming audit": "This wallet isn't eligible (flagged by the anti-farming checks).",
+  };
+  return say(msg[r.reason] ?? (r.reason.startsWith("account") ? `Discord accounts must be at least 7 days old to claim (yours: ${r.reason.replace("account ", "")}).` : `You've ${r.reason}. One claim per person.`));
+}
+
+/** Discord account creation time, from the user id (snowflake) — no API call needed. */
+const createdAt = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
+
+/** Imports claims from BuildMyDc "New Application" cards (Created by + Wallet Address) in claim threads. Silent: posts nothing in threads. */
+async function importTicketClaims(g: Guild) {
+  const parents = g.channels.cache.filter((c) => c.type === ChannelType.GuildText && norm(c.name).includes(norm(CLAIM_CH)));
+  const threads: any[] = [...(await g.channels.fetchActiveThreads()).threads.values()];
+  for (const p of parents.values()) {
+    let before: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const arch = await (p as TextChannel).threads.fetchArchived({ limit: 100, ...(before ? { before } : {}) }).catch(() => null);
+      if (!arch?.threads.size) break;
+      threads.push(...arch.threads.values());
+      if (!arch.hasMore) break;
+      before = arch.threads.last()?.id;
+    }
+  }
+  const out = { threads: 0, imported: 0, refused: [] as string[], skipped: 0, noCard: 0 };
+  for (const t of threads) {
+    if (!claimThread(t)) continue;
+    out.threads++;
+    const msgs = await t.messages.fetch({ limit: 50 }).catch(() => null);
+    const card = msgs && [...msgs.values()].map((m: Message) => m.embeds.find((e) => e.fields.some((f) => /wallet/i.test(f.name)))).find(Boolean);
+    const userId = card?.fields.find((f: { name: string; value: string }) => /created by|user|member/i.test(f.name))?.value.match(/\d{17,20}/)?.[0];
+    const w = card ? walletsIn(card.fields.find((f: { name: string; value: string }) => /wallet/i.test(f.name))!.value)[0] : undefined;
+    if (!card || !userId || !w) { out.noCard++; continue; }
+    const link = `https://discord.com/channels/${g.id}/${t.id}`;
+    const r = await evaluateClaim(userId, createdAt(userId), w, { thread: t.id, link, label: "ticket import" });
+    if (r.ok) out.imported++;
+    else if (!r.recorded) out.skipped++;
+    else out.refused.push(`<@${userId}> \`${short(w)}\` — ${r.reason}`);
+  }
+  return out;
 }
 
 async function postClaimPanel(g: Guild) {
@@ -377,6 +426,7 @@ const commands = [
   new SlashCommandBuilder().setName("unflag-alt").setDescription("Remove an alt flag").addUserOption((o) => o.setName("member").setDescription("Member").setRequired(true)),
   new SlashCommandBuilder().setName("wallet-check").setDescription("Who posted this wallet in tickets, and is it flagged?").addStringOption((o) => o.setName("wallet").setDescription("Solana address").setRequired(true)),
   new SlashCommandBuilder().setName("reopen-ticket").setDescription("Reopen a ticket the bot closed (run inside it)").addUserOption((o) => o.setName("member").setDescription("The ticket's member").setRequired(true)),
+  new SlashCommandBuilder().setName("import-ticket-claims").setDescription("Add wallets from the old claim tickets' application cards to the claims list (silent)"),
   new SlashCommandBuilder().setName("post-claim-panel").setDescription("Post (or refresh) the one-click Claim $ORM button in the claims channel"),
   new SlashCommandBuilder().setName("prompt-claims").setDescription("Ask every open claim thread without a wallet to post one"),
   new SlashCommandBuilder().setName("compile-claims").setDescription("Build the payout CSV (wallet, amount) for the batch sender")
@@ -420,6 +470,15 @@ async function onCommand(i: ChatInputCommandInteraction) {
       delete state.alerted[`closed:${ch?.id}`];
       save();
       return reply(`Reopened for <@${u.id}>.`);
+    }
+    case "import-ticket-claims": {
+      await i.deferReply({ flags: 64 });
+      const r = await importTicketClaims(i.guild!);
+      return i.editReply({ content: [
+        `Checked ${r.threads} claim ticket(s): **${r.imported} imported** as pending claims, ${r.refused.length} refused, ${r.skipped} already claimed, ${r.noCard} without an application card.`,
+        r.refused.length ? `\nRefused:\n${r.refused.slice(0, 20).join("\n")}${r.refused.length > 20 ? `\n…and ${r.refused.length - 20} more` : ""}` : "",
+        "\nRun /compile-claims to build the payout CSV.",
+      ].join("\n").slice(0, 1900), allowedMentions: { parse: [] } });
     }
     case "post-claim-panel": {
       const ch = await postClaimPanel(i.guild!);
@@ -499,6 +558,10 @@ client.once(Events.ClientReady, async (c) => {
     await setupGuild(g);
     const ch = await postClaimPanel(g).catch((e) => (console.error("claim panel", e.message), null));
     console.log(ch ? `claim button live in #${ch.name}` : `claims channel not found (${CLAIM_CH})`);
+    if (process.env.IMPORT_TICKETS_ON_START !== "off") {
+      const r = await importTicketClaims(g).catch((e) => (console.error("import", e.message), null));
+      if (r) console.log(`ticket import: ${r.threads} threads, ${r.imported} imported, ${r.refused.length} refused, ${r.skipped} already claimed, ${r.noCard} without a card${r.refused.length ? " | refused: " + r.refused.map((x) => x.replace(/<@(\d+)>/, (_m, id) => id.slice(-4))).join("; ") : ""}`);
+    }
   }
   { const st = staffIds(); const raw = leaderboard(state, EV, 3); console.log(`staff excluded from rankings: ${st.size}; current top raw inviters: ${raw.map((r) => `${r.inviter.slice(-4)}=${r.valid}${st.has(r.inviter) ? " (staff)" : ""}`).join(", ") || "none"}`); }
   console.log(`channels — leaderboard: ${lbChannel ? "#" + lbChannel.name : `MISSING (${LEADERBOARD_CH})`}, price: ${priceChannel ? "#" + priceChannel.name : `MISSING (${PRICE_CH})`}, invites: ${invitesChannel ? "#" + invitesChannel.name : `MISSING (${INVITES_CH})`}`);
