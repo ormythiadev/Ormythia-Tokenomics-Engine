@@ -31,6 +31,24 @@ function parse(text: string, exclude: Set<string>): Row[] {
   }).filter((r): r is Row => !!r);
 }
 
+/** Wallets that already received $ORM from `sender` (scans the sender's recent transactions). */
+async function alreadyPaidFrom(connection: any, sender: PublicKey): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const sigs = (await connection.getSignaturesForAddress(sender, { limit: 400 })).filter((x: any) => !x.err);
+  for (let i = 0; i < sigs.length; i += 8) {
+    const txs = await Promise.all(sigs.slice(i, i + 8).map((x: any) => connection.getParsedTransaction(x.signature, { maxSupportedTransactionVersion: 1 }).catch(() => null)));
+    for (const tx of txs) {
+      if (!tx?.meta) continue;
+      const pre = new Map<string, number>((tx.meta.preTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT).map((b: any) => [b.owner, Number(b.uiTokenAmount.uiAmountString)]));
+      for (const b of (tx.meta.postTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT && b.owner !== sender.toBase58())) {
+        const d = Number(b.uiTokenAmount.uiAmountString) - (pre.get(b.owner) ?? 0);
+        if (d > 0) out.set(b.owner, (out.get(b.owner) ?? 0) + d);
+      }
+    }
+  }
+  return out;
+}
+
 export default function BatchSend() {
   const { connection } = useConnection();
   const { publicKey, signAllTransactions } = useWallet();
@@ -42,6 +60,7 @@ export default function BatchSend() {
   const [balance, setBalance] = useState<number | null>(null);
   const [balanceErr, setBalanceErr] = useState("");
 
+  const alreadyPaid = (pk: PublicKey) => alreadyPaidFrom(connection, pk);
   const exclude = useMemo(() => new Set(excl.split(/[\s,;]+/).filter(Boolean)), [excl]);
   const good = (rows ?? []).filter((r) => !r.error);
   const total = good.reduce((a, r) => a + r.amount, 0);
@@ -49,6 +68,17 @@ export default function BatchSend() {
   const review = async () => {
     const r = parse(text, exclude);
     if (publicKey) for (const x of r) if (!x.error && x.wallet === publicKey.toBase58()) x.error = "this is your own wallet";
+    if (publicKey) {
+      // never pay twice: skip anyone who already received $ORM from this wallet in its recent history
+      setMsg("Checking your recent transfers so nobody is paid twice…");
+      try {
+        const paid = await alreadyPaid(publicKey);
+        for (const x of r) if (!x.error && paid.has(x.wallet)) x.error = `already received ${paid.get(x.wallet)!.toLocaleString()} $ORM from you`;
+        setMsg(`Checked your last ${paid.size ? "transfers" : "transactions"} — ${r.filter((x) => x.error?.startsWith("already")).length} already-paid wallet(s) skipped.`);
+      } catch (e) {
+        setMsg(`⚠️ Couldn't check for earlier payments (${String((e as Error).message).slice(0, 60)}). Only send a list you know is unpaid.`);
+      }
+    }
     setRows(r);
     setMsg("");
     if (publicKey) {
@@ -91,7 +121,8 @@ export default function BatchSend() {
       // send EVERY transaction right away (they share one blockhash that's only valid ~1 minute),
       // then confirm them together, re-broadcasting until each confirms or the blockhash expires
       const raws = signed.map((tx) => tx.serialize());
-      const sigs: (string | null)[] = await Promise.all(raws.map((raw) => connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null)));
+      const sigs: (string | null)[] = [];
+      for (const raw of raws) { sigs.push(await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null)); await new Promise((r) => setTimeout(r, 300)); }
       const sigOf = (tx: Transaction) => bs58encode(tx.signature!);
       const all = signed.map(sigOf);
       const done = new Set<number>();
@@ -113,7 +144,7 @@ export default function BatchSend() {
           break;
         }
         // re-broadcast the ones still pending
-        await Promise.all(raws.map((raw, i) => (done.has(i) ? null : connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null))));
+        for (const [i, raw] of raws.entries()) if (!done.has(i)) { await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => null); await new Promise((r) => setTimeout(r, 250)); }
       }
       void sigs;
       setRows([...rows]);

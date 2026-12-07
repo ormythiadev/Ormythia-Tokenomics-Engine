@@ -11,6 +11,7 @@ const ALLOWED = new Set([
   "getLatestBlockhash", "getBalance", "getTokenAccountBalance", "getTokenAccountsByOwner", "getAccountInfo", "getMultipleAccounts",
   "sendTransaction", "simulateTransaction", "getSignatureStatuses", "getBlockHeight", "getSlot", "isBlockhashValid",
   "getMinimumBalanceForRentExemption", "getFeeForMessage", "getRecentPrioritizationFees", "getEpochInfo", "getGenesisHash", "getVersion",
+  "getSignaturesForAddress", "getTransaction",
 ]);
 const SITE = /^https:\/\/(airdrop\.ormythia\.fun|ormythia-airdrop[a-z0-9-]*\.vercel\.app)$|^http:\/\/localhost(:\d+)?$/;
 
