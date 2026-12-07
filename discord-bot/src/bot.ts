@@ -79,6 +79,14 @@ async function onJoin(member: GuildMember) {
   save();
   const j = state.joins[member.id];
   const v = verdict(j, state, EV);
+  const why: Record<string, string> = {
+    "too-new": `account ${Math.floor((j.joinedAt - j.accountCreatedAt) / DAY_MS)} day(s) old (needs 7+)`, alt: "flagged alt", self: "own invite",
+    "outside-window": "outside the event dates", "unknown-inviter": "invite link not tracked (vanity/expired)", left: "left",
+  };
+  await invitesChannel?.send({
+    content: `👋 <@${member.id}> joined${inviter ? ` — invited by <@${inviter}>` : ""} · ${v === "valid" ? "✅ counts for the Recruitment Event" : `❌ not counted (${why[v]})`}`,
+    allowedMentions: { parse: [] },
+  }).catch((e) => console.error("invites channel", e.message));
   if (v === "too-new" && inviter)
     await alert(`newacct:${member.id}`, "Recruitment: brand-new account joined (not counted)", [
       `<@${member.id}> — account ${Math.floor((j.joinedAt - j.accountCreatedAt) / DAY_MS)} day(s) old, invited by <@${inviter}>`,
@@ -91,16 +99,29 @@ async function onJoin(member: GuildMember) {
 
 function onLeave(member: GuildMember | PartialGuildMember) {
   const j = state.joins[member.id];
-  if (j && j.leftAt === undefined) { j.leftAt = Date.now(); save(); }
+  if (j && j.leftAt === undefined) {
+    j.leftAt = Date.now();
+    save();
+    if (j.inviter && j.joinedAt >= EV.start)
+      invitesChannel?.send({ content: `📤 <@${member.id}> left — no longer counts for <@${j.inviter}>`, allowedMentions: { parse: [] } }).catch(() => {});
+  }
 }
+
+// ── channels by name (ignores case, emoji and symbols: "$orm-price-feed" == "💰orm-price-feed") ──
+const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+function channelNamed(g: Guild, want: string | undefined): TextChannel | null {
+  if (!want) return null;
+  const ch = g.channels.cache.find((c) => c.type === ChannelType.GuildText && (c.id === want || norm(c.name) === norm(want)));
+  return (ch as TextChannel) ?? null;
+}
+const PRICE_CH = env("PRICE_CHANNEL", "$orm-price-feed");
+const INVITES_CH = env("INVITES_CHANNEL", "invites");
+const LEADERBOARD_CH = env("LEADERBOARD_CHANNEL", "events-feed");
+let invitesChannel: TextChannel | null = null;
 
 // ── leaderboard ──
 let lbChannel: TextChannel | null = null;
-function findLeaderboardChannel(g: Guild): TextChannel | null {
-  const want = process.env.LEADERBOARD_CHANNEL;
-  const ch = g.channels.cache.find((c) => c.type === ChannelType.GuildText && (want ? c.id === want || c.name === want : /invite/i.test(c.name) && /leader|board|rank/i.test(c.name)));
-  return (ch as TextChannel) ?? null;
-}
+const findLeaderboardChannel = (g: Guild) => channelNamed(g, LEADERBOARD_CH);
 
 function leaderboardEmbed(final = false) {
   const rows = leaderboard(state, EV);
@@ -168,11 +189,7 @@ async function closeTicket(m: Message, reason: string) {
 // ── $ORM live price feed: one embed in the tracker channel, edited every minute ──
 const MINT = env("ORM_MINT", "KE2Yu2gjNPRh5637F1KicXZZD8wm49a38CYtKErVSNN");
 let priceChannel: TextChannel | null = null;
-function findPriceChannel(g: Guild): TextChannel | null {
-  const want = process.env.PRICE_CHANNEL;
-  const ch = g.channels.cache.find((c) => c.type === ChannelType.GuildText && (want ? c.id === want || c.name === want : /orm|token/i.test(c.name) && /track|price|chart|feed|ticker/i.test(c.name)));
-  return (ch as TextChannel) ?? null;
-}
+const findPriceChannel = (g: Guild) => channelNamed(g, PRICE_CH);
 async function refreshPrice() {
   if (!priceChannel) return;
   const q = await fetchQuote(MINT).catch(() => null);
@@ -314,22 +331,32 @@ async function onCommand(i: ChatInputCommandInteraction) {
 // ── wiring ──
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
 
+async function setupGuild(g: Guild) {
+  await snapshotInvites(g);
+  await g.commands.set(commands).catch((e) => console.error("commands", e.message));
+  // anyone who left while the bot was offline
+  const members = await g.members.fetch().catch(() => null);
+  if (members) for (const j of Object.values(state.joins)) if (j.leftAt === undefined && !members.has(j.member)) j.leftAt = Date.now();
+  lbChannel ??= findLeaderboardChannel(g);
+  priceChannel ??= findPriceChannel(g);
+  invitesChannel ??= channelNamed(g, INVITES_CH);
+  save();
+}
+
+client.on(Events.GuildCreate, async (g) => {
+  console.log(`joined server ${g.name}`);
+  await setupGuild(g);
+  console.log(`channels — leaderboard: ${lbChannel ? "#" + lbChannel.name : `MISSING (${LEADERBOARD_CH})`}, price: ${priceChannel ? "#" + priceChannel.name : `MISSING (${PRICE_CH})`}, invites: ${invitesChannel ? "#" + invitesChannel.name : `MISSING (${INVITES_CH})`}`);
+  await refreshLeaderboard().catch((e) => console.error("leaderboard", e.message));
+  await refreshPrice().catch((e) => console.error("price", e.message));
+});
+
 client.once(Events.ClientReady, async (c) => {
   console.log(`logged in as ${c.user.tag} in ${c.guilds.cache.size} server(s)`);
-  for (const g of c.guilds.cache.values()) {
-    await snapshotInvites(g);
-    await g.commands.set(commands).catch((e) => console.error("commands", e.message));
-    // anyone who left while the bot was offline
-    const members = await g.members.fetch().catch(() => null);
-    if (members) for (const j of Object.values(state.joins)) if (j.leftAt === undefined && !members.has(j.member)) j.leftAt = Date.now();
-    lbChannel ??= findLeaderboardChannel(g);
-    priceChannel ??= findPriceChannel(g);
-  }
-  save();
-  console.log(lbChannel ? `leaderboard channel: #${lbChannel.name}` : "no invite-leaderboard channel found (set LEADERBOARD_CHANNEL)");
+  for (const g of c.guilds.cache.values()) await setupGuild(g);
+  console.log(`channels — leaderboard: ${lbChannel ? "#" + lbChannel.name : `MISSING (${LEADERBOARD_CH})`}, price: ${priceChannel ? "#" + priceChannel.name : `MISSING (${PRICE_CH})`}, invites: ${invitesChannel ? "#" + invitesChannel.name : `MISSING (${INVITES_CH})`}`);
   await refreshLeaderboard().catch((e) => console.error("leaderboard", e.message));
   setInterval(() => refreshLeaderboard().catch((e) => console.error("leaderboard", e.message)), 5 * 60_000);
-  console.log(priceChannel ? `price channel: #${priceChannel.name}` : "no $ORM tracker channel found (set PRICE_CHANNEL)");
   await refreshPrice().catch((e) => console.error("price", e.message));
   setInterval(() => refreshPrice().catch((e) => console.error("price", e.message)), 60_000);
 });
