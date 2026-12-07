@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DAY_MS, emptyState, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, firstAlert, isTicketChannel, type State } from "../src/rules.ts";
+import { compileClaims, type Claim, DAY_MS, emptyState, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, firstAlert, isTicketChannel, type State } from "../src/rules.ts";
 
 const ev = { start: Date.UTC(2026, 11, 7), end: Date.UTC(2026, 11, 18) };
 const t0 = ev.start + DAY_MS;
@@ -85,4 +85,24 @@ test("staff are excluded from the rankings", () => {
   const s = emptyState();
   join(s, "a", "staffer"); join(s, "b", "staffer"); join(s, "c", "player");
   assert.deepEqual(leaderboard(s, ev, 10, new Set(["staffer"])).map((r) => r.inviter), ["player"]);
+});
+
+test("compile claims: one row per eligible claim, problems go to review, no double pay", () => {
+  const s = emptyState();
+  const W = ["CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR", "CmFDQKBa4wi3ac3tScmFyDn88QecZdNJer2uvJwABwVL", "KE2Yu2gjNPRh5637F1KicXZZD8wm49a38CYtKErVSNN", "EVRLH3GUtxPfJttfgHJBMem8c4B4D9zPwDxPzEDdMwZ"];
+  const claim = (user: string, wallet: string, o: Partial<Claim> = {}): Claim => ({ user, wallet, thread: "t", link: "l", at: t0, accountCreatedAt: old, status: "pending", ...o });
+  s.claims.u1 = claim("u1", W[0]);
+  s.claims.u2 = claim("u2", W[1], { accountCreatedAt: t0 - DAY_MS }); // brand-new account
+  s.claims.u3 = claim("u3", W[2]); s.wallets[W[2]] = { users: ["u3", "u9"], firstSeen: t0, links: [] }; // shared wallet
+  s.claims.u4 = claim("u4", W[3]);
+  const opts = { blocked: new Set([W[3]]), linked: new Map(), staff: new Set<string>() };
+  let r = compileClaims(s, 1000, opts);
+  assert.deepEqual(r.pay.map((c) => c.user), ["u1"]);
+  assert.equal(r.csv, `${W[0]}, 1000\n`);
+  assert.equal(r.total, 1000);
+  assert.deepEqual(r.review.map((x) => [x.claim.user, x.problems.join("+")]), [["u2", "new-account"], ["u3", "wallet-shared"], ["u4", "blocked"]]);
+  s.claims.u1.status = "compiled";
+  r = compileClaims(s, 1000, opts);
+  assert.equal(r.pay.length, 0, "already-compiled claims are not paid twice");
+  assert.equal(compileClaims(s, 1000, { ...opts, includeCompiled: true }).pay.length, 1);
 });

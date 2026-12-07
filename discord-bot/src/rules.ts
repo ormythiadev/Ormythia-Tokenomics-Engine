@@ -19,8 +19,20 @@ export interface State {
   priceMessageId?: string;
   finalPosted?: boolean;
   alerted: Record<string, number>; // de-duplication keys → time
+  claims: Record<string, Claim>; // user → their $ORM claim
+  prompted: string[]; // claim threads already asked for a wallet
 }
-export const emptyState = (): State => ({ joins: {}, alts: [], wallets: {}, alerted: {} });
+export interface Claim {
+  user: string;
+  wallet: string;
+  thread: string;
+  link: string;
+  at: number;
+  accountCreatedAt: number;
+  status: "pending" | "compiled" | "closed";
+  compiledAt?: number;
+}
+export const emptyState = (): State => ({ joins: {}, alts: [], wallets: {}, alerted: {}, claims: {}, prompted: [] });
 
 export interface Event { start: number; end: number }
 
@@ -104,3 +116,35 @@ export function firstAlert(s: State, key: string, now: number, windowMs = DAY_MS
 }
 
 export const isTicketChannel = (name: string) => /ticket|claim|support|airdrop|wallet/i.test(name);
+
+export type ClaimProblem = "alt" | "closed" | "new-account" | "wallet-shared" | "blocked" | "linked" | "staff";
+/** Whether a claim may be paid. Anything not clear-cut goes to review rather than into the payout list. */
+export function claimProblems(c: Claim, s: State, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string> }): ClaimProblem[] {
+  const p: ClaimProblem[] = [];
+  if (c.status === "closed") p.push("closed");
+  if (s.alts.includes(c.user)) p.push("alt");
+  if (opts.staff.has(c.user)) p.push("staff");
+  if (c.at - c.accountCreatedAt < MIN_ACCOUNT_AGE_MS) p.push("new-account");
+  if ((s.wallets[c.wallet]?.users.length ?? 1) > 1) p.push("wallet-shared");
+  if (opts.blocked.has(c.wallet)) p.push("blocked");
+  if ((opts.linked.get(c.wallet)?.length ?? 0) > 0) p.push("linked");
+  return p;
+}
+
+/** The payout list: one row per eligible pending claim (or every eligible claim if `includeCompiled`). */
+export function compileClaims(s: State, amount: number, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string>; includeCompiled?: boolean }) {
+  const pay: Claim[] = [], review: { claim: Claim; problems: ClaimProblem[] }[] = [];
+  const seenWallets = new Set<string>();
+  for (const c of Object.values(s.claims).sort((a, b) => a.at - b.at)) {
+    if (c.status === "compiled" && !opts.includeCompiled) continue;
+    const problems = claimProblems(c, s, opts);
+    if (seenWallets.has(c.wallet)) problems.push("wallet-shared");
+    if (problems.length) { if (c.status !== "closed") review.push({ claim: c, problems }); continue; }
+    seenWallets.add(c.wallet);
+    pay.push(c);
+  }
+  const csv = pay.map((c) => `${c.wallet}, ${amount}`).join("\n") + (pay.length ? "\n" : "");
+  return { pay, review, csv, total: pay.length * amount };
+}
+
+export const isClaimThread = (name: string, parentName: string) => /claim/i.test(name) || /orm-requests|claim/i.test(parentName);

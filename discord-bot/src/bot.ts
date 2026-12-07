@@ -3,11 +3,11 @@
 // EVENT_START, EVENT_END, AIRDROP_SITE, DATA_DIR.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import {
-  ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Guild, Invite, Message, PermissionFlagsBits, SlashCommandBuilder, TextChannel,
+  AttachmentBuilder, ChannelType, Client, EmbedBuilder, Events, GatewayIntentBits, Guild, Invite, Message, PermissionFlagsBits, SlashCommandBuilder, TextChannel,
   type ChatInputCommandInteraction, type GuildMember, type PartialGuildMember,
 } from "discord.js";
 import { fetchQuote, fmtPct, fmtPrice, fmtUsd, milestone } from "./price.ts";
-import { DAY_MS, emptyState, firstAlert, isTicketChannel, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, type Flag, type State } from "./rules.ts";
+import { compileClaims, isClaimThread, DAY_MS, emptyState, firstAlert, isTicketChannel, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, type Flag, type State } from "./rules.ts";
 
 const env = (k: string, d?: string) => { const v = process.env[k] ?? d; if (v === undefined) throw new Error(`${k} is not set`); return v; };
 const TOKEN = env("DISCORD_TOKEN");
@@ -18,6 +18,9 @@ const EV = { start: Date.parse(env("EVENT_START", "2026-12-07T00:00:00Z")), end:
 const DATA = env("DATA_DIR", new URL("../data/", import.meta.url).pathname);
 const PRIZE = env("EVENT_PRIZE", "200,000 $ORM");
 const AUTO_CLOSE = (process.env.AUTO_CLOSE ?? "on") !== "off"; // lock clear-cut invalid claim tickets
+const CLAIM_AMOUNT = Number(env("CLAIM_AMOUNT", "1000"));
+const PROMPT = () => new EmbedBuilder().setColor(0xe2b34a).setTitle(`💰 Claim ${CLAIM_AMOUNT.toLocaleString()} $ORM`)
+  .setDescription(`Reply in this thread with your **Solana wallet address** to receive your ${CLAIM_AMOUNT.toLocaleString()} $ORM.\n\n• One claim per person — one wallet, one Discord account\n• Your Discord account must be at least 7 days old\n• Paid in batches by the team after review`);
 mkdirSync(DATA, { recursive: true });
 const FILE = `${DATA}/state.json`;
 
@@ -206,8 +209,10 @@ async function closeTicket(m: Message, reason: string) {
     if (ch.isThread?.()) { await ch.setLocked(true); await ch.setArchived(true); }
     else await ch.permissionOverwrites.edit(m.author.id, { SendMessages: false });
     state.alerted[key] = Date.now();
+    const c = state.claims[m.author.id];
+    if (c && c.thread === ch.id) c.status = "closed";
     save();
-    await alert(key, "Ticket auto-closed", [`<@${m.author.id}> — ${reason}`, m.url]);
+    await alert(`closedalert:${ch.id}`, "Ticket auto-closed", [`<@${m.author.id}> — ${reason}`, m.url]);
   } catch (e) {
     await alert(`closefail:${ch.id}`, "Ticket should be closed but the bot lacks permission", [`<@${m.author.id}> — ${reason}`, m.url, `(${(e as Error).message})`]);
   }
@@ -259,7 +264,17 @@ async function refreshPrice() {
 // ── ticket scanner ──
 function ticketLike(m: Message) {
   const ch: any = m.channel;
-  return isTicketChannel(ch.name ?? "") || (ch.isThread?.() && isTicketChannel(ch.parent?.name ?? ""));
+  return isTicketChannel(ch.name ?? "") || (ch.isThread?.() && (isTicketChannel(ch.parent?.name ?? "") || isClaimThread(ch.name ?? "", ch.parent?.name ?? "")));
+}
+const claimThread = (ch: any) => !!ch?.isThread?.() && isClaimThread(ch.name ?? "", ch.parent?.name ?? "");
+
+/** Ask a claim thread for the wallet (once per thread). */
+async function promptThread(t: any) {
+  if (state.prompted.includes(t.id) || Object.values(state.claims).some((c) => c.thread === t.id)) return false;
+  await t.send({ embeds: [PROMPT()], allowedMentions: { parse: [] } });
+  state.prompted.push(t.id);
+  save();
+  return true;
 }
 async function scanMessage(m: Message, live = true) {
   if (m.author.bot || !m.guild || !ticketLike(m)) return;
@@ -289,6 +304,19 @@ async function scanMessage(m: Message, live = true) {
     const linked = a?.linked.get(w) ?? [];
     if (linked.length) await alert(`linked:${w}`, "Ticket: wallet linked to other wallets (shared network/device)", [`<@${m.author.id}> — \`${short(w)}\` linked to ${linked.length} other wallet(s)`, m.url]);
   }
+  // claim threads: record the member's claim (first wallet) and confirm, unless the ticket was just closed
+  const ch: any = m.channel;
+  if (!live || !claimThread(ch) || state.alerted[`closed:${ch.id}`]) return;
+  const existing = state.claims[m.author.id];
+  if (existing && existing.wallet !== wallets[0]) {
+    await m.reply({ content: `You already registered \`${short(existing.wallet)}\` for your claim — one wallet per person. Ask a moderator if it needs changing.`, allowedMentions: { parse: [] } });
+    return;
+  }
+  if (!existing) {
+    state.claims[m.author.id] = { user: m.author.id, wallet: wallets[0], thread: ch.id, link: m.url, at: m.createdTimestamp, accountCreatedAt: m.author.createdTimestamp, status: "pending" };
+    save();
+    await m.reply({ content: `✅ Wallet \`${short(wallets[0])}\` recorded for your ${CLAIM_AMOUNT.toLocaleString()} $ORM claim. The team pays claims in batches after review.`, allowedMentions: { parse: [] } });
+  }
 }
 
 // ── slash commands (server managers only) ──
@@ -299,6 +327,10 @@ const commands = [
   new SlashCommandBuilder().setName("unflag-alt").setDescription("Remove an alt flag").addUserOption((o) => o.setName("member").setDescription("Member").setRequired(true)),
   new SlashCommandBuilder().setName("wallet-check").setDescription("Who posted this wallet in tickets, and is it flagged?").addStringOption((o) => o.setName("wallet").setDescription("Solana address").setRequired(true)),
   new SlashCommandBuilder().setName("reopen-ticket").setDescription("Reopen a ticket the bot closed (run inside it)").addUserOption((o) => o.setName("member").setDescription("The ticket's member").setRequired(true)),
+  new SlashCommandBuilder().setName("prompt-claims").setDescription("Ask every open claim thread without a wallet to post one"),
+  new SlashCommandBuilder().setName("compile-claims").setDescription("Build the payout CSV (wallet, amount) for the batch sender")
+    .addIntegerOption((o) => o.setName("amount").setDescription("$ORM per wallet (default 1000)").setMinValue(1))
+    .addBooleanOption((o) => o.setName("include_compiled").setDescription("Also include claims already exported before (re-export)")),
   new SlashCommandBuilder().setName("scan-tickets").setDescription("Scan existing ticket channels/threads for wallets (last 100 messages each)"),
 ].map((c) => c.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).toJSON());
 
@@ -337,6 +369,32 @@ async function onCommand(i: ChatInputCommandInteraction) {
       delete state.alerted[`closed:${ch?.id}`];
       save();
       return reply(`Reopened for <@${u.id}>.`);
+    }
+    case "prompt-claims": {
+      await i.deferReply({ flags: 64 });
+      const threads = await i.guild!.channels.fetchActiveThreads();
+      let n = 0;
+      for (const t of threads.threads.values()) if (claimThread(t) && (await promptThread(t).catch(() => false))) n++;
+      return i.editReply(`Asked ${n} open claim thread(s) for a wallet.`);
+    }
+    case "compile-claims": {
+      await i.deferReply({ flags: 64 });
+      const amount = i.options.getInteger("amount") ?? CLAIM_AMOUNT;
+      const includeCompiled = i.options.getBoolean("include_compiled") ?? false;
+      const a = await auditInfo();
+      const r = compileClaims(state, amount, { blocked: a?.blocked ?? new Set(), linked: a?.linked ?? new Map(), staff: staffIds(), includeCompiled });
+      if (!includeCompiled) for (const c of r.pay) { c.status = "compiled"; c.compiledAt = Date.now(); }
+      save();
+      const files = r.pay.length ? [new AttachmentBuilder(Buffer.from(r.csv), { name: `orm-claims-${new Date().toISOString().slice(0, 10)}.csv` })] : [];
+      const review = r.review.slice(0, 25).map((x) => `• <@${x.claim.user}> \`${short(x.claim.wallet)}\` — ${x.problems.join(", ")} (${x.claim.link})`).join("\n");
+      return i.editReply({
+        content: [
+          `**${r.pay.length} wallet(s) × ${amount.toLocaleString()} $ORM = ${r.total.toLocaleString()} $ORM**${r.pay.length ? " — upload the CSV at https://airdrop.ormythia.fun/batch" : " — nothing new to pay."}`,
+          includeCompiled ? "(re-export: claims were not re-marked)" : r.pay.length ? "These claims are now marked as exported, so they won't appear in the next compile." : "",
+          r.review.length ? `\n**Needs review (not included): ${r.review.length}**\n${review}${r.review.length > 25 ? `\n…and ${r.review.length - 25} more` : ""}` : "",
+        ].filter(Boolean).join("\n").slice(0, 1900),
+        files, allowedMentions: { parse: [] },
+      });
     }
     case "scan-tickets": {
       await i.deferReply({ flags: 64 });
@@ -404,6 +462,9 @@ client.on(Events.GuildMemberUpdate, (_o, n) => {
   }, 3000);
 });
 client.on(Events.ChannelUpdate, () => resolveChannels());
+client.on(Events.ThreadCreate, (t, isNew) => {
+  if (isNew && claimThread(t)) setTimeout(() => promptThread(t).catch((e) => console.error("prompt", e.message)), 4000);
+});
 client.on(Events.MessageCreate, (m) => { scanMessage(m).catch((e) => console.error("scan", e)); });
 client.on(Events.InteractionCreate, (i) => { if (i.isChatInputCommand()) onCommand(i).catch((e) => console.error("command", e)); });
 

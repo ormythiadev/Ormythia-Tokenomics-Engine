@@ -114,6 +114,11 @@ export default function BatchSend() {
         <WalletMultiButton />
       </div>
       <p style={{ opacity: 0.8 }}>One recipient per line: <code>wallet, amount</code> (amount in whole $ORM). Duplicates, bad addresses and excluded wallets are skipped automatically.</p>
+      <label style={{ display: "inline-block", margin: "6px 0 10px", cursor: "pointer", color: "#e2b34a" }}>
+        📄 Upload CSV (e.g. from the Discord <code>/compile-claims</code> command)
+        <input type="file" accept=".csv,.txt,text/csv,text/plain" style={{ display: "none" }}
+          onChange={async (e) => { const f = e.target.files?.[0]; if (f) { setText((await f.text()).trim()); setRows(null); setMsg(`Loaded ${f.name} — click Review.`); } e.target.value = ""; }} />
+      </label>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={10} placeholder={"7xKX…9fQ, 5000\nCmFD…wABwVL, 2500"} style={{ width: "100%", fontFamily: "monospace", background: "#10233f", color: "#f6e2a8", border: "1px solid #e2b34a", borderRadius: 8, padding: 10 }} />
       <details style={{ margin: "8px 0" }}>
         <summary>Exclude list (optional) — e.g. wallets blocked by the farming audit</summary>
