@@ -38,7 +38,7 @@ async function alreadyPaidFrom(connection: any, sender: PublicKey): Promise<Map<
   for (let i = 0; i < sigs.length; i += 8) {
     const txs = await Promise.all(sigs.slice(i, i + 8).map((x: any) => connection.getParsedTransaction(x.signature, { maxSupportedTransactionVersion: 1 }).catch(() => null)));
     for (const tx of txs) {
-      if (!tx?.meta) continue;
+      if (!tx?.meta) throw new Error("some of your past transactions couldn't be read — the duplicate check is incomplete"); // fail safe
       const pre = new Map<string, number>((tx.meta.preTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT).map((b: any) => [b.owner, Number(b.uiTokenAmount.uiAmountString)]));
       for (const b of (tx.meta.postTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT && b.owner !== sender.toBase58())) {
         const d = Number(b.uiTokenAmount.uiAmountString) - (pre.get(b.owner) ?? 0);
@@ -59,6 +59,7 @@ export default function BatchSend() {
   const [msg, setMsg] = useState("");
   const [balance, setBalance] = useState<number | null>(null);
   const [balanceErr, setBalanceErr] = useState("");
+  const [dupOk, setDupOk] = useState(false);
 
   const alreadyPaid = (pk: PublicKey) => alreadyPaidFrom(connection, pk);
   const exclude = useMemo(() => new Set(excl.split(/[\s,;]+/).filter(Boolean)), [excl]);
@@ -74,9 +75,13 @@ export default function BatchSend() {
       try {
         const paid = await alreadyPaid(publicKey);
         for (const x of r) if (!x.error && paid.has(x.wallet)) x.error = `already received ${paid.get(x.wallet)!.toLocaleString()} $ORM from you`;
-        setMsg(`Checked your last ${paid.size ? "transfers" : "transactions"} — ${r.filter((x) => x.error?.startsWith("already")).length} already-paid wallet(s) skipped.`);
+        setMsg(`Duplicate check passed — ${r.filter((x) => x.error?.startsWith("already")).length} already-paid wallet(s) skipped.`);
+        setDupOk(true);
       } catch (e) {
-        setMsg(`⚠️ Couldn't check for earlier payments (${String((e as Error).message).slice(0, 60)}). Only send a list you know is unpaid.`);
+        setMsg(`⚠️ Duplicate check incomplete (${String((e as Error).message).slice(0, 90)}). Click Review again before sending — don't send until this check passes.`);
+        setDupOk(false);
+        setRows(r);
+        return;
       }
     }
     setRows(r);
@@ -97,6 +102,7 @@ export default function BatchSend() {
   const send = async () => {
     if (!publicKey || !signAllTransactions || !rows) return;
     if (balance === null) return setMsg("Your $ORM balance couldn't be read yet — click Review again before sending.");
+    if (!dupOk) return setMsg("The duplicate-payment check hasn't passed — click Review again before sending.");
     if (total > balance) return setMsg(`Not enough $ORM: sending ${total.toLocaleString()} but the wallet holds ${balance.toLocaleString()}.`);
     if (!confirm(`Send ${total.toLocaleString()} $ORM to ${good.length} wallets from ${publicKey.toBase58().slice(0, 4)}…? Your wallet will ask you to approve ${Math.ceil(good.length / PER_TX)} transaction(s). Token transfers can't be undone.`)) return;
     setBusy(true);
