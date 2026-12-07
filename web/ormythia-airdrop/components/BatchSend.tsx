@@ -119,6 +119,8 @@ export default function BatchSend() {
     if (rows.some((r) => r.status)) return setMsg("This list was already sent once. Click Review again — the duplicate check will skip everyone who got paid.");
     if (total > balance) return setMsg(`Not enough $ORM: sending ${total.toLocaleString()} but the wallet holds ${balance.toLocaleString()}.`);
     if (!confirm(`Send ${total.toLocaleString()} $ORM to ${good.length} wallets from ${publicKey.toBase58().slice(0, 4)}…? Your wallet will ask you to approve ${Math.ceil(good.length / PER_TX)} transaction(s). Token transfers can't be undone.`)) return;
+    const live = await fetch("/api/version", { cache: "no-store" }).then((r) => r.json()).catch(() => null);
+    if (live && live.build !== process.env.BUILD_ID) return setMsg("⚠️ This page is out of date — refresh it (Ctrl+Shift+R), then Review and Send.");
     setBusy(true);
     setDupOk(false); // one send per review, always
     try {

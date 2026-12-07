@@ -32,6 +32,8 @@ export async function POST(req: Request) {
     if (r && status !== 429 && status < 500 && out) break;
     await new Promise((res) => setTimeout(res, 400 * (k + 1)));
   }
+  // log send outcomes (signature or error only, never the transaction) so failed batches can be diagnosed
+  if (calls.some((c) => c.method === "sendTransaction")) console.log("sendTransaction", status, out.slice(0, 300));
   if (!out) out = JSON.stringify({ jsonrpc: "2.0", id: Array.isArray(body) ? null : body.id ?? null, error: { code: -32000, message: `upstream ${status}` } });
   return new NextResponse(out, { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
