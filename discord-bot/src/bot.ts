@@ -116,7 +116,7 @@ function channelNamed(g: Guild, want: string | undefined): TextChannel | null {
 }
 const PRICE_CH = env("PRICE_CHANNEL", "$orm-price-feed");
 const INVITES_CH = env("INVITES_CHANNEL", "invites");
-const LEADERBOARD_CH = env("LEADERBOARD_CHANNEL", "events-feed");
+const LEADERBOARD_CH = env("LEADERBOARD_CHANNEL", "events");
 let invitesChannel: TextChannel | null = null;
 
 // ── leaderboard ──
