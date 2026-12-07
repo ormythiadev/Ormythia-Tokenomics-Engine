@@ -39,6 +39,7 @@ export default function BatchSend() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [balance, setBalance] = useState<number | null>(null);
+  const [balanceErr, setBalanceErr] = useState("");
 
   const exclude = useMemo(() => new Set(excl.split(/[\s,;]+/).filter(Boolean)), [excl]);
   const good = (rows ?? []).filter((r) => !r.error);
@@ -50,14 +51,22 @@ export default function BatchSend() {
     setRows(r);
     setMsg("");
     if (publicKey) {
-      const b = await connection.getTokenAccountBalance(getAssociatedTokenAddressSync(MINT, publicKey, false, TOKEN_2022_PROGRAM_ID)).catch(() => null);
-      setBalance(b ? Number(b.value.uiAmountString) : 0);
+      try {
+        // all of this wallet's $ORM token accounts, not only the default one
+        const res = await connection.getParsedTokenAccountsByOwner(publicKey, { mint: MINT });
+        setBalance(res.value.reduce((a, x) => a + Number(x.account.data.parsed.info.tokenAmount.uiAmountString ?? 0), 0));
+        setBalanceErr("");
+      } catch (e) {
+        setBalance(null);
+        setBalanceErr(`Couldn't read your $ORM balance (${String((e as Error).message).slice(0, 80)}). Try Review again in a moment.`);
+      }
     }
   };
 
   const send = async () => {
     if (!publicKey || !signAllTransactions || !rows) return;
-    if (balance !== null && total > balance) return setMsg(`Not enough $ORM: sending ${total.toLocaleString()} but the wallet holds ${balance.toLocaleString()}.`);
+    if (balance === null) return setMsg("Your $ORM balance couldn't be read yet — click Review again before sending.");
+    if (total > balance) return setMsg(`Not enough $ORM: sending ${total.toLocaleString()} but the wallet holds ${balance.toLocaleString()}.`);
     if (!confirm(`Send ${total.toLocaleString()} $ORM to ${good.length} wallets from ${publicKey.toBase58().slice(0, 4)}…? Your wallet will ask you to approve ${Math.ceil(good.length / PER_TX)} transaction(s). Token transfers can't be undone.`)) return;
     setBusy(true);
     try {
@@ -82,7 +91,15 @@ export default function BatchSend() {
         const b = batches[i];
         try {
           const sig = await connection.sendRawTransaction(tx.serialize(), { maxRetries: 5 });
-          await connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
+          // confirm by polling (works through the site's RPC relay, which has no websocket)
+          for (let k = 0; ; k++) {
+            await new Promise((r) => setTimeout(r, 2000));
+            const st = (await connection.getSignatureStatuses([sig])).value[0];
+            if (st?.err) throw new Error(`failed on-chain: ${JSON.stringify(st.err)}`);
+            if (st?.confirmationStatus === "confirmed" || st?.confirmationStatus === "finalized") break;
+            if ((await connection.getBlockHeight("confirmed")) > lastValidBlockHeight) throw new Error("expired before confirming — re-send these lines");
+            if (k > 60) throw new Error("not confirmed after 2 minutes — check Solscan before re-sending");
+          }
           b.forEach((r) => { r.status = "sent"; r.sig = sig; });
         } catch (e) {
           b.forEach((r) => { r.status = `failed: ${String((e as Error).message).slice(0, 80)}`; });
@@ -132,7 +149,7 @@ export default function BatchSend() {
       {msg && <p style={{ color: "#f6e2a8" }}>{msg}</p>}
       {rows && (
         <>
-          <p>{good.length} to pay · {rows.length - good.length} skipped · total {total.toLocaleString()} $ORM{balance !== null ? ` · your balance ${balance.toLocaleString()} $ORM` : ""} · ~{(good.length * 0.0021).toFixed(3)} SOL max for new accounts + fees</p>
+          <p>{good.length} to pay · {rows.length - good.length} skipped · total {total.toLocaleString()} $ORM{balance !== null ? ` · your balance ${balance.toLocaleString()} $ORM` : ""}{balanceErr ? ` · ⚠️ ${balanceErr}` : ""} · ~{(good.length * 0.0021).toFixed(3)} SOL max for new accounts + fees</p>
           <table style={{ width: "100%", fontSize: 13, borderCollapse: "collapse" }}>
             <tbody>
               {rows.map((r) => (
