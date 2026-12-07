@@ -39,11 +39,11 @@ export function verdict(j: Join, s: State, ev: Event): InviteVerdict {
 
 export interface Row { inviter: string; valid: number; notCounted: number }
 /** Top inviters by valid invites (ties: whoever reached the count first, i.e. earlier last-valid join). */
-export function leaderboard(s: State, ev: Event, top = 10): Row[] {
+export function leaderboard(s: State, ev: Event, top = 10, ineligible: Set<string> = new Set()): Row[] {
   const m = new Map<string, Row & { lastValidAt: number }>();
   for (const j of Object.values(s.joins)) {
     if (!j.inviter || j.joinedAt < ev.start || j.joinedAt >= ev.end) continue;
-    if (s.alts.includes(j.inviter)) continue; // flagged alts can't win either
+    if (s.alts.includes(j.inviter) || ineligible.has(j.inviter)) continue; // flagged alts and staff can't win
     const r = m.get(j.inviter) ?? { inviter: j.inviter, valid: 0, notCounted: 0, lastValidAt: 0 };
     if (verdict(j, s, ev) === "valid") { r.valid++; r.lastValidAt = Math.max(r.lastValidAt, j.joinedAt); } else r.notCounted++;
     m.set(j.inviter, r);

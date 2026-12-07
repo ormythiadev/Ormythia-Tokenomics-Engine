@@ -129,12 +129,28 @@ function resolveChannels() {
   invitesChannel ??= channelNamed(g, INVITES_CH);
 }
 
+// ── staff can't win: owner, moderator-level permissions, or a staff-like role name ──
+const STAFF_ROLE = new RegExp(env("STAFF_ROLE_PATTERN", "staff|mod|admin|team|founder|dev|owner|support|helper"), "i");
+function staffIds(): Set<string> {
+  const g = client.guilds.cache.first();
+  const out = new Set<string>();
+  if (!g) return out;
+  out.add(g.ownerId);
+  for (const m of g.members.cache.values()) {
+    if (m.user.bot) continue;
+    const p = m.permissions;
+    if (p.has(PermissionFlagsBits.Administrator) || p.has(PermissionFlagsBits.ManageGuild) || p.has(PermissionFlagsBits.ManageMessages) || p.has(PermissionFlagsBits.KickMembers)
+      || m.roles.cache.some((r) => STAFF_ROLE.test(r.name))) out.add(m.id);
+  }
+  return out;
+}
+
 // ── leaderboard ──
 let lbChannel: TextChannel | null = null;
 const findLeaderboardChannel = (g: Guild) => channelNamed(g, LEADERBOARD_CH);
 
 function leaderboardEmbed(final = false) {
-  const rows = leaderboard(state, EV);
+  const rows = leaderboard(state, EV, 10, staffIds());
   const medal = (i: number) => ["🥇", "🥈", "🥉"][i] ?? `**${i + 1}.**`;
   const left = EV.end - Date.now();
   const e = new EmbedBuilder()
@@ -145,7 +161,7 @@ function leaderboardEmbed(final = false) {
       `\n\n🎁 **Top 10 win ${PRIZE} each** — enough for a pair of eggs.` +
       (final ? "\n\nCongratulations! Prizes are sent after a final review for alts." : `\n⏳ Ends <t:${Math.floor(EV.end / 1000)}:F> (<t:${Math.floor(EV.end / 1000)}:R>)`),
     )
-    .setFooter({ text: "Counted: members whose account is 7+ days old, still in the server, not flagged as an alt. Updates every 5 min." });
+    .setFooter({ text: "Counted: members whose account is 7+ days old, still in the server, not flagged as an alt. Staff & team can't win. Updates every 5 min." });
   if (!final && left <= 0) e.setFooter({ text: "Event ended — final results being posted." });
   return e;
 }
@@ -160,7 +176,7 @@ async function refreshLeaderboard() {
     await lbChannel.send({ embeds: [embed], allowedMentions: { parse: [] } });
     state.finalPosted = true;
     save();
-    await alert("final", "Recruitment event ended", leaderboard(state, EV).map((r, i) => `${i + 1}. <@${r.inviter}> — ${r.valid}`));
+    await alert("final", "Recruitment event ended", leaderboard(state, EV, 10, staffIds()).map((r, i) => `${i + 1}. <@${r.inviter}> — ${r.valid}`));
     return;
   }
   try {
@@ -358,6 +374,7 @@ async function setupGuild(g: Guild) {
 client.on(Events.GuildCreate, async (g) => {
   console.log(`joined server ${g.name}`);
   await setupGuild(g);
+  { const st = staffIds(); const raw = leaderboard(state, EV, 3); console.log(`staff excluded from rankings: ${st.size}; current top raw inviters: ${raw.map((r) => `${r.inviter.slice(-4)}=${r.valid}${st.has(r.inviter) ? " (staff)" : ""}`).join(", ") || "none"}`); }
   console.log(`channels — leaderboard: ${lbChannel ? "#" + lbChannel.name : `MISSING (${LEADERBOARD_CH})`}, price: ${priceChannel ? "#" + priceChannel.name : `MISSING (${PRICE_CH})`}, invites: ${invitesChannel ? "#" + invitesChannel.name : `MISSING (${INVITES_CH})`}`);
   await refreshLeaderboard().catch((e) => console.error("leaderboard", e.message));
   await refreshPrice().catch((e) => console.error("price", e.message));
@@ -366,6 +383,7 @@ client.on(Events.GuildCreate, async (g) => {
 client.once(Events.ClientReady, async (c) => {
   console.log(`logged in as ${c.user.tag} in ${c.guilds.cache.size} server(s)`);
   for (const g of c.guilds.cache.values()) await setupGuild(g);
+  { const st = staffIds(); const raw = leaderboard(state, EV, 3); console.log(`staff excluded from rankings: ${st.size}; current top raw inviters: ${raw.map((r) => `${r.inviter.slice(-4)}=${r.valid}${st.has(r.inviter) ? " (staff)" : ""}`).join(", ") || "none"}`); }
   console.log(`channels — leaderboard: ${lbChannel ? "#" + lbChannel.name : `MISSING (${LEADERBOARD_CH})`}, price: ${priceChannel ? "#" + priceChannel.name : `MISSING (${PRICE_CH})`}, invites: ${invitesChannel ? "#" + invitesChannel.name : `MISSING (${INVITES_CH})`}`);
   await refreshLeaderboard().catch((e) => console.error("leaderboard", e.message));
   setInterval(() => refreshLeaderboard().catch((e) => console.error("leaderboard", e.message)), 5 * 60_000);

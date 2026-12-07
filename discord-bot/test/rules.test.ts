@@ -80,3 +80,9 @@ test("alert de-duplication and ticket channel detection", () => {
   assert.equal(firstAlert(s, "k", t0 + 2 * DAY_MS), true);
   assert.ok(isTicketChannel("ticket-0042") && isTicketChannel("airdrop-claims") && !isTicketChannel("general"));
 });
+
+test("staff are excluded from the rankings", () => {
+  const s = emptyState();
+  join(s, "a", "staffer"); join(s, "b", "staffer"); join(s, "c", "player");
+  assert.deepEqual(leaderboard(s, ev, 10, new Set(["staffer"])).map((r) => r.inviter), ["player"]);
+});
