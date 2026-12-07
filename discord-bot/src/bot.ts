@@ -8,10 +8,12 @@ import {
 } from "discord.js";
 import { fetchQuote, fmtPct, fmtPrice, fmtUsd, milestone } from "./price.ts";
 import { paidOnChain } from "./paid.ts";
-import { compileClaims, isClaimThread, DAY_MS, emptyState, firstAlert, isTicketChannel, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, type Flag, type State } from "./rules.ts";
+import { bulkRecruits, type Live, compileClaims, isClaimThread, DAY_MS, emptyState, firstAlert, isTicketChannel, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, type Flag, type State } from "./rules.ts";
 
 const env = (k: string, d?: string) => { const v = process.env[k] ?? d; if (v === undefined) throw new Error(`${k} is not set`); return v; };
 const TOKEN = env("DISCORD_TOKEN");
+// the one server this bot serves; set GUILD_ID to pin it, otherwise it is the first server the bot sees at startup
+let HOME_GUILD: string | null = process.env.GUILD_ID || null;
 const WEBHOOK = process.env.ALERT_WEBHOOK_URL;
 const SITE = env("AIRDROP_SITE", "https://airdrop.ormythia.fun");
 const ADMIN = process.env.AIRDROP_ADMIN_TOKEN;
@@ -95,6 +97,9 @@ async function onJoin(member: GuildMember) {
     await alert(`newacct:${member.id}`, "Recruitment: brand-new account joined (not counted)", [
       `<@${member.id}> — account ${Math.floor((j.joinedAt - j.accountCreatedAt) / DAY_MS)} day(s) old, invited by <@${inviter}>`,
     ]);
+  // real time: a join can complete a batch of bulk-made accounts → block that batch's claims right away
+  const { bulk } = bulkRecruits(state, EV);
+  if (bulk.has(member.id)) await blockBulkClaims(bulk).catch((e) => console.error("bulk block", e.message));
   for (const s of suspiciousInviters(state, EV))
     await alert(`farm:${s.inviter}:${s.tooNew + s.left}`, "Recruitment: possible invite farming", [
       `<@${s.inviter}> — ${s.tooNew} brand-new account(s), ${s.left} recruit(s) already left. Use /invites to review, /flag-alt to exclude alts.`,
@@ -153,19 +158,81 @@ function staffIds(): Set<string> {
 let lbChannel: TextChannel | null = null;
 const findLeaderboardChannel = (g: Guild) => channelNamed(g, LEADERBOARD_CH);
 
-function leaderboardEmbed(final = false) {
-  const rows = leaderboard(state, EV, 10, staffIds());
+// ── live verification: every count is checked against the server's real member list, fetched from Discord ──
+let lastFullFetch = 0;
+let liveMemo: { at: number; members: Set<string>; names: Map<string, string> } | null = null;
+async function liveMembers(force = false) {
+  const g = client.guilds.cache.get(HOME_GUILD ?? "") ?? client.guilds.cache.first();
+  if (!g) return null;
+  if (!force && liveMemo && Date.now() - liveMemo.at < 2 * 60_000) return liveMemo;
+  // full list over the gateway (at most every 10 min — Discord rate-limits it); in between, the member cache,
+  // which Discord keeps current through join/leave events
+  let all = g.members.cache;
+  if (force || !lastFullFetch || Date.now() - lastFullFetch > 10 * 60_000) {
+    const fetched = await g.members.fetch().catch((e) => (console.error("member fetch", e.message), null));
+    if (fetched) { all = fetched; lastFullFetch = Date.now(); }
+    else if (!lastFullFetch) return null; // never verified yet → don't rank on unverified data
+  }
+  const members = new Set<string>(), names = new Map<string, string>();
+  for (const m of all.values()) if (!m.user.bot) { members.add(m.id); names.set(m.id, m.displayName); }
+  // anyone the bot missed leaving (restart, outage) is marked as left now
+  let changed = false;
+  for (const j of Object.values(state.joins)) if (j.leftAt === undefined && !members.has(j.member)) { j.leftAt = Date.now(); changed = true; }
+  if (changed) save();
+  liveMemo = { at: Date.now(), members, names };
+  return liveMemo;
+}
+async function liveFacts(): Promise<Live & { names: Map<string, string> }> {
+  const lm = await liveMembers();
+  if (!lm) throw new Error("member list not verified yet — leaderboard left unchanged");
+  const { bulk, byInviter } = bulkRecruits(state, EV);
+  for (const [inv, ms] of byInviter)
+    await alert(`bulk:${inv}:${ms.length}`, "Recruitment: batch of bulk-made accounts (not counted)", [
+      `<@${inv}> — ${ms.length} recruit(s) whose Discord accounts were all created within days of each other: ${ms.slice(0, 15).map((m) => `<@${m}>`).join(" ")}${ms.length > 15 ? " …" : ""}`,
+      "They don't count toward the leaderboard. /flag-alt anyone you're sure about.",
+    ]);
+  await blockBulkClaims(bulk).catch((e) => console.error("bulk block", e.message));
+  return { members: lm.members, bulk, names: lm.names };
+}
+
+/** Bulk-made accounts are out of every payout: their claims are closed and their wallets go on the airdrop
+ *  site's block list (the daily airdrop and the batch sender both refuse blocked wallets). */
+async function blockBulkClaims(bulk: Set<string>) {
+  const hit = Object.values(state.claims).filter((c) => bulk.has(c.user) && !state.blockedSynced?.includes(c.wallet));
+  if (!hit.length) return;
+  const done: string[] = [];
+  for (const c of hit) {
+    if (c.status !== "paid") c.status = "closed";
+    if (ADMIN) {
+      const r = await fetch(`${SITE}/api/airdrop/wallets`, { method: "POST", headers: { authorization: `Bearer ${ADMIN}`, "content-type": "application/json" }, body: JSON.stringify({ wallet: c.wallet, blocked: true }), signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      if (!r?.ok) continue; // retried next refresh
+    }
+    done.push(c.wallet);
+  }
+  state.blockedSynced = [...(state.blockedSynced ?? []), ...done];
+  audit = null; // refresh the cached block list
+  save();
+  if (done.length) await alert(`bulkblock:${state.blockedSynced.length}`, "Bulk-made accounts blocked from all payouts", [
+    `${done.length} claim wallet(s) from bulk-made accounts were closed and added to the airdrop block list (daily airdrop + batch sender).`,
+    "If one is a mistake, it can be unblocked through the airdrop admin API.",
+  ]);
+}
+const esc = (t: string) => t.replace(/([*_`~|>\\])/g, "\\$1").slice(0, 32);
+
+async function leaderboardEmbed(final = false) {
+  const live = await liveFacts();
+  const rows = leaderboard(state, EV, 10, staffIds(), live);
   const medal = (i: number) => ["🥇", "🥈", "🥉"][i] ?? `**${i + 1}.**`;
   const left = EV.end - Date.now();
   const e = new EmbedBuilder()
     .setColor(0xe2b34a)
     .setTitle(final ? "🏆 Recruitment Event — FINAL RESULTS" : "🏆 Recruitment Event — Top 10 Inviters")
     .setDescription(
-      (rows.length ? rows.map((r, i) => `${medal(i)} <@${r.inviter}> — **${r.valid}** invite${r.valid === 1 ? "" : "s"}${r.notCounted ? ` *(+${r.notCounted} not counted)*` : ""}`).join("\n") : "*No valid invites yet — be the first!*") +
+      (rows.length ? rows.map((r, i) => `${medal(i)} **${esc(live.names.get(r.inviter) ?? "member")}** (<@${r.inviter}>) — **${r.valid}** invite${r.valid === 1 ? "" : "s"}${r.notCounted ? ` *(+${r.notCounted} not counted)*` : ""}`).join("\n") : "*No valid invites yet — be the first!*") +
       `\n\n🎁 **Top 10 win ${PRIZE} each** — enough for a pair of eggs.` +
       (final ? "\n\nCongratulations! Prizes are sent after a final review for alts." : `\n⏳ Ends <t:${Math.floor(EV.end / 1000)}:F> (<t:${Math.floor(EV.end / 1000)}:R>)`),
     )
-    .setFooter({ text: "Counted: members whose account is 7+ days old, still in the server, not flagged as an alt. Staff & team can't win. Updates every 5 min." });
+    .setFooter({ text: "Counted: members verified in the server right now, accounts 7+ days old, not alts or bulk-made accounts. Staff & team can't win. Updates every 5 min." });
   if (!final && left <= 0) e.setFooter({ text: "Event ended — final results being posted." });
   return e;
 }
@@ -175,12 +242,12 @@ async function refreshLeaderboard() {
   if (!lbChannel) return;
   const final = Date.now() >= EV.end;
   if (final && state.finalPosted) return;
-  const embed = leaderboardEmbed(final);
+  const embed = await leaderboardEmbed(final);
   if (final) {
     await lbChannel.send({ embeds: [embed], allowedMentions: { parse: [] } });
     state.finalPosted = true;
     save();
-    await alert("final", "Recruitment event ended", leaderboard(state, EV, 10, staffIds()).map((r, i) => `${i + 1}. <@${r.inviter}> — ${r.valid}`));
+    await alert("final", "Recruitment event ended", leaderboard(state, EV, 10, staffIds(), await liveFacts()).map((r, i) => `${i + 1}. <@${r.inviter}> — ${r.valid}`));
     return;
   }
   try {
@@ -299,6 +366,11 @@ async function evaluateClaim(userId: string, accountCreatedAt: number, w: string
   const other = Object.values(state.claims).find((c) => c.wallet === w && c.user !== userId);
   const flags = recordTicketWallet(state, userId, w, src.link || src.label, now, accountCreatedAt);
   if (other) { record("closed"); await alert(`claimshared:${w}`, "Claim refused: wallet already claimed by another member", [`<@${userId}> tried \`${short(w)}\`, first claimed by <@${other.user}> (${src.label})${where}`]); return { ok: false as const, reason: "wallet already claimed by another member", recorded: true }; }
+  if (bulkRecruits(state, EV).bulk.has(userId)) {
+    record("closed");
+    await blockBulkClaims(bulkRecruits(state, EV).bulk).catch((e) => console.error("bulk block", e.message));
+    return { ok: false as const, reason: "flagged alt", recorded: true };
+  }
   const pc = paidMemo;
   if (pc?.has(w)) { record("closed"); await alert(`claimpaid:${w}`, "Claim refused: wallet was already paid", [`<@${userId}> — \`${short(w)}\` already received ${pc.get(w)!.toLocaleString()} $ORM (${src.label})${where}`]); return { ok: false as const, reason: "wallet already paid", recorded: true }; }
   const a = await auditInfo();
@@ -352,6 +424,7 @@ async function importTicketClaims(g: Guild) {
     const w = card ? walletsIn(card.fields.find((f: { name: string; value: string }) => /wallet/i.test(f.name))!.value)[0] : undefined;
     if (!card || !userId || !w) { out.noCard++; continue; }
     const link = `https://discord.com/channels/${g.id}/${t.id}`;
+    if (!(await g.members.fetch(userId).catch(() => null))) { out.refused.push(`<@${userId}> \`${short(w)}\` — not in the server`); continue; }
     const r = await evaluateClaim(userId, createdAt(userId), w, { thread: t.id, link, label: "ticket import" });
     if (r.ok) out.imported++;
     else if (!r.recorded) out.skipped++;
@@ -443,7 +516,7 @@ const commands = [
     .addIntegerOption((o) => o.setName("amount").setDescription("$ORM per wallet (default 1000)").setMinValue(1))
     .addBooleanOption((o) => o.setName("include_compiled").setDescription("Also include claims already exported before (re-export)")),
   new SlashCommandBuilder().setName("scan-tickets").setDescription("Scan existing ticket channels/threads for wallets (last 100 messages each)"),
-].map((c) => c.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).toJSON());
+].map((c) => c.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).setDMPermission(false).toJSON());
 
 async function onCommand(i: ChatInputCommandInteraction) {
   const reply = (content: string) => i.reply({ content: content.slice(0, 1900), flags: 64, allowedMentions: { parse: [] } });
@@ -451,9 +524,10 @@ async function onCommand(i: ChatInputCommandInteraction) {
     case "leaderboard": await refreshLeaderboard(); return reply(lbChannel ? `Leaderboard refreshed in <#${lbChannel.id}>.` : "No invite-leaderboard channel found.");
     case "invites": {
       const u = i.options.getUser("member", true);
+      const live = await liveFacts();
       const mine = Object.values(state.joins).filter((j) => j.inviter === u.id);
       if (!mine.length) return reply(`<@${u.id}> hasn't invited anyone (since the bot started tracking).`);
-      return reply(`<@${u.id}> invited ${mine.length}:\n` + mine.map((j) => `• <@${j.member}> — ${verdict(j, state, EV)}`).join("\n"));
+      return reply(`<@${u.id}> invited ${mine.length}:\n` + mine.map((j) => `• <@${j.member}> — ${verdict(j, state, EV, live)}`).join("\n"));
     }
     case "flag-alt": case "unflag-alt": {
       const u = i.options.getUser("member", true);
@@ -508,7 +582,9 @@ async function onCommand(i: ChatInputCommandInteraction) {
       const a = await auditInfo();
       let paid: Map<string, number>;
       try { paid = await paidOnChain(MINT); paidMemo = paid; } catch (e) { return i.editReply(`⚠️ Couldn't read past payouts on-chain (${String((e as Error).message).slice(0, 80)}), so no list was built — nobody gets paid twice. Try again in a minute.`); }
-      const r = compileClaims(state, amount, { blocked: a?.blocked ?? new Set(), linked: a?.linked ?? new Map(), staff: staffIds(), paid, includeCompiled });
+      const lm = await liveMembers(true);
+      if (!lm) return i.editReply("⚠️ Couldn't load the server's member list, so no list was built. Try again in a minute.");
+      const r = compileClaims(state, amount, { blocked: a?.blocked ?? new Set(), linked: a?.linked ?? new Map(), staff: staffIds(), paid, members: lm.members, bulk: bulkRecruits(state, EV).bulk, includeCompiled });
       for (const c of r.nowPaid) { c.status = "paid"; c.paidAt = Date.now(); }
       if (!includeCompiled) for (const c of r.pay) { c.status = "compiled"; c.compiledAt = Date.now(); }
       save();
@@ -550,6 +626,7 @@ async function setupGuild(g: Guild) {
   await g.commands.set(commands).catch((e) => console.error("commands", e.message));
   // anyone who left while the bot was offline
   const members = await g.members.fetch().catch(() => null);
+  if (members) lastFullFetch = Date.now(); // counts as the verified full member list
   if (members) for (const j of Object.values(state.joins)) if (j.leftAt === undefined && !members.has(j.member)) j.leftAt = Date.now();
   lbChannel ??= findLeaderboardChannel(g);
   priceChannel ??= findPriceChannel(g);
@@ -558,6 +635,7 @@ async function setupGuild(g: Guild) {
 }
 
 client.on(Events.GuildCreate, async (g) => {
+  if (HOME_GUILD && g.id !== HOME_GUILD) { console.log(`left foreign server ${g.id}`); await g.leave().catch(() => {}); return; }
   console.log(`joined server ${g.name}`);
   await setupGuild(g);
   { const st = staffIds(); const raw = leaderboard(state, EV, 3); console.log(`staff excluded from rankings: ${st.size}; current top raw inviters: ${raw.map((r) => `${r.inviter.slice(-4)}=${r.valid}${st.has(r.inviter) ? " (staff)" : ""}`).join(", ") || "none"}`); }
@@ -568,7 +646,9 @@ client.on(Events.GuildCreate, async (g) => {
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`logged in as ${c.user.tag} in ${c.guilds.cache.size} server(s)`);
-  for (const g of c.guilds.cache.values()) {
+  HOME_GUILD ??= c.guilds.cache.first()?.id ?? null;
+  for (const g of c.guilds.cache.values()) if (g.id !== HOME_GUILD) { console.log(`left foreign server ${g.id}`); await g.leave().catch(() => {}); }
+  for (const g of c.guilds.cache.filter((g) => g.id === HOME_GUILD).values()) {
     await setupGuild(g);
     const ch = await postClaimPanel(g).catch((e) => (console.error("claim panel", e.message), null));
     console.log(ch ? `claim button live in #${ch.name}` : `claims channel not found (${CLAIM_CH})`);
@@ -603,6 +683,11 @@ client.on(Events.ThreadCreate, (t, isNew) => {
 });
 client.on(Events.MessageCreate, (m) => { scanMessage(m).catch((e) => console.error("scan", e)); });
 client.on(Events.InteractionCreate, (i) => {
+  // only act on interactions from inside the home server, from a real member — never DMs, other servers or bots
+  if (!i.inGuild() || (HOME_GUILD && i.guildId !== HOME_GUILD) || i.user.bot) {
+    if (i.isRepliable()) i.reply({ content: "This only works inside the Ormythia server.", flags: 64 }).catch(() => {});
+    return;
+  }
   if (i.isChatInputCommand()) onCommand(i).catch((e) => console.error("command", e));
   else if (i.isButton() && i.customId === "orm_claim") onClaimButton(i).catch((e) => console.error("claim button", e));
   else if (i.isModalSubmit() && i.customId === "orm_claim_modal") onClaimModal(i).catch((e) => console.error("claim modal", e));

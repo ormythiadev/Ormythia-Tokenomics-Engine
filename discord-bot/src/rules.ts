@@ -21,6 +21,7 @@ export interface State {
   alerted: Record<string, number>; // de-duplication keys → time
   claims: Record<string, Claim>; // user → their $ORM claim
   prompted: string[]; // claim threads already asked for a wallet
+  blockedSynced?: string[]; // claim wallets already pushed to the airdrop block list
 }
 export interface Claim {
   user: string;
@@ -37,31 +38,58 @@ export const emptyState = (): State => ({ joins: {}, alts: [], wallets: {}, aler
 
 export interface Event { start: number; end: number }
 
-export type InviteVerdict = "valid" | "too-new" | "left" | "alt" | "self" | "outside-window" | "unknown-inviter";
+export type InviteVerdict = "valid" | "too-new" | "left" | "alt" | "self" | "outside-window" | "unknown-inviter" | "bulk-accounts";
+/** Live facts from Discord itself (never from stored state alone): who is in the server right now, and recruits flagged as bulk-made accounts. */
+export interface Live { members?: Set<string>; bulk?: Set<string> }
 
 /** Why a join does or doesn't count for its inviter right now. */
-export function verdict(j: Join, s: State, ev: Event): InviteVerdict {
+export function verdict(j: Join, s: State, ev: Event, live: Live = {}): InviteVerdict {
   if (!j.inviter) return "unknown-inviter";
   if (j.joinedAt < ev.start || j.joinedAt >= ev.end) return "outside-window";
   if (j.inviter === j.member) return "self";
   if (s.alts.includes(j.member)) return "alt";
   if (j.joinedAt - j.accountCreatedAt < MIN_ACCOUNT_AGE_MS) return "too-new";
-  if (j.leftAt !== undefined) return "left";
+  if (j.leftAt !== undefined || (live.members && !live.members.has(j.member))) return "left";
+  if (live.bulk?.has(j.member)) return "bulk-accounts";
   return "valid";
 }
 
 export interface Row { inviter: string; valid: number; notCounted: number }
 /** Top inviters by valid invites (ties: whoever reached the count first, i.e. earlier last-valid join). */
-export function leaderboard(s: State, ev: Event, top = 10, ineligible: Set<string> = new Set()): Row[] {
+export function leaderboard(s: State, ev: Event, top = 10, ineligible: Set<string> = new Set(), live: Live = {}): Row[] {
   const m = new Map<string, Row & { lastValidAt: number }>();
   for (const j of Object.values(s.joins)) {
     if (!j.inviter || j.joinedAt < ev.start || j.joinedAt >= ev.end) continue;
     if (s.alts.includes(j.inviter) || ineligible.has(j.inviter)) continue; // flagged alts and staff can't win
+    if (live.members && !live.members.has(j.inviter)) continue; // inviters must still be in the server
     const r = m.get(j.inviter) ?? { inviter: j.inviter, valid: 0, notCounted: 0, lastValidAt: 0 };
-    if (verdict(j, s, ev) === "valid") { r.valid++; r.lastValidAt = Math.max(r.lastValidAt, j.joinedAt); } else r.notCounted++;
+    if (verdict(j, s, ev, live) === "valid") { r.valid++; r.lastValidAt = Math.max(r.lastValidAt, j.joinedAt); } else r.notCounted++;
     m.set(j.inviter, r);
   }
   return [...m.values()].filter((r) => r.valid > 0).sort((a, b) => b.valid - a.valid || a.lastValidAt - b.lastValidAt).slice(0, top).map(({ lastValidAt: _, ...r }) => r);
+}
+
+/**
+ * Recruits that look like a batch of bought / bulk-made accounts: at least `min` of one inviter's recruits whose
+ * Discord accounts were all created within `windowMs` of each other. Real friends almost never share a sign-up week.
+ */
+export function bulkRecruits(s: State, ev: Event, min = 3, windowMs = 3 * DAY_MS): { bulk: Set<string>; byInviter: Map<string, string[]> } {
+  const bulk = new Set<string>(), byInviter = new Map<string, string[]>();
+  const per = new Map<string, Join[]>();
+  for (const j of Object.values(s.joins)) {
+    if (!j.inviter || j.joinedAt < ev.start || j.joinedAt >= ev.end) continue;
+    per.set(j.inviter, [...(per.get(j.inviter) ?? []), j]);
+  }
+  for (const [inv, js] of per) {
+    const sorted = js.sort((a, b) => a.accountCreatedAt - b.accountCreatedAt);
+    const hit = new Set<string>();
+    for (let i = 0, k = 0; k < sorted.length; k++) {
+      while (sorted[k].accountCreatedAt - sorted[i].accountCreatedAt > windowMs) i++;
+      if (k - i + 1 >= min) for (let x = i; x <= k; x++) hit.add(sorted[x].member);
+    }
+    if (hit.size) { byInviter.set(inv, [...hit]); hit.forEach((m) => bulk.add(m)); }
+  }
+  return { bulk, byInviter };
 }
 
 /** Inviters whose recruits look farmed: several brand-new accounts or several that left. */
@@ -118,10 +146,12 @@ export function firstAlert(s: State, key: string, now: number, windowMs = DAY_MS
 
 export const isTicketChannel = (name: string) => /ticket|claim|support|airdrop|wallet/i.test(name);
 
-export type ClaimProblem = "alt" | "closed" | "new-account" | "wallet-shared" | "blocked" | "linked" | "staff";
+export type ClaimProblem = "alt" | "closed" | "new-account" | "wallet-shared" | "blocked" | "linked" | "staff" | "not-in-server" | "bulk-account";
 /** Whether a claim may be paid. Anything not clear-cut goes to review rather than into the payout list. */
-export function claimProblems(c: Claim, s: State, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string> }): ClaimProblem[] {
+export function claimProblems(c: Claim, s: State, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string>; members?: Set<string>; bulk?: Set<string> }): ClaimProblem[] {
   const p: ClaimProblem[] = [];
+  if (opts.bulk?.has(c.user)) p.push("bulk-account");
+  if (opts.members && !opts.members.has(c.user)) p.push("not-in-server");
   if (c.status === "closed") p.push("closed");
   if (s.alts.includes(c.user)) p.push("alt");
   if (opts.staff.has(c.user)) p.push("staff");
@@ -134,7 +164,7 @@ export function claimProblems(c: Claim, s: State, opts: { blocked: Set<string>; 
 
 /** The payout list: one row per eligible pending claim (or every eligible claim if `includeCompiled`). */
 /** `paid`: wallets that already received $ORM on-chain from the payout wallets — never listed again, whatever the claim status. */
-export function compileClaims(s: State, amount: number, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string>; paid: Map<string, number>; includeCompiled?: boolean }) {
+export function compileClaims(s: State, amount: number, opts: { blocked: Set<string>; linked: Map<string, string[]>; staff: Set<string>; paid: Map<string, number>; members?: Set<string>; bulk?: Set<string>; includeCompiled?: boolean }) {
   const pay: Claim[] = [], review: { claim: Claim; problems: ClaimProblem[] }[] = [];
   const seenWallets = new Set<string>(opts.paid.keys());
   const nowPaid: Claim[] = [];

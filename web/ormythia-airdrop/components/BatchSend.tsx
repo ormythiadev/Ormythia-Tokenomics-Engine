@@ -88,7 +88,12 @@ export default function BatchSend() {
       try {
         const paid = await alreadyPaid(publicKey);
         for (const x of r) if (!x.error && paid.has(x.wallet)) x.error = `already received ${paid.get(x.wallet)!.toLocaleString()} $ORM from you`;
-        setMsg(`Duplicate check passed — ${r.filter((x) => x.error?.startsWith("already")).length} already-paid wallet(s) skipped.`);
+        // anti-farming block list (bulk-made accounts, farming flags) — fail safe: no answer, no sending
+        const bl = await fetch("/api/airdrop/blocked-check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallets: r.filter((x) => !x.error).map((x) => x.wallet) }) });
+        if (!bl.ok) throw new Error("the anti-farming block list couldn't be checked");
+        const blocked = new Set<string>((await bl.json()).blocked);
+        for (const x of r) if (!x.error && blocked.has(x.wallet)) x.error = "blocked by the anti-farming checks";
+        setMsg(`Duplicate check passed — ${r.filter((x) => x.error?.startsWith("already")).length} already-paid and ${r.filter((x) => x.error?.startsWith("blocked")).length} blocked wallet(s) skipped.`);
         setDupOk(true);
       } catch (e) {
         setMsg(`⚠️ Duplicate check incomplete (${String((e as Error).message).slice(0, 90)}). Click Review again before sending — don't send until this check passes.`);
@@ -127,6 +132,10 @@ export default function BatchSend() {
       // re-check right before signing: something may have landed since Review
       setMsg("Re-checking for earlier payments…");
       const paidNow = await alreadyPaid(publicKey);
+      const blNow = await fetch("/api/airdrop/blocked-check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallets: good.map((r) => r.wallet) }) }).then((x) => (x.ok ? x.json() : Promise.reject(new Error("block list unavailable"))));
+      const blockedNow = new Set<string>(blNow.blocked);
+      good.filter((r) => blockedNow.has(r.wallet)).forEach((r) => { r.error = "blocked by the anti-farming checks"; });
+      if (blockedNow.size) { setRows([...rows]); throw new Error(`${blockedNow.size} wallet(s) were blocked since Review — they're now skipped. Click Review, then Send.`); }
       const late = good.filter((r) => paidNow.has(r.wallet));
       if (late.length) { late.forEach((r) => { r.error = `already received ${paidNow.get(r.wallet)!.toLocaleString()} $ORM`; }); setRows([...rows]); throw new Error(`${late.length} wallet(s) were paid since Review — they're now skipped. Click Review, then Send.`); }
       const from = getAssociatedTokenAddressSync(MINT, publicKey, false, TOKEN_2022_PROGRAM_ID);

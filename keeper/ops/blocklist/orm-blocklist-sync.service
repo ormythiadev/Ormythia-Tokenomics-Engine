@@ -1,0 +1,6 @@
+[Unit]
+Description=Sync the airdrop anti-farming block list into the publisher's EXCLUDE_FILE
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/node /usr/local/lib/orm-blocklist-sync.mjs /etc/tokenomics/publisher.env

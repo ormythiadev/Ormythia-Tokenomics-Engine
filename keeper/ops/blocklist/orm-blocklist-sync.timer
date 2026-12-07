@@ -1,0 +1,8 @@
+[Unit]
+Description=Every 5 minutes: airdrop block list → publisher EXCLUDE_FILE
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Persistent=true
+[Install]
+WantedBy=timers.target

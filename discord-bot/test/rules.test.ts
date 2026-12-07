@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compileClaims, type Claim, DAY_MS, emptyState, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, firstAlert, isTicketChannel, type State } from "../src/rules.ts";
+import { bulkRecruits, compileClaims, type Claim, DAY_MS, emptyState, leaderboard, recordTicketWallet, suspiciousInviters, verdict, walletsIn, firstAlert, isTicketChannel, type State } from "../src/rules.ts";
 
 const ev = { start: Date.UTC(2026, 11, 7), end: Date.UTC(2026, 11, 18) };
 const t0 = ev.start + DAY_MS;
@@ -109,4 +109,32 @@ test("compile claims: one row per eligible claim, problems go to review, no doub
   const r2 = compileClaims(s, 1000, { ...opts, includeCompiled: true, paid: new Map([[W[0], 1000]]) });
   assert.equal(r2.pay.length, 0);
   assert.deepEqual(r2.nowPaid.map((c) => c.user), ["u1"]);
+});
+
+test("live membership: people not in the server never count, as recruits or as inviters", () => {
+  const s = emptyState();
+  join(s, "m1", "alice"); join(s, "m2", "alice"); join(s, "m3", "ghost");
+  const members = new Set(["alice", "m1", "m3"]); // m2 left without the bot noticing; ghost isn't in the server
+  assert.equal(verdict(s.joins.m2, s, ev, { members }), "left");
+  assert.deepEqual(leaderboard(s, ev, 10, new Set(), { members }), [{ inviter: "alice", valid: 1, notCounted: 1 }]);
+});
+
+test("bulk-made accounts (created within days of each other) don't count", () => {
+  const s = emptyState();
+  for (let i = 0; i < 4; i++) join(s, `b${i}`, "farmer", { created: old + i * 3600_000 }); // 4 accounts made the same day
+  join(s, "f1", "honest", { created: old }); join(s, "f2", "honest", { created: old - 200 * DAY_MS }); join(s, "f3", "honest", { created: old - 500 * DAY_MS });
+  const { bulk, byInviter } = bulkRecruits(s, ev);
+  assert.deepEqual([...byInviter.keys()], ["farmer"]);
+  assert.equal(verdict(s.joins.b0, s, ev, { bulk }), "bulk-accounts");
+  assert.deepEqual(leaderboard(s, ev, 10, new Set(), { bulk }).map((r) => [r.inviter, r.valid]), [["honest", 3]]);
+});
+
+test("claims from bulk-made accounts or people who left go to review, never the payout list", () => {
+  const s = emptyState();
+  const W = ["CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR", "CmFDQKBa4wi3ac3tScmFyDn88QecZdNJer2uvJwABwVL", "KE2Yu2gjNPRh5637F1KicXZZD8wm49a38CYtKErVSNN"];
+  const claim = (user: string, wallet: string): Claim => ({ user, wallet, thread: "t", link: "l", at: t0, accountCreatedAt: old, status: "pending" });
+  s.claims.a = claim("a", W[0]); s.claims.b = claim("b", W[1]); s.claims.c = claim("c", W[2]);
+  const r = compileClaims(s, 1000, { blocked: new Set(), linked: new Map(), staff: new Set(), paid: new Map(), members: new Set(["a", "b"]), bulk: new Set(["b"]) });
+  assert.deepEqual(r.pay.map((c) => c.user), ["a"]);
+  assert.deepEqual(r.review.map((x) => [x.claim.user, x.problems.join("+")]), [["b", "bulk-account"], ["c", "not-in-server"]]);
 });

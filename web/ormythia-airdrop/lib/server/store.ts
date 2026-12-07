@@ -169,3 +169,10 @@ export async function alertFarming(day: number, reason: string, wallet: string |
     `\nReview: run \`node scripts/sybil-audit.mjs\`; block with POST /api/airdrop/wallets.`;
   await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ content, allowed_mentions: { parse: [] } }) }).catch(() => {});
 }
+
+/** Which of these wallets are on the block list (for the batch sender's review). */
+export async function blockedAmong(wallets: string[]): Promise<string[]> {
+  if (!wallets.length) return [];
+  const flags = await redis<number[]>("SMISMEMBER", "ormy:blocked", ...wallets);
+  return wallets.filter((_, i) => flags[i] === 1);
+}
