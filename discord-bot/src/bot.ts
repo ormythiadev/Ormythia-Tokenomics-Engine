@@ -118,6 +118,16 @@ const PRICE_CH = env("PRICE_CHANNEL", "$orm-price-feed");
 const INVITES_CH = env("INVITES_CHANNEL", "invites");
 const LEADERBOARD_CH = env("LEADERBOARD_CHANNEL", "events");
 let invitesChannel: TextChannel | null = null;
+let lastFetch = 0;
+/** Re-find any channel not found yet (e.g. after the bot is given a role that can see it). */
+function resolveChannels() {
+  const g = client.guilds.cache.first();
+  if (g && (!lbChannel || !invitesChannel || !priceChannel) && Date.now() - lastFetch > 240_000) { lastFetch = Date.now(); g.channels.fetch().catch(() => null); }
+  if (!g) return;
+  lbChannel ??= channelNamed(g, LEADERBOARD_CH);
+  priceChannel ??= channelNamed(g, PRICE_CH);
+  invitesChannel ??= channelNamed(g, INVITES_CH);
+}
 
 // ── leaderboard ──
 let lbChannel: TextChannel | null = null;
@@ -141,6 +151,7 @@ function leaderboardEmbed(final = false) {
 }
 
 async function refreshLeaderboard() {
+  resolveChannels();
   if (!lbChannel) return;
   const final = Date.now() >= EV.end;
   if (final && state.finalPosted) return;
@@ -191,6 +202,7 @@ const MINT = env("ORM_MINT", "KE2Yu2gjNPRh5637F1KicXZZD8wm49a38CYtKErVSNN");
 let priceChannel: TextChannel | null = null;
 const findPriceChannel = (g: Guild) => channelNamed(g, PRICE_CH);
 async function refreshPrice() {
+  resolveChannels();
   if (!priceChannel) return;
   const q = await fetchQuote(MINT).catch(() => null);
   if (!q) return; // keep the last good message rather than showing an error
@@ -275,7 +287,7 @@ const commands = [
 ].map((c) => c.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).toJSON());
 
 async function onCommand(i: ChatInputCommandInteraction) {
-  const reply = (content: string) => i.reply({ content: content.slice(0, 1900), ephemeral: true, allowedMentions: { parse: [] } });
+  const reply = (content: string) => i.reply({ content: content.slice(0, 1900), flags: 64, allowedMentions: { parse: [] } });
   switch (i.commandName) {
     case "leaderboard": await refreshLeaderboard(); return reply(lbChannel ? `Leaderboard refreshed in <#${lbChannel.id}>.` : "No invite-leaderboard channel found.");
     case "invites": {
@@ -311,7 +323,7 @@ async function onCommand(i: ChatInputCommandInteraction) {
       return reply(`Reopened for <@${u.id}>.`);
     }
     case "scan-tickets": {
-      await i.deferReply({ ephemeral: true });
+      await i.deferReply({ flags: 64 });
       let channels = 0, found = 0;
       const g = i.guild!;
       const targets: any[] = [...g.channels.cache.filter((c: any) => c.isTextBased?.() && isTicketChannel(c.name ?? "")).values()];
@@ -364,6 +376,16 @@ client.on(Events.InviteCreate, (i) => { const m = inviteUses.get(i.guild!.id); m
 client.on(Events.InviteDelete, (i) => { setTimeout(() => inviteUses.get(i.guild!.id)?.delete(i.code), 3000); });
 client.on(Events.GuildMemberAdd, (m) => { onJoin(m).catch((e) => console.error("join", e)); });
 client.on(Events.GuildMemberRemove, onLeave);
+client.on(Events.GuildMemberUpdate, (_o, n) => {
+  if (n.id !== client.user?.id) return; // the bot's own roles changed: re-fetch real channel names, then post
+  setTimeout(async () => {
+    await n.guild.channels.fetch().catch(() => null);
+    resolveChannels();
+    console.log(`roles changed — leaderboard: ${lbChannel?.name ?? "missing"}, invites: ${invitesChannel?.name ?? "missing"}, price: ${priceChannel?.name ?? "missing"}`);
+    await refreshLeaderboard().catch(() => {});
+  }, 3000);
+});
+client.on(Events.ChannelUpdate, () => resolveChannels());
 client.on(Events.MessageCreate, (m) => { scanMessage(m).catch((e) => console.error("scan", e)); });
 client.on(Events.InteractionCreate, (i) => { if (i.isChatInputCommand()) onCommand(i).catch((e) => console.error("command", e)); });
 
