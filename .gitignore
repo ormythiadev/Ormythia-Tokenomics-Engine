@@ -26,3 +26,7 @@ id.json
 .env
 .env.*
 !*.env.example
+
+# Game lives in its own repo (Ormythia-game)
+web/ormythia-game/
+web/ormythia-3d/
