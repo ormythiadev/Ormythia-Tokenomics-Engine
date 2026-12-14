@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Pump.fun tokenomics engine: revenue split, buybacks, LP burn, merkle rewards, NFT drip"
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib", "lib"]

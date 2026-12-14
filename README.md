@@ -70,3 +70,15 @@ git config core.hooksPath .githooks              # pre-commit check that blocks 
 ```
 
 Toolchain: Anchor 1.2.2, Rust 1.89, Node 26.
+
+## License and disclaimer
+
+Licensed under the [Apache License, Version 2.0](LICENSE) (see also [NOTICE](NOTICE)). Anyone may
+read, audit, fork and integrate these contracts and tools under its terms.
+
+The software and the deployed programs are provided **"AS IS", without warranties or conditions
+of any kind**, and, to the extent permitted by law, the authors and contributors are not liable
+for any damages or losses from their use (license sections 7 and 8). Smart contracts move real
+funds and can contain bugs: review the code and audits yourself before relying on or
+integrating them. Nothing in this repository is financial, investment or legal advice, or an
+offer of any token.
