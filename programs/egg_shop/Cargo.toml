@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Ormythia egg sale: pay ORM straight into the tokenomics buyback vault, max 4 eggs per wallet"
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib", "lib"]

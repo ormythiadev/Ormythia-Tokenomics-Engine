@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Treasury time lock (unlocks 2028-01-01), controlled by the Squads multisig"
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib", "lib"]
