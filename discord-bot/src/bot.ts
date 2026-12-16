@@ -26,6 +26,7 @@ const PROMPT = () => new EmbedBuilder().setColor(0xe2b34a).setTitle(`💰 Claim 
   .setDescription(`Reply in this thread with your **Solana wallet address** to receive your ${CLAIM_AMOUNT.toLocaleString()} $ORM.\n\n• One claim per person — one wallet, one Discord account\n• Your Discord account must be at least 7 days old\n• Paid in batches by the team after review`);
 mkdirSync(DATA, { recursive: true });
 const FILE = `${DATA}/state.json`;
+const PAID_FILE = `${DATA}/paid-scan.json`; // incremental payout scan (src/paid.ts)
 
 // ── state ──
 const state: State = existsSync(FILE) ? { ...emptyState(), ...JSON.parse(readFileSync(FILE, "utf8")) } : emptyState();
@@ -349,7 +350,7 @@ async function onClaimButton(i: any) {
 
 // on-chain payouts, refreshed in the background every 5 minutes (a claim reply can't wait for the ~30s scan)
 let paidMemo: Map<string, number> | null = null;
-const refreshPaid = () => paidOnChain(MINT).then((m) => { paidMemo = m; }, (e) => console.error("paid scan", e));
+const refreshPaid = () => paidOnChain(MINT, PAID_FILE).then((m) => { paidMemo = m; }, (e) => console.error("paid scan", e));
 setInterval(refreshPaid, 5 * 60_000);
 refreshPaid();
 
@@ -581,7 +582,7 @@ async function onCommand(i: ChatInputCommandInteraction) {
       const includeCompiled = i.options.getBoolean("include_compiled") ?? false;
       const a = await auditInfo();
       let paid: Map<string, number>;
-      try { paid = await paidOnChain(MINT); paidMemo = paid; } catch (e) { return i.editReply(`⚠️ Couldn't read past payouts on-chain (${String((e as Error).message).slice(0, 80)}), so no list was built — nobody gets paid twice. Try again in a minute.`); }
+      try { paid = await paidOnChain(MINT, PAID_FILE); paidMemo = paid; } catch (e) { return i.editReply(`⚠️ Couldn't read past payouts on-chain (${String((e as Error).message).slice(0, 80)}), so no list was built — nobody gets paid twice. Try again in a minute.`); }
       const lm = await liveMembers(true);
       if (!lm) return i.editReply("⚠️ Couldn't load the server's member list, so no list was built. Try again in a minute.");
       const r = compileClaims(state, amount, { blocked: a?.blocked ?? new Set(), linked: a?.linked ?? new Map(), staff: staffIds(), paid, members: lm.members, bulk: bulkRecruits(state, EV).bulk, includeCompiled });
