@@ -4,11 +4,13 @@ Program `egg_shop` — **`2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB`** (sourc
 
 ## What the contract does
 
-- **Price:** 100,000 ORM per egg at launch. Only your multisig can change it (behind its 48h time lock) or pause the sale.
+- **Price:** **$5 per egg, paid in ORM at the live price.** The program works out the ORM amount in each purchase: ORM/SOL from the Pump curve (after graduation: the coin's canonical PumpSwap pool), SOL/USD from Pyth's sponsored on-chain feed. $5 is a constant in the program; only an upgrade through the multisig (2-of-3, 48h time lock) can change it. The multisig can also pause the sale.
+- **No cheap eggs by pushing the price:** the keeper records the ORM price every 5 minutes, and a live price counts for at most 10% above the last hour's median. A price that falls counts in full, so an egg is worth the full $5. What remains: someone who holds the price up for half an hour can still pay less.
+- **No safe price, no sale:** with fewer than 6 records in the last hour, or a SOL price that is old, uncertain or not fully verified, purchases are refused (nothing is charged) until it's back.
 - **Limit:** at most **4 eggs per wallet, ever** — enforced on-chain, it can't be raised.
 - **Where the ORM goes:** straight into the tokenomics **buyback vault's** ORM account (`CDzo1Gfv…` → its token account). The program pins that address; a purchase can't send ORM anywhere else. From there the keeper routes it every minute like bought tokens (LP share, then 50/50 weekly rewards / daily airdrop).
 - **Record:** every wallet that buys gets an on-chain `Buyer` account (seeds `["buyer", wallet]`) holding how many eggs it bought (0–4), and each purchase emits an `EggsPurchased` event (buyer, quantity, wallet total, price, paid, time).
-- **Price-change protection:** a purchase carries the price the website showed; if the multisig changed it in between, the purchase fails instead of charging a different amount.
+- **Price protection for the buyer:** a purchase carries the most ORM per egg the buyer agreed to (the page allows 3% above what it shows). If the live price is above that when it lands, it fails and nothing is charged.
 
 ## Website: the "Buy egg" button (frontend)
 
@@ -16,9 +18,9 @@ With the player's wallet connected (Phantom / Solflare via Solana wallet-adapter
 
 ```ts
 import { Transaction } from "@solana/web3.js";
-import { buyEggsInstruction, shopState, eggsOwned } from "./eggs";   // copy keeper/src/eggs.ts + idls/egg_shop.json
+import { buyEggsInstruction, shopState, eggsOwned } from "./eggs";   // copy keeper/src/eggs.ts, egg-price.ts + idls/egg_shop.json
 
-const shop = await shopState(connection);               // shop.pricePerEgg, shop.paused
+const shop = await shopState(connection);               // shop.pricePerEgg (ORM, live), shop.paused
 const owned = await eggsOwned(connection, wallet.publicKey); // show "x / 4 eggs"
 const ix = await buyEggsInstruction(connection, wallet.publicKey, quantity); // checks limit + balance first
 const sig = await wallet.sendTransaction(new Transaction().add(ix), connection);
@@ -47,14 +49,22 @@ The on-chain `Buyer` account is the source of truth. Your backend never trusts t
 
 Each egg-wallet pair is credited once to whichever game account linked that wallet first; if a wallet is re-linked to another account, keep the `credited` count with the wallet so eggs can't be credited twice.
 
-## Going live (from the launch laptop)
+## Upgrading from the fixed price to $5 (from the launch laptop)
+
+The program was first deployed with a fixed price of 100,000 ORM per egg. Order matters: update the **keeper** first (its `egg-price` step waits quietly until the upgrade is live), then:
 
 ```bash
-cd ~/buyback_splitter/keeper
-node scripts/vault.ts solana program deploy --program-id ../target/deploy/egg_shop-keypair.json ../target/deploy/egg_shop.so
-node scripts/vault.ts run --role launch --keypair DEPLOY -- node scripts/launch.ts eggs-init --config launch.config.json        # 100,000 ORM/egg, admin = multisig vault
-node scripts/vault.ts run --role launch --keypair DEPLOY -- node scripts/launch.ts eggs-authority --config launch.config.json   # upgrade authority → multisig vault
-node scripts/eggs.ts shop                                                                                                     # check
+cd keeper
+node scripts/vault.ts solana program write-buffer ../releases/egg_shop.so             # prints <buffer>; costs about 0.6 SOL, which comes back at the upgrade
+node scripts/vault.ts solana program set-buffer-authority <buffer> --new-buffer-authority EVRLH3GUtxPfJttfgHJBMem8c4B4D9zPwDxPzEDdMwZ
+node scripts/vault.ts launch eggs-upgrade-propose --buffer <buffer>                   # checks the buffer byte for byte, then proposes
+# 2 of 3 approve in app.squads.so, wait the 48h time lock (the watchdog reports the upgrade), then:
+node scripts/vault.ts launch eggs-execute
+node scripts/eggs.ts shop                                                             # check
 ```
 
-Later, through the multisig (2-of-3 + 48h time lock): `launch.ts eggs-price-propose --price <ORM>` or `eggs-pause-propose --paused true|false` → approve in Squads → `eggs-execute`. The watchdog checks the shop's admin and upgrade authority are the multisig vault and alerts on any upgrade.
+`releases/egg_shop.so` (sha256 `a1359ed0bad5330b3d613fb02e8266d03cd0bbbefbdbed02b80779046def9f55`) is the tested build; make it yourself with Agave 3.1.x: `cd programs/egg_shop && cargo-build-sbf --tools-version v1.58`.
+
+Sales open again about 25 minutes after the upgrade, once the keeper has 6 price records. The website switches to the $5 price by itself: it looks for the keeper's price record account, which only exists after the upgrade.
+
+Pausing goes the same way: `launch.ts eggs-pause-propose --paused true|false` → approve in Squads → `eggs-execute`. The watchdog checks that the shop's admin and upgrade authority are the multisig vault, that prices keep being recorded, and alerts on any upgrade.

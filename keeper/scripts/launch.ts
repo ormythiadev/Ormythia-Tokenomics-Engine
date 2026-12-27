@@ -28,9 +28,8 @@
 //   guardian-disable --role keeper|publisher                 propose switching a bot key off
 //   guardian-execute --index <n>    execute an approved guardian proposal (no time lock)
 //   guardian-test   harmless memo-only guardian proposal: rehearse the emergency path end to end
-//   eggs-init [--price <whole ORM>]   set up the egg shop (default 100,000 ORM per egg; admin = vault)
 //   eggs-authority  hand the egg shop's upgrade authority to the vault
-//   eggs-price-propose --price <whole ORM> | eggs-pause-propose --paused true|false   multisig proposals
+//   eggs-upgrade-propose --buffer <addr> [--so <file>] | eggs-pause-propose --paused true|false   multisig proposals
 //   eggs-execute    execute the approved egg-shop proposal (after the time lock)
 //   set-roles-propose [--keeper <pubkey>] [--publisher <pubkey>] / set-roles-execute
 //                   main multisig: set new bot keys (48h). The proposal pins the CURRENT keys, so it
@@ -64,7 +63,7 @@ const { positionals, values } = parseArgs({
     keeper: { type: "string" },
     publisher: { type: "string" },
     "keep-publisher": { type: "boolean", default: false },
-    price: { type: "string" },
+    so: { type: "string" },
     paused: { type: "string" },
     "i-understand-this-is-permanent": { type: "boolean", default: false },
   },
@@ -211,28 +210,7 @@ switch (step) {
     break;
   }
 
-  case "eggs-init": {
-    const { shopPda } = await import("../src/eggs.ts");
-    const E: any = new Program(idl("egg_shop"), provider); // signs and pays with the deploy wallet
-    const mint = new PublicKey(need("mint"));
-    const mi = (await connection.getAccountInfo(mint, "confirmed"))!;
-    const whole = BigInt(values.price ?? "100000");
-    const price = whole * 10n ** BigInt(mi.data[44]);
-    const vault = new PublicKey(need("vault"));
-    await assertVault();
-    const programData = PublicKey.findProgramAddressSync([E.programId.toBuffer()], BPF_UPGRADEABLE)[0];
-    const sig = await E.methods
-      .initialize(new BN(price.toString()), vault)
-      .accountsPartial({ authority: launcher.publicKey, shop: shopPda(), mint, tokenProgram: mi.owner, program: E.programId, programData })
-      .rpc();
-    log(`egg shop initialized: ${whole.toLocaleString()} ORM per egg, admin = vault ${vault.toBase58()}: ${sig}`);
-    state.eggsInit = true;
-    save();
-    break;
-  }
-
   case "eggs-authority": {
-    if (!state.eggsInit) throw new Error("run eggs-init first (initialize needs the deploy wallet as upgrade authority)");
     await assertVault();
     const out = solanaCli(["program", "set-upgrade-authority", "2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB", "--new-upgrade-authority", need("vault"), "--skip-new-upgrade-authority-signer-check"]);
     log(out.trim());
@@ -241,24 +219,48 @@ switch (step) {
     break;
   }
 
-  case "eggs-price-propose":
+  case "eggs-upgrade-propose": {
+    // Upgrade egg_shop through the multisig. Prepare the buffer first:
+    //   solana program write-buffer ../releases/egg_shop.so
+    //   solana program set-buffer-authority <buffer> --new-buffer-authority <vault>
+    const buffer = new PublicKey(values.buffer ?? (() => { throw new Error("--buffer <address> required"); })());
+    const so = readFileSync(values.so ?? "../releases/egg_shop.so");
+    const vault = new PublicKey(need("vault"));
+    const programId = new PublicKey("2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB");
+    const programData = PublicKey.findProgramAddressSync([programId.toBuffer()], BPF_UPGRADEABLE)[0];
+    const [bi, pi] = await Promise.all([connection.getAccountInfo(buffer), connection.getAccountInfo(programData)]);
+    if (!bi || !bi.owner.equals(BPF_UPGRADEABLE) || bi.data[0] !== 1 || bi.data[4] !== 1 || !new PublicKey(bi.data.subarray(5, 37)).equals(vault))
+      throw new Error("buffer missing or its authority is not the vault - run solana program set-buffer-authority first");
+    const code = bi.data.subarray(37);
+    if (!code.subarray(0, so.length).equals(so) || code.subarray(so.length).some((x) => x !== 0)) throw new Error("the buffer does not hold this egg_shop.so - write it again");
+    if (!pi || pi.data[12] !== 1 || !new PublicKey(pi.data.subarray(13, 45)).equals(vault)) throw new Error("egg_shop's upgrade authority is not the vault");
+    if (code.length > pi.data.length - 45) throw new Error(`the new program (${code.length} bytes) does not fit in the live one (${pi.data.length - 45})`);
+    const k = (pubkey: PublicKey, isWritable: boolean, isSigner = false) => ({ pubkey, isSigner, isWritable });
+    const ix: TransactionInstruction = {
+      programId: BPF_UPGRADEABLE,
+      keys: [
+        k(programData, true), k(programId, true), k(buffer, true),
+        k(launcher.publicKey, true), // the buffer's rent goes back to the deploy wallet that paid it
+        k(new PublicKey("SysvarRent111111111111111111111111111111111"), false),
+        k(new PublicKey("SysvarC1ock11111111111111111111111111111111"), false),
+        k(vault, false, true),
+      ],
+      data: Buffer.from([3, 0, 0, 0]), // UpgradeableLoaderInstruction::Upgrade
+    } as TransactionInstruction;
+    const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo: "Egg shop: $5 per egg at the live ORM price" });
+    state.eggsTx = index.toString();
+    save();
+    log(`proposal #${index}: upgrade egg_shop from buffer ${buffer.toBase58()} → approve in Squads, wait the time lock, then launch.ts eggs-execute`);
+    break;
+  }
+
   case "eggs-pause-propose": {
     const { eggProgram, shopPda } = await import("../src/eggs.ts");
     const E = eggProgram(connection);
     const vault = new PublicKey(need("vault"));
-    let ix: TransactionInstruction;
-    let memo: string;
-    if (step === "eggs-price-propose") {
-      if (!values.price) throw new Error("--price <whole ORM per egg> required");
-      const s: any = await E.account.shop.fetch(shopPda());
-      const dec = (await connection.getAccountInfo(s.mint))!.data[44];
-      ix = await E.methods.setPrice(new BN((BigInt(values.price) * 10n ** BigInt(dec)).toString())).accountsPartial({ shop: shopPda(), admin: vault }).instruction();
-      memo = `Egg price → ${values.price} ORM`;
-    } else {
-      if (values.paused !== "true" && values.paused !== "false") throw new Error("--paused true|false required");
-      ix = await E.methods.setPaused(values.paused === "true").accountsPartial({ shop: shopPda(), admin: vault }).instruction();
-      memo = `Egg sale ${values.paused === "true" ? "paused" : "resumed"}`;
-    }
+    if (values.paused !== "true" && values.paused !== "false") throw new Error("--paused true|false required");
+    const ix: TransactionInstruction = await E.methods.setPaused(values.paused === "true").accountsPartial({ shop: shopPda(), admin: vault }).instruction();
+    const memo = `Egg sale ${values.paused === "true" ? "paused" : "resumed"}`;
     const index = await sq.proposeVaultTx(connection, launcher, new PublicKey(need("multisig")), [ix], { memo });
     state.eggsTx = index.toString();
     save();

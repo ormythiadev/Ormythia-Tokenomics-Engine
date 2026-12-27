@@ -1,5 +1,6 @@
 // Every-minute keeper pipeline. Run it once a minute (cron `* * * * *` or a systemd timer):
-//   1. oracle   — record the PumpSwap price (after graduation)
+//   1. oracle   — record the PumpSwap price (after graduation); egg-price records the price the
+//                 $5 eggs are sold at, every 5 minutes
 //   2. buyback  — every 5th minute (SWAP_EVERY_MIN): swap ≤ 1% of the pool's effective SOL reserve
 //                 for the token (after graduation; sized to stay inside the oracle band)
 //   3. crank    — collect Pump creator fees → revenue PDA, split 50/40/5/5, ROUTE bought tokens
@@ -47,6 +48,7 @@ if (swapDue) writeFileSync(slotFile, JSON.stringify({ at: Date.now() }));
 
 const steps: [string, string[], Record<string, string>][] = [
   ["oracle", [here("./oracle.ts")], {}],
+  ["egg-price", [here("./egg-price.ts")], {}],
   ...(swapDue ? ([["buyback", [here("./buyback.ts"), "--via", "pumpswap"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }]] as [string, string[], Record<string, string>][]) : []),
   ["crank", [here("./crank.ts")], {}],
   ...(swapDue ? ([["lp", [here("./lp.ts"), "--slippage-bps", "50"], { BUYBACK_MAX_DEVIATION_BPS: process.env.BUYBACK_MAX_DEVIATION_BPS ?? "250" }]] as [string, string[], Record<string, string>][]) : []),

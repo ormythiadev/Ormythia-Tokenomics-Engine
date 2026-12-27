@@ -10,13 +10,32 @@
 import { readFileSync } from "node:fs";
 import { AnchorProvider, BN, Program, Wallet } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { eggPrice, u64 } from "./egg-price.ts";
+import { PYTH_SOL_USD_ACCOUNT } from "./price.ts";
 
 export const EGG_SHOP_ID = new PublicKey("2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB");
 export const BUYBACK_VAULT = new PublicKey("CDzo1Gfv2aikonCfnESWEQwnoH3ji3MdHWpyvjBhA4Bs");
 export const MAX_EGGS_PER_WALLET = 4;
 export const shopPda = () => PublicKey.findProgramAddressSync([Buffer.from("shop")], EGG_SHOP_ID)[0];
 export const buyerPda = (wallet: PublicKey) => PublicKey.findProgramAddressSync([Buffer.from("buyer"), wallet.toBuffer()], EGG_SHOP_ID)[0];
+
+const PUMP = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+const PUMPSWAP = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA");
+const CLOCK = new PublicKey("SysvarC1ock11111111111111111111111111111111");
+/** The keeper's record of the last hour's prices. It exists once the shop charges $5. */
+export const feedPda = () => PublicKey.findProgramAddressSync([Buffer.from("price_feed")], EGG_SHOP_ID)[0];
+/** Where the live ORM/SOL price is read: the Pump curve, and the PumpSwap pool after graduation. */
+export function priceAccounts(mint: PublicKey, tokenProgram: PublicKey) {
+  const pda = (seeds: Buffer[], program: PublicKey) => PublicKey.findProgramAddressSync(seeds, program)[0];
+  const pool = pda([Buffer.from("pool"), Buffer.alloc(2), pda([Buffer.from("pool-authority"), mint.toBuffer()], PUMP).toBuffer(), mint.toBuffer(), NATIVE_MINT.toBuffer()], PUMPSWAP);
+  return {
+    curve: pda([Buffer.from("bonding-curve"), mint.toBuffer()], PUMP),
+    pool,
+    poolBase: getAssociatedTokenAddressSync(mint, pool, true, tokenProgram),
+    poolQuote: getAssociatedTokenAddressSync(NATIVE_MINT, pool, true, TOKEN_PROGRAM_ID),
+  };
+}
 
 const idl = () => JSON.parse(readFileSync(new URL("../../idls/egg_shop.json", import.meta.url), "utf8"));
 /** Read-only program client (no signer needed to read accounts or build instructions). */
@@ -25,7 +44,8 @@ export function eggProgram(connection: Connection): any {
 }
 
 export interface ShopState {
-  price: bigint; // raw units per egg
+  inDollars: boolean; // $5 per egg at the live price; false: the fixed ORM price from launch
+  price: bigint; // raw units per egg; 0 while the live price can't be read safely
   decimals: number;
   pricePerEgg: number; // whole ORM per egg
   paused: boolean;
@@ -37,10 +57,15 @@ export interface ShopState {
 
 export async function shopState(connection: Connection): Promise<ShopState> {
   const s: any = await eggProgram(connection).account.shop.fetch(shopPda(), "confirmed");
-  const mintInfo = await connection.getAccountInfo(s.mint, "confirmed");
+  const A = priceAccounts(s.mint, s.tokenProgram);
+  const [mintInfo, clock, feed, solUsd, curve, pool, poolBase, poolQuote] = await connection.getMultipleAccountsInfo(
+    [s.mint, CLOCK, feedPda(), PYTH_SOL_USD_ACCOUNT, A.curve, A.pool, A.poolBase, A.poolQuote], "confirmed");
   const decimals = mintInfo!.data[44];
-  const price = BigInt(s.price.toString());
+  const price = feed
+    ? eggPrice({ feed: feed.data, solUsd: solUsd?.data, curve: curve?.data, pool: pool?.data, poolBase: poolBase?.data, poolQuote: poolQuote?.data }, u64(clock!.data, 32)) ?? 0n
+    : BigInt(s.price.toString());
   return {
+    inDollars: !!feed,
     price,
     decimals,
     pricePerEgg: Number(price) / 10 ** decimals,
@@ -60,13 +85,14 @@ export async function eggsOwned(connection: Connection, wallet: PublicKey | stri
 }
 
 /**
- * The instruction to buy `quantity` eggs at the CURRENT price (it fails on-chain if the price
- * changes before the wallet signs, so the buyer is never charged more than shown). Pays from the
- * buyer's associated ORM account; checks the limit and the balance first for a clear error.
+ * The instruction to buy `quantity` eggs at $5 each, paying at most 3% more ORM than the price is
+ * now (above that it fails on-chain and nothing is charged). Pays from the buyer's associated ORM
+ * account; checks the limit and the balance first for a clear error.
  */
 export async function buyEggsInstruction(connection: Connection, buyer: PublicKey, quantity: number): Promise<TransactionInstruction> {
   const shop = await shopState(connection);
   if (shop.paused) throw new Error("egg sales are paused");
+  if (!shop.inDollars || !shop.price) throw new Error("the live ORM price can't be read safely right now, try again in a few minutes");
   const owned = await eggsOwned(connection, buyer);
   if (!Number.isInteger(quantity) || quantity < 1 || owned + quantity > MAX_EGGS_PER_WALLET)
     throw new Error(`this wallet owns ${owned} egg(s); at most ${MAX_EGGS_PER_WALLET - owned} more can be bought`);
@@ -75,7 +101,7 @@ export async function buyEggsInstruction(connection: Connection, buyer: PublicKe
   const cost = shop.price * BigInt(quantity);
   if (!bal || BigInt(bal.value.amount) < cost) throw new Error(`not enough ORM: ${quantity} egg(s) cost ${(Number(cost) / 10 ** shop.decimals).toLocaleString()} ORM`);
   return eggProgram(connection)
-    .methods.buyEggs(quantity, new BN(shop.price.toString()))
+    .methods.buyEggs(quantity, new BN(((shop.price * 103n) / 100n).toString()))
     .accountsPartial({
       buyer,
       mint: shop.mint,
@@ -83,6 +109,7 @@ export async function buyEggsInstruction(connection: Connection, buyer: PublicKe
       buybackVault: BUYBACK_VAULT,
       buybackToken: getAssociatedTokenAddressSync(shop.mint, BUYBACK_VAULT, true, shop.tokenProgram),
       tokenProgram: shop.tokenProgram,
+      ...priceAccounts(shop.mint, shop.tokenProgram),
     })
     .instruction();
 }

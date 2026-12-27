@@ -1,5 +1,7 @@
 # Ormythia Eggs — drop-in for the ormythia.fun Next.js site
 
+> **Out of date:** this drop-in buys at the shop's first, fixed ORM price and stops working once the $5 upgrade is live (see `EGGS.md`). ormythia.fun has its own, current version.
+
 A ready-made egg shop page: connect wallet → see price and "x / 4 owned" → buy with $ORM → the eggs appear in "Your eggs". It talks directly to the live egg shop program on Solana mainnet (`2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB`). **No backend or database is needed:** each wallet's eggs are stored on-chain by the program, so the page reads them from the blockchain, and nothing can be double-credited or lost.
 
 Tested: TypeScript-clean and `next build` passes with Next.js 15 / React 19; the purchase logic was run against the real program (buy, 4-egg limit, price-change protection).

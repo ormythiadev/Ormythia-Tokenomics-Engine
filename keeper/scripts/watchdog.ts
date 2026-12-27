@@ -111,6 +111,13 @@ now.token_locks = locks;
       const admin = new PublicKey(shop.data.subarray(8, 40)).toBase58();
       expect(admin === multisigVault, "egg shop admin = multisig vault", `EGG SHOP ADMIN is ${admin}, expected the multisig vault`);
     }
+    // $5 eggs need the keeper's price records; without them the shop refuses to sell
+    const feed = await connection.getAccountInfo(PublicKey.findProgramAddressSync([Buffer.from("price_feed")], EGG)[0]);
+    if (feed) {
+      const last = Math.max(...Array.from({ length: 16 }, (_, i) => Number(feed.data.readBigInt64LE(8 + i * 24))));
+      const mins = Math.round((Date.now() / 1000 - last) / 60);
+      expect(mins <= 30, `egg shop price recorded ${mins} min ago`, `egg shop: no price recorded for ${mins} min, so eggs can't be sold (is the keeper running?)`);
+    }
     const was = prev.programs?.egg_shop;
     if (was) expect(was.slot === eggs.slot, "egg_shop: not upgraded", `egg_shop WAS UPGRADED (slot ${was.slot} → ${eggs.slot})`);
     now.egg_shop = eggs;

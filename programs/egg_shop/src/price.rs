@@ -170,7 +170,13 @@ pub fn curve_address(mint: &Pubkey) -> Pubkey {
 pub fn pool_address(mint: &Pubkey) -> Pubkey {
     let authority = Pubkey::find_program_address(&[b"pool-authority", mint.as_ref()], &PUMP).0;
     Pubkey::find_program_address(
-        &[b"pool", &0u16.to_le_bytes(), authority.as_ref(), mint.as_ref(), WSOL.as_ref()],
+        &[
+            b"pool",
+            &0u16.to_le_bytes(),
+            authority.as_ref(),
+            mint.as_ref(),
+            WSOL.as_ref(),
+        ],
         &PUMPSWAP,
     )
     .0
@@ -249,7 +255,10 @@ mod tests {
         // mainnet, Dec 27 2026: 32.634813385 SOL / 986,369,975.595936 ORM virtual, SOL $61.05929609
         let x64 = (32_634_813_385u128 << 64) / 986_369_975_595_936;
         let raw = egg_price(x64, 6_105_929_609, -8).unwrap();
-        assert!((2_475_009_000_000..2_475_011_000_000).contains(&raw), "{raw}");
+        assert!(
+            (2_475_009_000_000..2_475_011_000_000).contains(&raw),
+            "{raw}"
+        );
         let usd = raw as f64 / 1e9 * (x64 as f64 / 2f64.powi(64)) * 61.05929609;
         assert!((usd - 5.0).abs() < 1e-6, "{usd}");
     }
@@ -276,7 +285,12 @@ mod tests {
 
     #[test]
     fn median_needs_six_records_of_the_last_hour() {
-        let mut f = PriceFeed { records: [Record::default(); SLOTS], head: 0, count: 0, bump: 0 };
+        let mut f = PriceFeed {
+            records: [Record::default(); SLOTS],
+            head: 0,
+            count: 0,
+            bump: 0,
+        };
         let t0 = 1_000_000;
         assert_eq!((f.median(t0), f.last_ts()), (None, 0));
         for i in 0..5 {

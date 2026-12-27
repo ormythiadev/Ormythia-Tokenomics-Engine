@@ -198,7 +198,11 @@ fn only_instruction(sysvar: &AccountInfo) -> Result<()> {
     let current = load_current_index_checked(sysvar)? as usize;
     let mut i = 0usize;
     while let Ok(ix) = load_instruction_at_checked(i, sysvar) {
-        let own = if i == current { crate::ID } else { COMPUTE_BUDGET };
+        let own = if i == current {
+            crate::ID
+        } else {
+            COMPUTE_BUDGET
+        };
         require!(ix.program_id == own, EggError::NotAlone);
         i += 1;
     }

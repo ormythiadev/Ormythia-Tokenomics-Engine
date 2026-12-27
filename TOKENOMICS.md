@@ -201,7 +201,7 @@ Still open:
 
 ```bash
 anchor build                                   # all three programs
-cargo test -p buyback_splitter -p token_locks -p egg_shop  # 15 unit + 19 LiteSVM flow + 11 property + 6 egg shop
+cargo test -p buyback_splitter -p token_locks -p egg_shop  # 15 unit + 19 LiteSVM flow + 11 property + 17 egg shop
 cd keeper && npm test && npx tsc --noEmit                 # 27 keeper tests + typecheck
 ```
 
