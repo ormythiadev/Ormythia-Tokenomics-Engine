@@ -85,6 +85,8 @@ UPSTASH_REDIS_REST_TOKEN=...
 CONNECTS_FEED_SECRET_KEY=[the 64 numbers from connects-feed-key.json]
 FEED_HTTP_TOKEN=<the openssl value>
 NEXT_PUBLIC_SOLANA_RPC_URL=<your website RPC key, as for the egg shop>
+SOLANA_RPC_URL=<server-side RPC URL the /api/rpc relay forwards to>
+RPC_TRUSTED_IPS=<public IPv4 of the Discord bot's server: the only caller besides this site's pages>
 ```
 
 Deploy, open `https://ormythia.fun/airdrop`, and check in once with your own wallet.
