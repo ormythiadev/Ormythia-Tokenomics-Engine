@@ -1,5 +1,5 @@
 //! End-to-end tests of the egg shop against the compiled SBF program (build it first:
-//! `cd programs/egg_shop && cargo-build-sbf --tools-version v1.58`), with a Token-2022 mint like the real
+//! `cd programs/egg_shop && cargo-build-sbf --tools-version v1.58 --arch v3`), with a Token-2022 mint like the real
 //! ORM and Pump, PumpSwap, Pyth and engine accounts laid out like the ones on mainnet.
 
 use anchor_lang::prelude::*;

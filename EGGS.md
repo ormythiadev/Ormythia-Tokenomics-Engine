@@ -63,7 +63,7 @@ node scripts/vault.ts launch eggs-execute
 node scripts/eggs.ts shop                                                             # check
 ```
 
-`releases/egg_shop.so` (sha256 `a1359ed0bad5330b3d613fb02e8266d03cd0bbbefbdbed02b80779046def9f55`) is the tested build; make it yourself with Agave 3.1.x: `cd programs/egg_shop && cargo-build-sbf --tools-version v1.58`.
+`releases/egg_shop.so` (sha256 `c0e5deb174d9d39ff4ef6a66d934b1d7c0854c5793c740864f7293bb02386cda`) is the tested build; make it yourself with Agave 3.1.x: `cd programs/egg_shop && cargo-build-sbf --tools-version v1.58 --arch v3`.
 
 Sales open again about 25 minutes after the upgrade, once the keeper has 6 price records. The website switches to the $5 price by itself: it looks for the keeper's price record account, which only exists after the upgrade.
 
