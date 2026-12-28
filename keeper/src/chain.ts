@@ -7,6 +7,7 @@ import { AnchorProvider, BN, Program, Wallet } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync, NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { installPriorityFees, withRebateAddress } from "./fees.ts";
+import { assertLocksAllowed, personalLocks } from "./locks.ts";
 
 export { BN };
 
@@ -196,7 +197,7 @@ function readExcludeFile(excludeFile?: string): string[] {
 export function rewardExclusions(P: Record<string, unknown>, mint: PublicKey, tokenProgram: PublicKey, excludeFile?: string): string[] {
   const pool = canonicalPool(mint, tokenProgram);
   const [bondingCurve] = PublicKey.findProgramAddressSync([Buffer.from("bonding-curve"), mint.toBuffer()], PUMP_PROGRAM_ID);
-  return [
+  const excluded = [
     ...Object.values(P).filter((v): v is PublicKey => v instanceof PublicKey).map((k) => k.toBase58()),
     pool.pool.toBase58(),
     pool.poolAuthority.toBase58(),
@@ -206,4 +207,8 @@ export function rewardExclusions(P: Record<string, unknown>, mint: PublicKey, to
     ...(process.env.SQUADS_VAULT ? [process.env.SQUADS_VAULT] : []), // the multisig vault (coin creator)
     ...readExcludeFile(excludeFile),
   ];
+  // a listed personal lock counts for its wallet (src/locks.ts); its own address is never paid
+  const locks = personalLocks();
+  assertLocksAllowed(locks, excluded);
+  return [...excluded, ...locks.map((l) => l.lock)];
 }

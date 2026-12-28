@@ -27,6 +27,7 @@ import { acquireLock, atomicWrite, readEvents, settlePending } from "../src/file
 import {
   ata, connect, env, hexToBytes, KIND_HOURLY, pdas, rewardExclusions, requireSquadsVault, spendableLamports, tokenProgramOf, toBN,
 } from "../src/chain.ts";
+import { creditLocks, personalLocks } from "../src/locks.ts";
 
 const { values } = parseArgs({
   options: {
@@ -160,7 +161,8 @@ if (!values["no-publish"] && inFlight) {
       minTwab,
       excluded: [...rewardExclusions(P, mint, tokenProgram, process.env.EXCLUDE_FILE), ...bots.map(([, k]) => k.toBase58())],
     };
-    const events = readEvents(`${dir}/events.jsonl`);
+    const locks = personalLocks(); // tokens in these locks count for the wallet that locked them
+    const events = creditLocks(readEvents(`${dir}/events.jsonl`), locks);
     const carryIn = new Map<string, bigint>(Object.entries(carryState.carry).map(([k, v]) => [k, BigInt(v)]));
     const { scored, payouts: holderPayouts, carry } = hourlyPayouts(events, params, topBudget, carryIn);
     const carryOut = Object.fromEntries([...carry].map(([k, v]) => [k, v.toString()]));
@@ -179,6 +181,7 @@ if (!values["no-publish"] && inFlight) {
       const dist = buildDistribution(KIND_HOURLY, epoch, payouts, {
         ...params,
         ...priceInfo,
+        ...(locks.length ? { locks } : {}),
         hourlySolBps: Number(bps),
         budget: budget.toString(),
         // gas top-ups for the bots (capped at BOT_TOPUP_MAX_SOL each; the watchdog checks the cap)

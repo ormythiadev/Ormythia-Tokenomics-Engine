@@ -243,6 +243,8 @@ try {
   // pins the watchdog owns (never read from the publisher's file)
   const tpW = await tpo(connection, mint);
   if (!process.env.SQUADS_VAULT && process.env.EXPECTED_MULTISIG) process.env.SQUADS_VAULT = process.env.EXPECTED_MULTISIG;
+  const { personalLocks, unknownLocks } = await import("../src/locks.ts");
+  const locks = personalLocks();
   const requiredExcluded = [...rewardExclusions(P, mint, tpW, undefined), ...(process.env.REQUIRED_EXCLUDED ?? "").split(",").map((x) => x.trim()).filter(Boolean)];
   // read supply/decimals from the mint account itself (getTokenSupply is an "indexed" call some
   // free RPCs refuse); same layout in SPL Token and Token-2022: supply u64 @36, decimals u8 @44
@@ -273,7 +275,14 @@ try {
     for (let attempt = 0; attempt < 3 && v === undefined; attempt++) {
       try {
         const r = await connection.getTokenAccountsByOwner(new PublicKey(w), { mint }, "confirmed");
-        v = r.value.reduce((a: bigint, x: any) => a + x.account.data.readBigUInt64LE(64), 0n);
+        let sum: bigint = r.value.reduce((a: bigint, x: any) => a + x.account.data.readBigUInt64LE(64), 0n);
+        // plus what it holds in its listed personal locks, exactly as the publisher counts it
+        for (const k of locks.filter((k) => k.wallet === w)) {
+          const a = await connection.getAccountInfo(new PublicKey(k.account), "confirmed");
+          const inLock = a && new PublicKey(a.data.subarray(32, 64)).toBase58() === k.lock && new PublicKey(a.data.subarray(0, 32)).equals(mint) ? a.data.readBigUInt64LE(64) : 0n;
+          sum += inLock < BigInt(k.amount) ? inLock : BigInt(k.amount);
+        }
+        v = sum;
       } catch {
         await new Promise((res) => setTimeout(res, 1500));
       }
@@ -364,6 +373,7 @@ try {
         // empty hours that can really lie between the two roots, from chain times (+1 slack)
         const maxEmptyHours = prevPublishedAt !== undefined ? Math.max(0, Math.round((publishedAt - prevPublishedAt) / 3600)) : launchTs ? Math.ceil((publishedAt - launchTs) / 3600) : 24 * 30;
         issues.push(...checkCarryChain(file, previous, { epoch, minSolPayout, maxEmptyHours }));
+        issues.push(...unknownLocks(file.params?.locks, locks));
         issues.push(...recomputeHourly(file, { minSolPayout, botTopUpMax, botKeys, maxShareBps: hourlyMaxShare, requiredExcluded, publishedAt, launchTs, supply }));
         if (inWindow) {
           const sc: any[] = file.params?.scores ?? [];
