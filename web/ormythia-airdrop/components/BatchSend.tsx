@@ -8,6 +8,7 @@ import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
 import { ORM_MINT } from "../lib/airdropDay";
+import { alreadyPaidFrom } from "../lib/paidScan";
 import { base58Encode as bs58encode } from "../lib/base58";
 
 const MINT = new PublicKey(ORM_MINT);
@@ -34,34 +35,6 @@ function parse(text: string, exclude: Set<string>): Row[] {
   }).filter((r): r is Row => !!r);
 }
 
-/** Wallets that already received $ORM from the team: scans every team payout wallet's history (up to 2,000 txs each). */
-async function alreadyPaidFrom(connection: any, sender: PublicKey): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  const senders = [...new Set([...TEAM_SENDERS, sender.toBase58()])];
-  for (const from of senders) {
-    const sigs: any[] = [];
-    let before: string | undefined;
-    for (let page = 0; page < 2; page++) {
-      const p = await connection.getSignaturesForAddress(new PublicKey(from), { limit: 1000, ...(before ? { before } : {}) });
-      sigs.push(...p.filter((x: any) => !x.err));
-      if (p.length < 1000) break;
-      before = p[p.length - 1].signature;
-    }
-    for (let i = 0; i < sigs.length; i += 4) {
-      const txs = await Promise.all(sigs.slice(i, i + 4).map((x: any) => connection.getParsedTransaction(x.signature, { maxSupportedTransactionVersion: 1 }).catch(() => null)));
-      for (const tx of txs) {
-        if (!tx?.meta) throw new Error("some past transactions couldn't be read — the duplicate check is incomplete"); // fail safe
-        const pre = new Map<string, number>((tx.meta.preTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT).map((b: any) => [b.owner, Number(b.uiTokenAmount.uiAmountString)]));
-        for (const b of (tx.meta.postTokenBalances ?? []).filter((b: any) => b.mint === ORM_MINT && !senders.includes(b.owner))) {
-          const d = Number(b.uiTokenAmount.uiAmountString) - (pre.get(b.owner) ?? 0);
-          if (d > 0) out.set(b.owner, (out.get(b.owner) ?? 0) + d);
-        }
-      }
-    }
-  }
-  return out;
-}
-
 export default function BatchSend() {
   const { connection } = useConnection();
   const { publicKey, signAllTransactions } = useWallet();
@@ -74,7 +47,7 @@ export default function BatchSend() {
   const [balanceErr, setBalanceErr] = useState("");
   const [dupOk, setDupOk] = useState(false);
 
-  const alreadyPaid = (pk: PublicKey) => alreadyPaidFrom(connection, pk);
+  const alreadyPaid = (pk: PublicKey) => alreadyPaidFrom(connection, [...new Set([...TEAM_SENDERS, pk.toBase58()])], (a) => new PublicKey(a));
   const exclude = useMemo(() => new Set(excl.split(/[\s,;]+/).filter(Boolean)), [excl]);
   const good = (rows ?? []).filter((r) => !r.error);
   const total = good.reduce((a, r) => a + r.amount, 0);
@@ -83,8 +56,8 @@ export default function BatchSend() {
     const r = parse(text, exclude);
     if (publicKey) for (const x of r) if (!x.error && x.wallet === publicKey.toBase58()) x.error = "this is your own wallet";
     if (publicKey) {
-      // never pay twice: skip anyone who already received $ORM from this wallet in its recent history
-      setMsg("Checking your recent transfers so nobody is paid twice…");
+      // never pay twice: skip anyone who ever received $ORM from a team payout wallet or this one
+      setMsg("Checking every past payment so nobody is paid twice (can take a few minutes)…");
       try {
         const paid = await alreadyPaid(publicKey);
         for (const x of r) if (!x.error && paid.has(x.wallet)) x.error = `already received ${paid.get(x.wallet)!.toLocaleString()} $ORM from you`;
