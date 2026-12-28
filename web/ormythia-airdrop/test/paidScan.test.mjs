@@ -6,58 +6,73 @@ const { alreadyPaidFrom } = await import("../lib/paidScan.ts");
 const { ORM_MINT } = await import("../lib/airdropDay.ts");
 
 const bal = (owner, n, mint = ORM_MINT) => ({ owner, mint, uiTokenAmount: { uiAmountString: String(n) } });
-/** `history`: sender → signatures, newest first. Transaction s<n> pays wallet w<n> 1000 $ORM from TEAM. */
-function chain(history, opts = {}) {
-  const calls = { pages: 0, txs: 0 };
-  return { calls, history,
+/** `n` past payments: s<k> pays wallet w<k> 1000 $ORM from TEAM. A wallet's token account is "acc-<wallet>" and also has other traffic. */
+function chain(n, opts = {}) {
+  const c = { pages: 0, read: [] };
+  const list = (a) => {
+    if (a === "TEAM") return Array.from({ length: c.n }, (_, i) => ({ signature: `s${c.n - 1 - i}`, err: opts.failed === `s${c.n - 1 - i}` ? {} : null }));
+    if (a === "ME") return opts.me ?? [];
+    const k = Number(a.slice(5)); // acc-w<k>
+    const own = Array.from({ length: opts.trades ?? 3 }, (_, i) => ({ signature: `trade${k}-${i}`, err: null }));
+    return k < c.n ? [...own, { signature: `s${k}`, err: null }] : own; // the payment is the oldest thing the account did
+  };
+  return Object.assign(c, { n,
     getSignaturesForAddress: async (a, { limit, before }) => {
-      calls.pages++;
-      const l = history[a] ?? [], at = before ? l.findIndex((x) => x.signature === before) + 1 : 0;
+      c.pages++;
+      if (a === opts.unreadableAccount) throw new Error("429");
+      const l = list(a), at = before ? l.findIndex((x) => x.signature === before) + 1 : 0;
       return l.slice(at, at + limit);
     },
     getParsedTransaction: async (s) => {
-      calls.txs++;
+      c.read.push(s);
       if (s === opts.unreadable) throw new Error("429");
-      const n = s.slice(1);
-      return { meta: { preTokenBalances: [bal("TEAM", 5000), bal("w" + n, 1)], postTokenBalances: [bal("TEAM", 4000), bal("w" + n, 1001), bal("x" + n, 7, "other mint")] } };
-    } };
+      const k = s.slice(1);
+      return { meta: { preTokenBalances: [bal("TEAM", 5000), bal("w" + k, 1)], postTokenBalances: [bal("TEAM", 4000), bal("w" + k, 1001), bal("x" + k, 7, "other mint")] } };
+    } });
 }
-const sigs = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ signature: `s${from + n - 1 - i}`, err: null }));
-const run = (c, senders = ["TEAM"], cache = new Map()) => alreadyPaidFrom(c, senders, (a) => a, cache);
+const run = (c, wallets, { senders = ["TEAM"], cache = new Map(), accounts = async (w) => [`acc-${w}`] } = {}) => alreadyPaidFrom(c, senders, wallets, accounts, (a) => a, cache);
 
-test("payments older than 2,000 transactions are still found", async () => {
-  const paid = await run(chain({ TEAM: sigs(3500) }));
-  assert.equal(paid.size, 3500);
-  assert.equal(paid.get("w0"), 1000); // the very first one
-  assert.ok(!paid.has("TEAM") && !paid.has("x0"));
+test("five wallets: only their own payments are read, however long the history is", async () => {
+  const c = chain(3500);
+  const paid = await run(c, ["w0", "w1200", "w9001", "w9002", "w9003"]); // w0 is the very first payment ever
+  assert.deepEqual([...paid].sort(), [["w0", 1000], ["w1200", 1000]]);
+  assert.deepEqual(c.read.sort(), ["s0", "s1200"]);
+  assert.equal(c.pages, 4 + 5);
 });
 
-test("a history of exactly full pages ends", async () => {
-  const c = chain({ TEAM: sigs(2000) });
-  assert.equal((await run(c)).size, 2000);
-  assert.equal(c.calls.pages, 3);
+test("a payment behind thousands of the wallet's own trades is still found", async () => {
+  assert.equal((await run(chain(5, { trades: 2500 }), ["w3"])).get("w3"), 1000);
+});
+
+test("histories of exactly full pages end", async () => {
+  const c = chain(2000);
+  assert.equal((await run(c, ["w7"])).size, 1);
+  assert.equal(c.pages, 3 + 1);
 });
 
 test("failed transactions paid nobody", async () => {
-  const paid = await run(chain({ TEAM: [{ signature: "s1", err: {} }, { signature: "s0", err: null }] }));
+  assert.equal((await run(chain(3, { failed: "s1" }), ["w1"])).size, 0);
+});
+
+test("anything unreadable stops the check: a transaction, a history or a wallet's accounts; a retry works", async () => {
+  const cache = new Map();
+  await assert.rejects(run(chain(10, { unreadable: "s4" }), ["w4", "w5"], { cache }), /incomplete/);
+  await assert.rejects(run(chain(10, { unreadableAccount: "acc-w4" }), ["w4"], { cache }));
+  await assert.rejects(run(chain(10, { unreadableAccount: "TEAM" }), ["w4"], { cache }));
+  await assert.rejects(run(chain(10), ["w4"], { cache, accounts: async () => { throw new Error("503"); } }));
+  assert.equal((await run(chain(10), ["w4", "w5"], { cache })).size, 2);
+});
+
+test("the check before sending sees a payment made since Review", async () => {
+  const cache = new Map(), c = chain(5);
+  assert.equal((await run(c, ["w4", "w5"], { cache })).size, 1);
+  c.n = 6;
+  assert.equal((await run(c, ["w4", "w5"], { cache })).get("w5"), 1000);
+  assert.deepEqual(c.read, ["s4", "s5"]);
+});
+
+test("a transaction in two senders' histories or two accounts counts once, senders are left out", async () => {
+  const c = chain(1, { me: [{ signature: "s0", err: null }] });
+  const paid = await run(c, ["w0", "w0", "ME"], { senders: ["TEAM", "ME"], accounts: async (w) => [`acc-${w}`, `acc-${w}`] });
   assert.deepEqual([...paid], [["w0", 1000]]);
-});
-
-test("anything unreadable stops the check, and a retry reads it", async () => {
-  const cache = new Map(), h = { TEAM: sigs(10) };
-  await assert.rejects(run(chain(h, { unreadable: "s0" }), ["TEAM"], cache), /incomplete/);
-  assert.equal((await run(chain(h), ["TEAM"], cache)).size, 10);
-});
-
-test("the second check reads only what is new, and sees it", async () => {
-  const cache = new Map(), c = chain({ TEAM: sigs(100) });
-  await run(c, ["TEAM"], cache);
-  c.history.TEAM = [{ signature: "s100", err: null }, ...c.history.TEAM];
-  assert.equal((await run(c, ["TEAM"], cache)).get("w100"), 1000);
-  assert.equal(c.calls.txs, 101);
-});
-
-test("a transaction in two senders' histories counts once", async () => {
-  const paid = await run(chain({ TEAM: sigs(1), ME: sigs(1) }), ["TEAM", "ME"]);
-  assert.equal(paid.get("w0"), 1000);
 });

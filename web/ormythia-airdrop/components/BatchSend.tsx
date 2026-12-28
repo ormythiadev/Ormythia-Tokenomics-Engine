@@ -47,7 +47,14 @@ export default function BatchSend() {
   const [balanceErr, setBalanceErr] = useState("");
   const [dupOk, setDupOk] = useState(false);
 
-  const alreadyPaid = (pk: PublicKey) => alreadyPaidFrom(connection, [...new Set([...TEAM_SENDERS, pk.toBase58()])], (a) => new PublicKey(a));
+  // the account payouts go to (always checked, even if closed since) plus any other $ORM account the wallet has now
+  const ormAccounts = async (wallet: string) => {
+    const owner = new PublicKey(wallet);
+    const usual = getAssociatedTokenAddressSync(MINT, owner, true, TOKEN_2022_PROGRAM_ID);
+    const now = await connection.getTokenAccountsByOwner(owner, { mint: MINT });
+    return [usual, ...now.value.map((x) => x.pubkey).filter((k) => !k.equals(usual))];
+  };
+  const alreadyPaid = (pk: PublicKey, wallets: string[]) => alreadyPaidFrom(connection, [...new Set([...TEAM_SENDERS, pk.toBase58()])], wallets, ormAccounts, (a) => new PublicKey(a));
   const exclude = useMemo(() => new Set(excl.split(/[\s,;]+/).filter(Boolean)), [excl]);
   const good = (rows ?? []).filter((r) => !r.error);
   const total = good.reduce((a, r) => a + r.amount, 0);
@@ -57,9 +64,9 @@ export default function BatchSend() {
     if (publicKey) for (const x of r) if (!x.error && x.wallet === publicKey.toBase58()) x.error = "this is your own wallet";
     if (publicKey) {
       // never pay twice: skip anyone who ever received $ORM from a team payout wallet or this one
-      setMsg("Checking every past payment so nobody is paid twice (can take a few minutes)…");
+      setMsg("Checking every past payment so nobody is paid twice (a few seconds for a short list)…");
       try {
-        const paid = await alreadyPaid(publicKey);
+        const paid = await alreadyPaid(publicKey, r.filter((x) => !x.error).map((x) => x.wallet));
         for (const x of r) if (!x.error && paid.has(x.wallet)) x.error = `already received ${paid.get(x.wallet)!.toLocaleString()} $ORM from you`;
         // anti-farming block list (bulk-made accounts, farming flags) — fail safe: no answer, no sending
         const bl = await fetch("/api/airdrop/blocked-check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallets: r.filter((x) => !x.error).map((x) => x.wallet) }) });
@@ -104,7 +111,7 @@ export default function BatchSend() {
     try {
       // re-check right before signing: something may have landed since Review
       setMsg("Re-checking for earlier payments…");
-      const paidNow = await alreadyPaid(publicKey);
+      const paidNow = await alreadyPaid(publicKey, good.map((r) => r.wallet));
       const blNow = await fetch("/api/airdrop/blocked-check", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallets: good.map((r) => r.wallet) }) }).then((x) => (x.ok ? x.json() : Promise.reject(new Error("block list unavailable"))));
       const blockedNow = new Set<string>(blNow.blocked);
       good.filter((r) => blockedNow.has(r.wallet)).forEach((r) => { r.error = "blocked by the anti-farming checks"; });

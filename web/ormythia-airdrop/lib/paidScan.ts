@@ -20,28 +20,42 @@ function received(tx: any): [string, number][] {
     .filter(([, d]) => d > 0);
 }
 
-/** wallet → total $ORM received from any of `senders` (their own wallets are left out). `toKey` makes the RPC's address type. */
-export async function alreadyPaidFrom(rpc: HistoryReader, senders: string[], toKey: (address: string) => any, cache = seen): Promise<Map<string, number>> {
-  const all = new Set<string>(); // a transfer between two senders is in both histories: count it once
-  for (const from of senders) {
-    let before: string | undefined;
-    for (;;) {
-      const page = await rpc.getSignaturesForAddress(toKey(from), { limit: 1000, ...(before ? { before } : {}) });
-      for (const x of page) if (!x.err) all.add(x.signature);
-      if (page.length < 1000) break;
-      before = page[page.length - 1].signature;
-    }
+async function history(rpc: HistoryReader, address: any): Promise<string[]> {
+  const out: string[] = [];
+  let before: string | undefined;
+  for (;;) {
+    const page = await rpc.getSignaturesForAddress(address, { limit: 1000, ...(before ? { before } : {}) });
+    for (const x of page) if (!x.err) out.push(x.signature);
+    if (page.length < 1000) return out;
+    before = page[page.length - 1].signature;
   }
-  const missing = [...all].filter((s) => !cache.has(s));
-  for (let i = 0; i < missing.length; i += 4) {
-    const part = missing.slice(i, i + 4);
-    const txs = await Promise.all(part.map((s) => rpc.getParsedTransaction(s, { maxSupportedTransactionVersion: 1 }).catch(() => null)));
-    txs.forEach((tx, k) => {
-      if (!tx?.meta) throw new Error("some past transactions couldn't be read — the duplicate check is incomplete");
-      cache.set(part[k], received(tx));
-    });
-  }
+}
+
+/** Runs `job` over `list`, four at a time (the site's relay limits how fast one visitor may ask). */
+async function fourAtATime<T>(list: T[], job: (x: T) => Promise<void>) {
+  for (let i = 0; i < list.length; i += 4) await Promise.all(list.slice(i, i + 4).map(job));
+}
+
+/** wallet → total $ORM it received from any of `senders`, for the `wallets` asked about. A payment is in the sender's
+ *  history AND in the receiving token account's, so only transactions found in both are read: a short list takes seconds,
+ *  however long the payout history is. `accountsOf` gives a wallet's $ORM token accounts, the default one always included
+ *  (even when it is closed today: its history stays). */
+export async function alreadyPaidFrom(rpc: HistoryReader, senders: string[], wallets: string[], accountsOf: (wallet: string) => Promise<any[]>, toKey: (address: string) => any, cache = seen): Promise<Map<string, number>> {
+  const sent = new Set<string>();
+  for (const from of senders) for (const s of await history(rpc, toKey(from))) sent.add(s);
+  const shared = new Map<string, Set<string>>(); // a Set: two senders or two accounts in one transaction count once
+  await fourAtATime([...new Set(wallets)].filter((w) => !senders.includes(w)), async (w) => {
+    const both = new Set<string>();
+    for (const account of await accountsOf(w)) for (const s of await history(rpc, account)) if (sent.has(s)) both.add(s);
+    shared.set(w, both);
+  });
+  const missing = [...new Set([...shared.values()].flatMap((x) => [...x]))].filter((s) => !cache.has(s));
+  await fourAtATime(missing, async (s) => {
+    const tx = await rpc.getParsedTransaction(s, { maxSupportedTransactionVersion: 1 }).catch(() => null);
+    if (!tx?.meta) throw new Error("some past transactions couldn't be read — the duplicate check is incomplete");
+    cache.set(s, received(tx));
+  });
   const out = new Map<string, number>();
-  for (const s of all) for (const [owner, d] of cache.get(s)!) if (!senders.includes(owner)) out.set(owner, (out.get(owner) ?? 0) + d);
+  for (const [w, both] of shared) for (const s of both) for (const [owner, d] of cache.get(s)!) if (owner === w) out.set(w, (out.get(w) ?? 0) + d);
   return out;
 }
