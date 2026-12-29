@@ -331,7 +331,7 @@ test("daily airdrop: weighted by holding — splitting a bag across wallets gain
 });
 
 test("crash-safe publisher state: torn event lines are skipped, pending files settle by the chain", async () => {
-  const { mkdtempSync, writeFileSync, existsSync } = await import("node:fs");
+  const { mkdtempSync, writeFileSync, existsSync, utimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { readEvents, settlePending, acquireLock } = await import("../src/files.ts");
   const d = mkdtempSync(`${tmpdir()}/tk-`);
@@ -339,6 +339,9 @@ test("crash-safe publisher state: torn event lines are skipped, pending files se
   assert.equal(readEvents(`${d}/events.jsonl`, () => {}).length, 1);
   writeFileSync(`${d}/daily-1.json.pending`, JSON.stringify({ epoch: "1", root: "aa" }));
   writeFileSync(`${d}/daily-2.json.pending`, JSON.stringify({ epoch: "2", root: "bb" }));
+  // grace 0 must drop an unpublished file even when its mtime is slightly ahead of the clock
+  const ahead = new Date(Date.now() + 2_000);
+  utimesSync(`${d}/daily-2.json.pending`, ahead, ahead);
   await settlePending(d, async (e) => (e === 1n ? "aa" : null), () => {}, 0);
   assert.ok(existsSync(`${d}/daily-1.json`), "landed on-chain → kept");
   assert.ok(!existsSync(`${d}/daily-2.json`) && !existsSync(`${d}/daily-2.json.pending`), "never published → dropped");
