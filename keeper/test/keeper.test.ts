@@ -403,6 +403,11 @@ test("watchdog recompute: honest daily root passes; lowered minimum / dropped ex
   assert.ok(recomputeDaily(noEx, kp.publicKey.toBase58(), pins).some((i) => /exclusion list drops/.test(i)));
   const foreign = mk([{ claimant: attacker, sol: 0n, tokens: 99_000n }], params);
   assert.ok(recomputeDaily(foreign, kp.publicKey.toBase58(), pins).some((i) => /not in the signed connects feed/.test(i)));
+  const inflated = { ...pins, independentHoldings: { [a]: 5000n, [b]: 2000n } };
+  assert.deepEqual(recomputeDaily(honest, kp.publicKey.toBase58(), inflated), []);
+  const lie = mk(dailyPayouts(connects, 100_000n, params), params);
+  (lie as any).params.holdings[a].holding = "50000";
+  assert.ok(recomputeDaily(lie, kp.publicKey.toBase58(), inflated).some((i) => /differs from the watchdog/.test(i)));
 });
 
 test("watchdog carry chain: must chain from epoch − 1; accrual and empty hours bounded by chain time", async () => {

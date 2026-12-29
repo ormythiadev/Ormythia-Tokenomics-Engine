@@ -63,7 +63,25 @@ if (values.account && values.wallet) {
   for (const l of locks) {
     const now = await look(l.account, l.wallet);
     check(now?.lock === l.lock, "the lock address is the listed one");
-    check(BigInt(now?.amount ?? "0") >= BigInt(l.amount), "at least the listed amount is still locked");
+    check(BigInt(now?.amount ?? "0") >= BigInt(l.amount), "at least the listed amount is still in the escrow");
+    const escrow = await connection.getAccountInfo(new PublicKey(l.lock));
+    if (!escrow || escrow.data.length < 208) check(false, "lock account is not a Jupiter Lock escrow");
+    else {
+      const cliff = Number(escrow.data.readBigUInt64LE(144));
+      const freq = Number(escrow.data.readBigUInt64LE(152));
+      const periods = Number(escrow.data.readBigUInt64LE(176));
+      const claimed = escrow.data.readBigUInt64LE(184);
+      const cancelled = escrow.data.readBigUInt64LE(200);
+      const unlock = cliff + freq * periods;
+      const cancelMode = escrow.data[138];
+      const recipientMode = escrow.data[137];
+      console.log(`       unlock ${new Date(unlock * 1000).toISOString()}  cancel_mode ${cancelMode}  recipient_mode ${recipientMode}  claimed ${claimed}`);
+      check(cancelled === 0n, "escrow is not cancelled");
+      check(cancelMode === 0, "nobody can cancel this lock");
+      check(recipientMode === 0, "the recipient cannot be changed");
+      check(Date.now() / 1000 < unlock, `still locked until ${new Date(unlock * 1000).toISOString()}`);
+      if (Date.now() / 1000 >= unlock) console.log("       this escrow is unlocked and claimable — do not describe it as locked");
+    }
   }
 }
 if (bad) {

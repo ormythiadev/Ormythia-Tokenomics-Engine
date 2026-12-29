@@ -43,7 +43,7 @@ Pump creator fees (100% locked to the revenue PDA)
 |---|---|
 | `programs/buyback_splitter` | Revenue split, buybacks and LP (PumpSwap CPIs with oracle, size, slippage and tamper guards), merkle reward distributor, NFT drip, dev SOL. Upgradeable only by the multisig during the bake-in, then frozen (immutable). |
 | `programs/token_locks` | Treasury time lock; authority and upgrade authority = the Squads multisig (governance can be added later). |
-| `programs/egg_shop` | Egg shop: $5 per egg in ORM at the live price, max 4 per wallet, payments go only to the buyback vault. |
+| `programs/egg_shop` | Egg shop: $5 per egg in ORM at the live price, max 4 per wallet, payments go only to the buyback vault. The upgrade is queued in Squads; until it executes the live shop still charges 100,000 ORM. |
 | `keeper/` | Bots (every-minute keeper pipeline, publisher, watchdog), launch orchestration, encrypted secrets vault, signed activity feeds. |
 | `keeper/ops/server/` | One-shot server installer and sandboxed systemd units. |
 | `idls/` | Program interfaces (ours and Pump's). |

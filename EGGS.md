@@ -2,6 +2,9 @@
 
 Program `egg_shop` — **`2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB`** (source: `programs/egg_shop`).
 
+> **Status (2026-12-29):** the `$5` upgrade is queued in the Squads multisig and is inside its 48-hour time lock. Until that upgrade executes, the live shop still charges the fixed price of **100,000 ORM per egg**, and the price-feed account does not exist yet. After execution, sales stay closed until the keeper has recorded 6 prices. See `docs/ADMIN_ACTIONS.md`.
+
+
 ## What the contract does
 
 - **Price:** **$5 per egg, paid in ORM at the live price.** The program works out the ORM amount in each purchase: ORM/SOL from the Pump curve (after graduation: the coin's canonical PumpSwap pool), SOL/USD from Pyth's sponsored on-chain feed. $5 is a constant in the program; only an upgrade through the multisig (2-of-3, 48h time lock) can change it. The multisig can also pause the sale.

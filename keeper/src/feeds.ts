@@ -138,12 +138,18 @@ export function verifyFeed(env: unknown, o: VerifyOpts): { payload: FeedPayload;
 export const MAX_FEED_BYTES = 64 * 1024 * 1024;
 export async function loadFeed(locator: string, bearerToken?: string): Promise<unknown> {
   if (/^https:\/\//.test(locator)) {
-    const r = await fetch(locator, { headers: bearerToken ? { authorization: `Bearer ${bearerToken}` } : {}, signal: AbortSignal.timeout(30_000) });
+    const r = await fetch(locator, { headers: bearerToken ? { authorization: `Bearer ${bearerToken}` } : {}, signal: AbortSignal.timeout(30_000), redirect: "error" });
     if (!r.ok) throw new Error(`feed ${locator}: HTTP ${r.status}`);
     if (Number(r.headers.get("content-length") ?? 0) > MAX_FEED_BYTES) throw new Error(`feed ${locator}: larger than ${MAX_FEED_BYTES} bytes`);
-    const text = await r.text();
-    if (text.length > MAX_FEED_BYTES) throw new Error(`feed ${locator}: larger than ${MAX_FEED_BYTES} bytes`);
-    return JSON.parse(text);
+    if (!r.body) throw new Error(`feed ${locator}: empty body`);
+    const chunks: Uint8Array[] = [];
+    let n = 0;
+    for await (const c of r.body as any) {
+      n += c.length;
+      if (n > MAX_FEED_BYTES) throw new Error(`feed ${locator}: larger than ${MAX_FEED_BYTES} bytes`);
+      chunks.push(c);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   }
   if (/^http:\/\//.test(locator)) throw new Error("feeds must use https://");
   return JSON.parse(readFileSync(locator, "utf8"));

@@ -87,7 +87,12 @@ FEED_HTTP_TOKEN=<the openssl value>
 NEXT_PUBLIC_SOLANA_RPC_URL=<your website RPC key, as for the egg shop>
 SOLANA_RPC_URL=<server-side RPC URL the /api/rpc relay forwards to>
 RPC_TRUSTED_IPS=<public IPv4 of the Discord bot's server: the only caller besides this site's pages>
+RPC_SESSION_SECRET=<openssl rand -hex 32: signs the HttpOnly RPC session cookie>
+RPC_BOT_SECRET=<openssl rand -hex 32: the Discord bot sends this as Authorization Bearer>
+ANTI_SYBIL_KEY=<openssl rand -hex 32: HMAC key for network and device hashes; required>
 ```
+
+Set `RPC_SESSION_SECRET`, `RPC_BOT_SECRET`, and `ANTI_SYBIL_KEY` in Vercel **before** this change is deployed. Check-in also needs `SOLANA_RPC_URL` so the server can read every ORM token account.
 
 Deploy, open `https://ormythia.fun/airdrop`, and check in once with your own wallet.
 

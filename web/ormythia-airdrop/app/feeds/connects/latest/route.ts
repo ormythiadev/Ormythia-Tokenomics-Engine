@@ -2,7 +2,7 @@
 // The signed list of wallets that checked in during the last FINISHED airdrop day. This is the
 // CONNECTS_FEED_URL the publisher reads at 19:35 UTC. The signature, not this URL, is what it trusts.
 import { NextResponse } from "next/server";
-import { timingSafeEqual } from "node:crypto";
+import { bearer, safeEqual } from "../../../../lib/server/auth";
 import { dayIndex } from "../../../../lib/airdropDay";
 import { finishedDayFeed } from "../../../../lib/server/store";
 
@@ -12,10 +12,7 @@ export const dynamic = "force-dynamic";
 function authorized(req: Request): boolean {
   const want = process.env.FEED_HTTP_TOKEN;
   if (!want) return false;
-  const got = (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
-  const a = Buffer.from(got);
-  const b = Buffer.from(want);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return safeEqual(bearer(req), want);
 }
 
 export async function GET(req: Request) {

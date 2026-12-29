@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Off-chain keeper: holder scoring, merkle roots, cranks, buybacks",
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "sync-idl": "cp ../target/idl/buyback_splitter.json ../target/idl/token_locks.json ../target/idl/egg_shop.json ../idls/",
     "setup": "node scripts/setup.ts",

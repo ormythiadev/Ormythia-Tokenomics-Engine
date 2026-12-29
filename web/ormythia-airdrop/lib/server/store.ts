@@ -7,7 +7,7 @@
 //   ormy:wnet:<wallet> / ormy:wdev:<wallet>   network / device hashes a wallet used (14 days) — for the audit
 //   ormy:blocked           wallets you blocked (never appear in a feed)
 import "server-only";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { dayBounds, payoutTime } from "../airdropDay";
 import { signConnectsFeed, type ConnectRecord } from "./ed25519";
 
@@ -35,16 +35,31 @@ export const WALLETS_PER_NETWORK = 4; // per day: a household's devices fit, a w
 
 /** One-way, keyed hash of an identifier (IP network, device id). The key never leaves the server. */
 export function idHash(kind: "net" | "dev", value: string): string {
-  const key = process.env.ANTI_SYBIL_KEY || process.env.CONNECTS_FEED_SECRET_KEY || "";
-  if (!key) throw new Error("no hashing key configured");
+  const key = process.env.ANTI_SYBIL_KEY || "";
+  if (key.length < 32) throw new Error("ANTI_SYBIL_KEY is not set");
   return createHmac("sha256", key).update(`${kind}:${value}`).digest("hex").slice(0, 24);
 }
 
 /** The caller's network: the full IPv4 address, or the /64 prefix of an IPv6 address (one household/phone). */
 export function networkOf(req: Request): string {
-  const raw = (req.headers.get("x-real-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0] ?? "").trim();
+  const raw = (req.headers.get("x-real-ip") ?? "").trim();
   if (raw.includes(":")) return raw.split(":").slice(0, 4).join(":") + "::/64";
   return raw || "unknown";
+}
+
+/** Issue a single-use check-in nonce for this wallet. */
+export async function issueNonce(wallet: string): Promise<string> {
+  if ((process.env.ANTI_SYBIL_KEY || "").length < 32) throw new Error("ANTI_SYBIL_KEY is not set");
+  const nonce = randomBytes(16).toString("hex");
+  await redis("SET", `ormy:nonce:${wallet}:${nonce}`, "1", "EX", 10 * 60);
+  return nonce;
+}
+
+/** Consume a nonce. False if it was missing, expired, or already used. */
+export async function consumeNonce(wallet: string, nonce: string): Promise<boolean> {
+  const key = `ormy:nonce:${wallet}:${nonce}`;
+  const got = await redis<string | null>("GETDEL", key);
+  return got === "1";
 }
 
 async function streakOn(day: number, wallet: string): Promise<number> {
@@ -68,14 +83,25 @@ export async function checkIn(day: number, wallet: string, ids: { net: string; d
   const devKey = ids.dev ? `ormy:dev:${day}:${ids.dev}` : null;
   if (!ids.dev) return { refused: "device", message: "Please check in from the Ormythia airdrop page in a normal browser." };
   if (ids.dev) {
-    const bound = await redis<string | null>("GET", `ormy:devbind:${ids.dev}`);
-    if (bound && bound !== wallet)
+    const bound = await redis<string>("EVAL", `
+      local cur = redis.call('GET', KEYS[1])
+      if cur and cur ~= ARGV[1] then return cur end
+      redis.call('SET', KEYS[1], ARGV[1], 'NX')
+      return redis.call('GET', KEYS[1])
+    `, 1, `ormy:devbind:${ids.dev}`, wallet);
+    if (bound !== wallet)
       return { refused: "device", message: "This device is already linked to another wallet — one airdrop claim per person." };
   }
-  const netMembers = (await redis<string[]>("SMEMBERS", netKey)) ?? [];
-  if (netMembers.length >= WALLETS_PER_NETWORK && !netMembers.includes(wallet))
+  // Atomic network cap: add this wallet only if the set is under the limit or already contains it.
+  const admitted = await redis<number>("EVAL", `
+    local n = redis.call('SCARD', KEYS[1])
+    if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 1 end
+    if n >= tonumber(ARGV[2]) then return 0 end
+    redis.call('SADD', KEYS[1], ARGV[1])
+    return 1
+  `, 1, netKey, wallet, WALLETS_PER_NETWORK);
+  if (admitted !== 1)
     return { refused: "network", message: `This network already checked in ${WALLETS_PER_NETWORK} wallets today — one airdrop claim per person.` };
-  if (ids.dev) await redis("SET", `ormy:devbind:${ids.dev}`, wallet, "NX");
 
   const streak = (await streakOn(day - 1, wallet)) + 1;
   const added = await redis<number>("HSETNX", ciKey(day), wallet, streak);

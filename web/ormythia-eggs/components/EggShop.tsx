@@ -43,7 +43,7 @@ export default function EggShop() {
 
   const left = MAX_EGGS_PER_WALLET - owned;
   const cost = shop ? qty * shop.pricePerEgg : 0;
-  const canBuy = !!publicKey && !!shop && !shop.paused && !busy && qty >= 1 && qty <= left && orm >= cost;
+  const canBuy = !!publicKey && !!shop && !shop.paused && shop.price > 0n && !busy && qty >= 1 && qty <= left && orm >= cost;
 
   const buy = async () => {
     if (!publicKey || !shop) return;
@@ -80,6 +80,8 @@ export default function EggShop() {
           {shop ? `${shop.pricePerEgg.toLocaleString()} $ORM` : "…"} <span style={{ opacity: 0.7, fontSize: 14 }}>per egg</span>
         </p>
         {shop?.paused && <p style={{ color: "#c0392b" }}>Egg sales are paused right now.</p>}
+        {shop?.inDollars && shop.price === 0n && <p style={{ color: "#c0392b" }}>The $5 price is not available yet. Sales reopen after the keeper records enough prices.</p>}
+        {shop && !shop.inDollars && <p style={{ opacity: 0.7, fontSize: 13 }}>Fixed price until the queued $5 upgrade executes.</p>}
 
         {publicKey ? (
           <>
