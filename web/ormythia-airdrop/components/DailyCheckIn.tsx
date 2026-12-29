@@ -95,7 +95,13 @@ export default function DailyCheckIn() {
 
   return (
     <div style={{ maxWidth: 520, margin: "0 auto", fontFamily: "inherit" }}>
-      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
+        <a
+          href="https://www.ormythia.fun/"
+          style={{ display: "inline-flex", alignItems: "center", padding: "10px 14px", border: "1px solid #c9a227", borderRadius: 10, color: "inherit", textDecoration: "none", fontWeight: 600 }}
+        >
+          ← Return to Site
+        </a>
         <WalletMultiButton />
       </div>
       <section style={{ border: "1px solid #c9a227", borderRadius: 16, padding: 24, textAlign: "center" }}>
@@ -133,6 +139,9 @@ export default function DailyCheckIn() {
         {msg && <p style={{ color: msg.ok ? "#27ae60" : "#c0392b" }}>{msg.text}</p>}
         <p style={{ fontSize: 12, opacity: 0.6, marginTop: 16 }}>
           Your share = your average $ORM holding over the day × streak bonus (+10% per day in a row, max +70%). Missing a day resets the streak.
+        </p>
+        <p style={{ fontSize: 13, fontWeight: 600, marginTop: 10 }}>
+          A minimum holding of 1,000 $ORM is required to check in for the daily airdrop.
         </p>
       </section>
     </div>
