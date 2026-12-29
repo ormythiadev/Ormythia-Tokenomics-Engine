@@ -77,11 +77,10 @@ export default function EggShop() {
         <img src={EGG_IMAGE} alt="Ormythia egg" width={180} height={180} style={{ objectFit: "contain" }} />
         <h2 style={{ margin: "12px 0 4px" }}>Ormythia Egg</h2>
         <p style={{ margin: 0, fontSize: 20 }}>
-          {shop ? `${shop.pricePerEgg.toLocaleString()} $ORM` : "…"} <span style={{ opacity: 0.7, fontSize: 14 }}>per egg</span>
+          {shop && shop.price > 0n ? `${shop.pricePerEgg.toLocaleString()} $ORM` : "…"} <span style={{ opacity: 0.7, fontSize: 14 }}>per egg · $5</span>
         </p>
         {shop?.paused && <p style={{ color: "#c0392b" }}>Egg sales are paused right now.</p>}
-        {shop?.inDollars && shop.price === 0n && <p style={{ color: "#c0392b" }}>The $5 price is not available yet. Sales reopen after the keeper records enough prices.</p>}
-        {shop && !shop.inDollars && <p style={{ opacity: 0.7, fontSize: 13 }}>Fixed price until the queued $5 upgrade executes.</p>}
+        {shop && shop.price === 0n && <p style={{ color: "#c0392b" }}>The $5 price is not available yet. Sales reopen after the keeper records enough prices.</p>}
 
         {publicKey ? (
           <>

@@ -44,7 +44,7 @@ export function eggProgram(connection: Connection): any {
 }
 
 export interface ShopState {
-  inDollars: boolean; // $5 per egg at the live price; false: the fixed ORM price from launch
+  inDollars: boolean; // $5 per egg at the live price
   price: bigint; // raw units per egg; 0 while the live price can't be read safely
   decimals: number;
   pricePerEgg: number; // whole ORM per egg
@@ -61,11 +61,13 @@ export async function shopState(connection: Connection): Promise<ShopState> {
   const [mintInfo, clock, feed, solUsd, curve, pool, poolBase, poolQuote] = await connection.getMultipleAccountsInfo(
     [s.mint, CLOCK, feedPda(), PYTH_SOL_USD_ACCOUNT, A.curve, A.pool, A.poolBase, A.poolQuote], "confirmed");
   const decimals = mintInfo!.data[44];
+  // The live program charges $5 from the feed. The shop account still stores the old fixed
+  // amount until the first $5 sale, and that stored amount is not the price.
   const price = feed
     ? eggPrice({ feed: feed.data, solUsd: solUsd?.data, curve: curve?.data, pool: pool?.data, poolBase: poolBase?.data, poolQuote: poolQuote?.data }, u64(clock!.data, 32)) ?? 0n
-    : BigInt(s.price.toString());
+    : 0n;
   return {
-    inDollars: !!feed,
+    inDollars: true,
     price,
     decimals,
     pricePerEgg: Number(price) / 10 ** decimals,

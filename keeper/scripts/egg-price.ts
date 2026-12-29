@@ -33,7 +33,7 @@ try {
 } catch (e) {
   const m = String((e as Error).message);
   // refused in the free simulation, before anything is sent
-  if (/InstructionFallbackNotFound|Fallback functions are not supported|0x65\b/.test(m)) console.log(`egg price: ${EGG_SHOP_ID.toBase58()} still has the fixed price (upgrade not executed yet)`);
+  if (/InstructionFallbackNotFound|Fallback functions are not supported|0x65\b/.test(m)) console.log(`egg price: ${EGG_SHOP_ID.toBase58()} rejected record_price`);
   else if (/TooSoon/.test(m)) console.log("egg price: already recorded");
   else throw e;
 }

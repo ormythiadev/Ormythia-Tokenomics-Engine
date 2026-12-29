@@ -117,6 +117,15 @@ now.token_locks = locks;
       const last = Math.max(...Array.from({ length: 16 }, (_, i) => Number(feed.data.readBigInt64LE(8 + i * 24))));
       const mins = Math.round((Date.now() / 1000 - last) / 60);
       expect(mins <= 30, `egg shop price recorded ${mins} min ago`, `egg shop: no price recorded for ${mins} min, so eggs can't be sold (is the keeper running?)`);
+      const now = Math.floor(Date.now() / 1000);
+      let recent = 0;
+      for (let i = 0; i < feed.data[8 + 16 * 24 + 1]; i++) {
+        const ts = Number(feed.data.readBigInt64LE(8 + i * 24));
+        if (ts <= now && now - ts <= 3600) recent++;
+      }
+      expect(recent >= 6, `egg shop has ${recent} prices in the last hour`, `egg shop: only ${recent} prices in the last hour, so eggs can't be sold until the keeper records 6`);
+    } else {
+      expect(false, "egg shop price feed present", "egg shop: price feed GUTwFCPvLF7wvhH4Aqy8hy8qHAwX9ANLzn6ohwjzSSHY is missing, so eggs can't be sold");
     }
     const was = prev.programs?.egg_shop;
     if (was) expect(was.slot === eggs.slot, "egg_shop: not upgraded", `egg_shop WAS UPGRADED (slot ${was.slot} → ${eggs.slot})`);

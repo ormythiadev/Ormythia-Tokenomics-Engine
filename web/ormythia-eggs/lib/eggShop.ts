@@ -47,7 +47,7 @@ export interface Shop {
   pricePerEgg: number; // whole ORM per egg
   paused: boolean;
   totalSold: bigint;
-  inDollars: boolean; // true once the $5 upgrade's price feed exists
+  inDollars: boolean; // the live program charges $5 at the recorded ORM price
 }
 
 export async function getShop(connection: Connection): Promise<Shop> {
@@ -57,11 +57,12 @@ export async function getShop(connection: Connection): Promise<Shop> {
   // layout: disc 8 | admin 32 | pending_admin 32 | mint 32 | token_program 32 | price u64 | paused u8 | total_sold u64 | total_paid u64 | bump
   const mint = new PublicKey(d.subarray(72, 104));
   const tokenProgram = new PublicKey(d.subarray(104, 136));
-  const fixed = u64(d, 136);
   const mintAcc = await connection.getAccountInfo(mint, "confirmed");
   const decimals = mintAcc!.data[44];
   const feed = await connection.getAccountInfo(feedAddress(), "confirmed");
-  let price = fixed;
+  // The upgraded program prices every sale from the feed. A missing or short feed means
+  // sales are closed, not a return to the old fixed `price` stored on the shop account.
+  let price = 0n;
   if (feed) {
     const A = priceAccounts(mint, tokenProgram);
     const [clock, solUsd, curve, pool, poolBase, poolQuote] = await connection.getMultipleAccountsInfo(
@@ -71,7 +72,7 @@ export async function getShop(connection: Connection): Promise<Shop> {
     const now = clock ? u64(clock.data, 32) : BigInt(Math.floor(Date.now() / 1000));
     price = eggPrice({ feed: feed.data, solUsd: solUsd?.data, curve: curve?.data, pool: pool?.data, poolBase: poolBase?.data, poolQuote: poolQuote?.data }, now) ?? 0n;
   }
-  return { mint, tokenProgram, price, decimals, pricePerEgg: Number(price) / 10 ** decimals, paused: d[144] === 1, totalSold: u64(d, 145), inDollars: !!feed };
+  return { mint, tokenProgram, price, decimals, pricePerEgg: Number(price) / 10 ** decimals, paused: d[144] === 1, totalSold: u64(d, 145), inDollars: true };
 }
 
 /** Eggs this wallet owns from the shop (0 if it never bought). */
@@ -94,8 +95,8 @@ export async function getOrmBalance(connection: Connection, wallet: PublicKey, s
  * would own more than 4 eggs, or if the sale is paused.
  */
 export function buyEggsInstruction(buyer: PublicKey, quantity: number, shop: Shop): TransactionInstruction {
-  if (shop.inDollars && shop.price === 0n) throw new Error("The live $ORM price can't be read safely right now — try again in a few minutes.");
-  const maxPrice = shop.inDollars ? (shop.price * 103n) / 100n : shop.price;
+  if (shop.price === 0n) throw new Error("The live $ORM price can't be read safely right now — try again in a few minutes.");
+  const maxPrice = (shop.price * 103n) / 100n;
   const data = new Uint8Array(8 + 1 + 8);
   data.set(BUY_EGGS_DISC, 0);
   data[8] = quantity;
@@ -113,10 +114,8 @@ export function buyEggsInstruction(buyer: PublicKey, quantity: number, shop: Sho
     k(ASSOCIATED_TOKEN_PROGRAM_ID, false),
     k(SystemProgram.programId, false),
   ];
-  if (shop.inDollars) {
-    const A = priceAccounts(shop.mint, shop.tokenProgram);
-    keys.push(k(feedAddress(), false), k(PYTH_SOL_USD, false), k(A.curve, false), k(A.pool, false), k(A.poolBase, false), k(A.poolQuote, false));
-  }
+  const A = priceAccounts(shop.mint, shop.tokenProgram);
+  keys.push(k(feedAddress(), false), k(PYTH_SOL_USD, false), k(A.curve, false), k(A.pool, false), k(A.poolBase, false), k(A.poolQuote, false));
   return new TransactionInstruction({ programId: EGG_SHOP_ID, keys, data: Buffer.from(data) });
 }
 

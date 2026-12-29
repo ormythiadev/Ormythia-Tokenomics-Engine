@@ -11,7 +11,7 @@ const [cmd, arg] = process.argv.slice(2);
 const connection = new Connection(process.env.RPC_URL ?? "https://api.mainnet-beta.solana.com", "confirmed");
 if (cmd === "shop") {
   const s = await shopState(connection);
-  console.log(`price ${s.price ? `${s.pricePerEgg.toLocaleString()} ORM` : "not available right now"} per egg${s.inDollars ? " ($5 at the live price)" : " (fixed)"}, ${s.paused ? "PAUSED" : "on sale"}, ${s.totalSold} sold, admin ${s.admin.toBase58()}`);
+  console.log(`price ${s.price ? `${s.pricePerEgg.toLocaleString()} ORM` : "not available right now"} per egg ($5 at the live price), ${s.paused ? "PAUSED" : "on sale"}, ${s.totalSold} sold, admin ${s.admin.toBase58()}`);
 } else if (cmd === "owned" && arg) {
   console.log(`${arg}: ${await eggsOwned(connection, new PublicKey(arg))} egg(s)`);
 } else {

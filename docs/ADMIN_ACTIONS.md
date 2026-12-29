@@ -16,46 +16,35 @@ When the owner later decides to freeze:
 2. Compare the build with chain (`solana-verify verify-from-repo`).
 3. Follow `LAUNCH.md` step 6 only after that comparison and an explicit owner go-ahead.
 
-`token_locks` and `egg_shop` also stay upgradeable. `egg_shop` must stay upgradeable until the queued `$5` upgrade executes.
+`token_locks` and `egg_shop` also stay upgradeable. The owner has not asked to freeze `egg_shop`.
 
-## 2. Egg shop `$5` upgrade — already queued
+## 2. Egg shop `$5` upgrade — executed
 
-Read-only check on 2026-12-29:
+Read-only check on 2026-12-29, after the owner executed the Squads upgrade:
 
-- Squads vault transaction index 5: `H5MssGEH4GhWWjrL3GqZVM377LizAmvLWXmzTfbeo3bS`
-- Status: Approved by `CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR` and `Evic8yyVQCDixxzezQ95UGrGmUYYPPxsxyJ5iNFRZb9D`
-- Approved at 2026-12-27 20:48:13 UTC. The 48 hour lock ends at 2026-12-29 20:48:13 UTC.
-- Instruction: BPF upgrade of `2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB` from buffer `Cgj7g2W2P1vqP8zNxCkNdSbP98HYU6r4EgRmXJFxqQnm`
-- Buffer authority: the vault
-- Buffer sha256: `c0e5deb174d9d39ff4ef6a66d934b1d7c0854c5793c740864f7293bb02386cda`
-- That hash equals `releases/egg_shop.so` and the hash recorded in `EGGS.md`
-- `programs/egg_shop` has not changed since commit `0a93295`, which added that release build
+- Program `2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB`
+- ProgramData `EfQF1jZg58RYCAfJP239EesKNTorrmF1EwcuRNzWZBJ6`, last deployed in slot `487545030`
+- Upgrade authority is still the vault `EVRLH3GUtxPfJttfgHJBMem8c4B4D9zPwDxPzEDdMwZ`
+- Program bytes sha256 `c0e5deb174d9d39ff4ef6a66d934b1d7c0854c5793c740864f7293bb02386cda`, the same hash as the earlier buffer `Cgj7g2W2P1vqP8zNxCkNdSbP98HYU6r4EgRmXJFxqQnm` and `releases/egg_shop.so`
+- That buffer account is closed
+- Price feed `GUTwFCPvLF7wvhH4Aqy8hy8qHAwX9ANLzn6ohwjzSSHY` exists, owned by `egg_shop`. The keeper created it with `record_price`. There is no separate initialize instruction.
+- At 2026-12-29 21:43 UTC the feed held 3 records (21:31, 21:36, and 21:41 UTC). The shop needs 6 records from the last hour, so `eggs.ts shop` reported the `$5` price as unavailable. The shop was not paused. 4 eggs were already sold. The shop account still stored `100000000000` raw units, the old fixed price; the upgraded program does not charge that amount.
 
-Until the upgrade executes, the live shop still charges 100,000 ORM per egg.
+### Still required
 
-### Right after the upgrade executes
+Nothing further needs a multisig signature for this upgrade. Do not send an initialize transaction.
 
-Do these only after the owner confirms the proposal was executed. Do not execute the upgrade from this runbook unless the owner asks.
-
-1. Confirm the program slot changed and the upgrade authority is still the vault:
-   ```bash
-   solana program show 2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB
-   ```
-2. The price feed is created by the keeper's first successful `record_price`, not by a separate initialize instruction. PDA:
-   `GUTwFCPvLF7wvhH4Aqy8hy8qHAwX9ANLzn6ohwjzSSHY`  
-   seeds `["price_feed"]`.
-3. Keeper pipeline already calls `egg-price.ts` every minute. After the upgrade it must land records. Sales stay refused until 6 records exist in the last hour (about 25 minutes at the 5 minute interval).
+1. Leave the keeper running. It calls `egg-price.ts` every minute and records about every 5 minutes. Sales stay refused until 6 records exist in the last hour.
+2. When the sixth record lands:
    ```bash
    cd keeper
    node scripts/eggs.ts shop
    ```
-   Expect the shop to report the `$5` live price, not the old fixed 100,000 ORM.
-4. Confirm the feed account exists and its last timestamp is recent.
-5. Verify a quote: `$5` at the live ORM/SOL and SOL/USD, rounded up, and a buy simulation that fails closed if the feed is stale.
-6. Confirm the website quote matches `node scripts/eggs.ts shop`. The drop-in in `web/ormythia-eggs` uses the live quote once the feed account exists, and keeps the fixed 100,000 ORM instruction until then.
-7. Watchdog should stop treating a missing feed as normal once the new program is live, and alert if prices stop.
+   Expect a `$5` ORM amount, not `100,000 ORM` and not "not available".
+3. Confirm the website quote matches that command. The drop-in in `web/ormythia-eggs` quotes `$5` from the feed and refuses the buy while the quote is unavailable.
+4. A buy simulation should fail closed if the feed is stale or short of 6 records.
 
-If the keeper is not running, eggs cannot be sold after the upgrade.
+If the keeper stops, eggs cannot be sold. The watchdog alerts when the feed is missing, when the last record is older than 30 minutes, and when the last hour has fewer than 6 records.
 
 ## 3. Claim the unlocked 1,000 ORM test lock
 

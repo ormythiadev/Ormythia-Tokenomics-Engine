@@ -2,7 +2,7 @@
 
 Program `egg_shop` — **`2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB`** (source: `programs/egg_shop`).
 
-> **Status (2026-12-29):** the `$5` upgrade is queued in the Squads multisig and is inside its 48-hour time lock. Until that upgrade executes, the live shop still charges the fixed price of **100,000 ORM per egg**, and the price-feed account does not exist yet. After execution, sales stay closed until the keeper has recorded 6 prices. See `docs/ADMIN_ACTIONS.md`.
+> **Status (2026-12-29):** the `$5` upgrade is live. ProgramData for `2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB` matches `releases/egg_shop.so` (sha256 `c0e5deb174d9d39ff4ef6a66d934b1d7c0854c5793c740864f7293bb02386cda`). The keeper created price-feed account `GUTwFCPvLF7wvhH4Aqy8hy8qHAwX9ANLzn6ohwjzSSHY` with `record_price`. Sales stay closed until that feed holds 6 prices from the last hour. The shop account still stores the old fixed amount of 100,000 ORM until the first `$5` sale; that stored amount is not the live price. See `docs/ADMIN_ACTIONS.md`.
 
 
 ## What the contract does
@@ -52,9 +52,9 @@ The on-chain `Buyer` account is the source of truth. Your backend never trusts t
 
 Each egg-wallet pair is credited once to whichever game account linked that wallet first; if a wallet is re-linked to another account, keep the `credited` count with the wallet so eggs can't be credited twice.
 
-## Upgrading from the fixed price to $5 (from the launch laptop)
+## The `$5` upgrade
 
-The program was first deployed with a fixed price of 100,000 ORM per egg. Order matters: update the **keeper** first (its `egg-price` step waits quietly until the upgrade is live), then:
+The program was first deployed with a fixed price of 100,000 ORM per egg. That upgrade has executed. The steps below are the record of how it was proposed. Sales open once the keeper has 6 price records in the last hour. The website quotes the `$5` price from the keeper's price-feed account and refuses a purchase while that quote is unavailable.
 
 ```bash
 cd keeper
@@ -68,6 +68,6 @@ node scripts/eggs.ts shop                                                       
 
 `releases/egg_shop.so` (sha256 `c0e5deb174d9d39ff4ef6a66d934b1d7c0854c5793c740864f7293bb02386cda`) is the tested build; make it yourself with Agave 3.1.x: `cd programs/egg_shop && cargo-build-sbf --tools-version v1.58 --arch v3`.
 
-Sales open again about 25 minutes after the upgrade, once the keeper has 6 price records. The website switches to the $5 price by itself: it looks for the keeper's price record account, which only exists after the upgrade.
+The keeper records a price about every 5 minutes. A purchase is refused while fewer than 6 records from the last hour are on the feed, or while the live price cannot be read safely.
 
 Pausing goes the same way: `launch.ts eggs-pause-propose --paused true|false` → approve in Squads → `eggs-execute`. The watchdog checks that the shop's admin and upgrade authority are the multisig vault, that prices keep being recorded, and alerts on any upgrade.
