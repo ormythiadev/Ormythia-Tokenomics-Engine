@@ -96,12 +96,13 @@ export default function DailyCheckIn() {
   return (
     <div style={{ maxWidth: 520, margin: "0 auto", fontFamily: "inherit" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
-        <a
-          href="https://www.ormythia.fun/"
-          style={{ display: "inline-flex", alignItems: "center", padding: "10px 14px", border: "1px solid #c9a227", borderRadius: 10, color: "inherit", textDecoration: "none", fontWeight: 600 }}
+        <button
+          type="button"
+          onClick={() => { window.location.href = "https://www.ormythia.fun/"; }}
+          style={{ display: "inline-flex", alignItems: "center", padding: "10px 14px", border: "1px solid #c9a227", borderRadius: 10, color: "inherit", background: "transparent", cursor: "pointer", font: "inherit", fontWeight: 600 }}
         >
           ← Return to Site
-        </a>
+        </button>
         <WalletMultiButton />
       </div>
       <section style={{ border: "1px solid #c9a227", borderRadius: 16, padding: 24, textAlign: "center" }}>
