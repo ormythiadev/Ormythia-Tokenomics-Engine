@@ -25,6 +25,8 @@ export interface Pins {
   minHoldingRaw?: bigint; // daily: the file's minHolding may not be lower than this
   requiredExcluded?: string[]; // program vaults, pool, bonding curve, treasury lock, multisig vault
   maxPerWalletRaw?: bigint; // daily: the file's per-wallet cap may not exceed this (×2 for price moves)
+  /** Daily: holdings the watchdog read itself (raw units). When set, the file's holdings must match. */
+  independentHoldings?: Record<string, bigint>;
 }
 
 const missingExclusions = (p: any, pins: Pins): string[] => {
@@ -55,12 +57,21 @@ export function recomputeDaily(file: DistributionFile, connectsSigner: string, p
   if (pins.maxPerWalletRaw !== undefined && BigInt(p.maxPerWallet ?? "0") > pins.maxPerWalletRaw * 2n)
     issues.push(`the file raises the per-wallet cap to ${p.maxPerWallet} (watchdog expects ≈ ${pins.maxPerWalletRaw})`);
   if (!p.holdings || p.freeBalance === undefined) return [...issues, "file has no holdings / freeBalance to recompute from"];
-  const connects = records.map((r) => ({
-    wallet: r.wallet,
-    streakDays: r.streakDays,
-    holding: BigInt(p.holdings[r.wallet]?.holding ?? "0"),
-    dayTwab: BigInt(p.holdings[r.wallet]?.dayTwab ?? "0"),
-  }));
+  if (pins.independentHoldings) {
+    for (const r of records) {
+      const claimed = BigInt(p.holdings[r.wallet]?.holding ?? "0");
+      const seen = pins.independentHoldings[r.wallet];
+      if (seen === undefined) issues.push(`watchdog could not read an independent holding for ${r.wallet}`);
+      else if (claimed !== seen) issues.push(`${r.wallet}: file holding ${claimed} differs from the watchdog's own balance ${seen}`);
+      if (issues.length > 8) break;
+    }
+  }
+  const connects = records.map((r) => {
+    const independent = pins.independentHoldings?.[r.wallet];
+    const holding = independent ?? BigInt(p.holdings[r.wallet]?.holding ?? "0");
+    const twab = BigInt(p.holdings[r.wallet]?.dayTwab ?? "0");
+    return { wallet: r.wallet, streakDays: r.streakDays, holding, dayTwab: twab < holding ? twab : holding };
+  });
   const want = dailyPayouts(connects, BigInt(p.freeBalance), {
     ...DEFAULT_DAILY,
     budgetBps: Number(p.budgetBps ?? DEFAULT_DAILY.budgetBps),

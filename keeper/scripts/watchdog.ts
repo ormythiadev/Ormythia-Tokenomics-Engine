@@ -117,6 +117,15 @@ now.token_locks = locks;
       const last = Math.max(...Array.from({ length: 16 }, (_, i) => Number(feed.data.readBigInt64LE(8 + i * 24))));
       const mins = Math.round((Date.now() / 1000 - last) / 60);
       expect(mins <= 30, `egg shop price recorded ${mins} min ago`, `egg shop: no price recorded for ${mins} min, so eggs can't be sold (is the keeper running?)`);
+      const now = Math.floor(Date.now() / 1000);
+      let recent = 0;
+      for (let i = 0; i < feed.data[8 + 16 * 24 + 1]; i++) {
+        const ts = Number(feed.data.readBigInt64LE(8 + i * 24));
+        if (ts <= now && now - ts <= 3600) recent++;
+      }
+      expect(recent >= 6, `egg shop has ${recent} prices in the last hour`, `egg shop: only ${recent} prices in the last hour, so eggs can't be sold until the keeper records 6`);
+    } else {
+      expect(false, "egg shop price feed present", "egg shop: price feed GUTwFCPvLF7wvhH4Aqy8hy8qHAwX9ANLzn6ohwjzSSHY is missing, so eggs can't be sold");
     }
     const was = prev.programs?.egg_shop;
     if (was) expect(was.slot === eggs.slot, "egg_shop: not upgraded", `egg_shop WAS UPGRADED (slot ${was.slot} → ${eggs.slot})`);
@@ -290,6 +299,22 @@ try {
     heldCache.set(w, v);
     return v;
   };
+  // Daily airdrops do not credit personal locks, so compare the file with the wallet's own accounts only.
+  const walletCache = new Map<string, bigint | undefined>();
+  const heldWallet = async (w: string): Promise<bigint | undefined> => {
+    if (walletCache.has(w)) return walletCache.get(w);
+    let v: bigint | undefined;
+    for (let attempt = 0; attempt < 3 && v === undefined; attempt++) {
+      try {
+        const r = await connection.getTokenAccountsByOwner(new PublicKey(w), { mint }, "confirmed");
+        v = r.value.reduce((a: bigint, x: any) => a + x.account.data.readBigUInt64LE(64), 0n);
+      } catch {
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    }
+    walletCache.set(w, v);
+    return v;
+  };
   const verified: Record<string, string> = { ...(prev.verified ?? {}) }; // root account → verified root hash
   verifiedNow = verified;
   const byKindEpoch = new Map<string, any>(dists.map(({ account: x }: any) => [`${x.kind}:${x.epoch}`, x]));
@@ -358,9 +383,22 @@ try {
           const feedEnd = (f: any) => Number(isWeekly ? f?.params?.feeds?.game?.envelope?.epochEnd : f?.params?.connectsFeed?.epochEnd);
           const pf = await prevFile().catch(() => null);
           if (pf && !(feedEnd(file) > feedEnd(pf))) issues.push(`this root re-uses a feed that is not newer than root #${epoch - 1n}'s`);
-          if (!isWeekly && inWindow) {
-            const h: Record<string, any> = file.params?.holdings ?? {};
-            await thinCheck(new Map(Object.entries(h).map(([w, v]) => [w, BigInt(v.holding ?? "0")])), file.leaves);
+          if (!isWeekly) {
+            const env = file.params?.connectsFeed?.envelope;
+            const wallets: string[] = Array.isArray(env?.records) ? env.records.map((r: any) => r.wallet) : file.leaves.map((l: any) => l.claimant);
+            const independent: Record<string, bigint> = {};
+            for (const w of wallets) {
+              const held = await heldWallet(w);
+              if (held !== undefined) independent[w] = held;
+            }
+            issues.push(...recomputeDaily(file, signer, { ...pins, independentHoldings: independent }));
+            for (const l of file.leaves) {
+              const held = independent[l.claimant] ?? (await heldWallet(l.claimant));
+              const claimed = BigInt(file.params?.holdings?.[l.claimant]?.holding ?? "0");
+              if (held === undefined) issues.push(`could not read the live balance of payee ${l.claimant}`);
+              else if (held < claimed) issues.push(`payee ${l.claimant} holds ${held}, less than the ${claimed} the file paid for`);
+              else if (pins.minHoldingRaw !== undefined && held < pins.minHoldingRaw) issues.push(`payee ${l.claimant} holds less than the daily minimum`);
+            }
           }
         }
       }

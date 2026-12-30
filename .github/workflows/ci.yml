@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  keeper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: keeper/package-lock.json
+      - run: npm ci
+        working-directory: keeper
+      - run: npm test
+        working-directory: keeper
+      - run: npx tsc --noEmit
+        working-directory: keeper
+
+  airdrop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/ormythia-airdrop/package-lock.json
+      - run: npm ci
+        working-directory: web/ormythia-airdrop
+      - run: npm test
+        working-directory: web/ormythia-airdrop
+      - run: npm run build
+        working-directory: web/ormythia-airdrop
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"

@@ -7,7 +7,7 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { ComputeBudgetProgram, PublicKey, Transaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferCheckedInstruction, getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { ORM_MINT } from "../lib/airdropDay";
+import { ORM_MINT, rawFromDecimal } from "../lib/airdropDay";
 import { alreadyPaidFrom } from "../lib/paidScan";
 import { base58Encode as bs58encode } from "../lib/base58";
 
@@ -18,16 +18,17 @@ const DECIMALS = 6;
 const TEAM_SENDERS = ["CQDLE11rXt4XGFrzT4SnUsW8K3fg9gDEfXmUbsE4VQfR"];
 const PER_TX = 6; // transfers per transaction (with account creation) — stays under Solana's size limit
 
-interface Row { line: number; wallet: string; amount: number; error?: string; status?: string; sig?: string }
+interface Row { line: number; wallet: string; amount: string; raw: bigint; error?: string; status?: string; sig?: string }
 
 function parse(text: string, exclude: Set<string>): Row[] {
   const seen = new Map<string, number>();
   return text.split(/\r?\n/).map((raw, i) => {
     const [w, a] = raw.split(/[,\s\t;]+/).filter(Boolean);
     if (!w) return null;
-    const row: Row = { line: i + 1, wallet: w, amount: Number(a) };
+    const units = typeof a === "string" ? rawFromDecimal(a) : null;
+    const row: Row = { line: i + 1, wallet: w, amount: a ?? "", raw: units ?? 0n };
     try { new PublicKey(w); } catch { row.error = "not a valid Solana address"; }
-    if (!row.error && !(row.amount > 0)) row.error = "amount missing or not a positive number";
+    if (!row.error && (units === null || units <= 0n)) row.error = "amount missing or not a positive decimal";
     if (!row.error && exclude.has(w)) row.error = "on your exclude / blocked list";
     if (!row.error && seen.has(w)) row.error = `duplicate of line ${seen.get(w)}`;
     if (!row.error) seen.set(w, i + 1);
@@ -43,7 +44,7 @@ export default function BatchSend() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [balance, setBalance] = useState<number | null>(null);
+  const [balance, setBalance] = useState<bigint | null>(null);
   const [balanceErr, setBalanceErr] = useState("");
   const [dupOk, setDupOk] = useState(false);
 
@@ -57,7 +58,8 @@ export default function BatchSend() {
   const alreadyPaid = (pk: PublicKey, wallets: string[]) => alreadyPaidFrom(connection, [...new Set([...TEAM_SENDERS, pk.toBase58()])], wallets, ormAccounts, (a) => new PublicKey(a));
   const exclude = useMemo(() => new Set(excl.split(/[\s,;]+/).filter(Boolean)), [excl]);
   const good = (rows ?? []).filter((r) => !r.error);
-  const total = good.reduce((a, r) => a + r.amount, 0);
+  const totalRaw = good.reduce((a, r) => a + r.raw, 0n);
+  const total = Number(totalRaw) / 1e6;
 
   const review = async () => {
     const r = parse(text, exclude);
@@ -88,7 +90,7 @@ export default function BatchSend() {
       try {
         // all of this wallet's $ORM token accounts, not only the default one
         const res = await connection.getParsedTokenAccountsByOwner(publicKey, { mint: MINT });
-        setBalance(res.value.reduce((a, x) => a + Number(x.account.data.parsed.info.tokenAmount.uiAmountString ?? 0), 0));
+        setBalance(res.value.reduce((a, x) => a + BigInt(x.account.data.parsed.info.tokenAmount.amount ?? "0"), 0n));
         setBalanceErr("");
       } catch (e) {
         setBalance(null);
@@ -102,7 +104,7 @@ export default function BatchSend() {
     if (balance === null) return setMsg("Your $ORM balance couldn't be read yet — click Review again before sending.");
     if (!dupOk) return setMsg("The duplicate-payment check hasn't passed — click Review again before sending.");
     if (rows.some((r) => r.status)) return setMsg("This list was already sent once. Click Review again — the duplicate check will skip everyone who got paid.");
-    if (total > balance) return setMsg(`Not enough $ORM: sending ${total.toLocaleString()} but the wallet holds ${balance.toLocaleString()}.`);
+    if (totalRaw > balance) return setMsg(`Not enough $ORM: sending ${(Number(totalRaw) / 1e6).toLocaleString()} but the wallet holds ${(Number(balance) / 1e6).toLocaleString()}.`);
     if (!confirm(`Send ${total.toLocaleString()} $ORM to ${good.length} wallets from ${publicKey.toBase58().slice(0, 4)}…? Your wallet will ask you to approve ${Math.ceil(good.length / PER_TX)} transaction(s). Token transfers can't be undone.`)) return;
     const live = await fetch("/api/version", { cache: "no-store" }).then((r) => r.json()).catch(() => null);
     if (live && live.build !== process.env.BUILD_ID) return setMsg("⚠️ This page is out of date — refresh it (Ctrl+Shift+R), then Review and Send.");
@@ -133,7 +135,7 @@ export default function BatchSend() {
           const owner = new PublicKey(r.wallet);
           const to = getAssociatedTokenAddressSync(MINT, owner, true, TOKEN_2022_PROGRAM_ID);
           tx.add(createAssociatedTokenAccountIdempotentInstruction(publicKey, to, owner, MINT, TOKEN_2022_PROGRAM_ID));
-          tx.add(createTransferCheckedInstruction(from, MINT, to, publicKey, BigInt(Math.round(r.amount * 10 ** DECIMALS)), DECIMALS, [], TOKEN_2022_PROGRAM_ID));
+          tx.add(createTransferCheckedInstruction(from, MINT, to, publicKey, r.raw, DECIMALS, [], TOKEN_2022_PROGRAM_ID));
         }
         return tx;
       });
@@ -224,14 +226,14 @@ export default function BatchSend() {
       {msg && <p style={{ color: "#f6e2a8" }}>{msg}</p>}
       {rows && (
         <>
-          <p>{good.length} to pay · {rows.length - good.length} skipped · total {total.toLocaleString()} $ORM{balance !== null ? ` · your balance ${balance.toLocaleString()} $ORM` : ""}{balanceErr ? ` · ⚠️ ${balanceErr}` : ""} · ~{(good.length * 0.0021).toFixed(3)} SOL max for new accounts + fees</p>
+          <p>{good.length} to pay · {rows.length - good.length} skipped · total {total.toLocaleString()} $ORM{balance !== null ? ` · your balance ${(Number(balance) / 1e6).toLocaleString()} $ORM` : ""}{balanceErr ? ` · ⚠️ ${balanceErr}` : ""} · ~{(good.length * 0.0021).toFixed(3)} SOL max for new accounts + fees</p>
           <table style={{ width: "100%", fontSize: 13, borderCollapse: "collapse" }}>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.line} style={{ borderBottom: "1px solid #223" }}>
                   <td style={{ opacity: 0.6 }}>{r.line}</td>
                   <td style={{ fontFamily: "monospace" }}>{r.wallet.slice(0, 6)}…{r.wallet.slice(-6)}</td>
-                  <td>{Number.isFinite(r.amount) ? r.amount.toLocaleString() : "—"}</td>
+                  <td>{r.raw > 0n ? (Number(r.raw) / 1e6).toLocaleString() : "—"}</td>
                   <td style={{ color: r.error ? "#e57373" : r.status === "sent" ? "#5fd07a" : r.status ? "#e57373" : "#aaa" }}>
                     {r.error ? `skip: ${r.error}` : r.status === "sent" ? <a href={`https://solscan.io/tx/${r.sig}`} target="_blank" rel="noreferrer">sent ↗</a> : r.status ?? "ready"}
                   </td>

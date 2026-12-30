@@ -125,7 +125,9 @@ export async function settlePending(
     if (chainRoot && chainRoot === String(d.root).toLowerCase()) {
       renameSync(path, path.slice(0, -".pending".length));
       log(`recovered ${f.slice(0, -".pending".length)}: its root is on-chain`);
-    } else if (Date.now() - statSync(path).mtimeMs < graceSecs * 1000) {
+    } else if (graceSecs > 0 && Date.now() - statSync(path).mtimeMs < graceSecs * 1000) {
+      // graceSecs <= 0 means decide now. A filesystem mtime can sit a moment ahead of
+      // Date.now(), and that negative age must not keep the file inside a zero grace window.
       inFlight++; // written moments ago: its publish may still be landing — decide next run
       log(`${f}: publish may still be landing — not publishing again this run`);
     } else {

@@ -1,6 +1,6 @@
 # Ormythia Eggs — drop-in for the ormythia.fun Next.js site
 
-> **Out of date:** this drop-in buys at the shop's first, fixed ORM price and stops working once the $5 upgrade is live (see `EGGS.md`). ormythia.fun has its own, current version.
+> **Price:** the live shop charges `$5` per egg in ORM. The page quotes that amount from the price feed and sends the price accounts the upgraded program requires. While the feed has fewer than 6 records from the last hour, the quote is unavailable and the buy button stays off.
 
 A ready-made egg shop page: connect wallet → see price and "x / 4 owned" → buy with $ORM → the eggs appear in "Your eggs". It talks directly to the live egg shop program on Solana mainnet (`2vgpjRoFZ8cnUQ8nJdDn7ofXMTxrGGGVvPwpFspjaWnB`). **No backend or database is needed:** each wallet's eggs are stored on-chain by the program, so the page reads them from the blockchain, and nothing can be double-credited or lost.
 
@@ -47,10 +47,10 @@ Visit `https://ormythia.fun/eggs`. That's it.
 ## How a purchase works
 
 1. The player picks 1–4 eggs (only up to what they can still own) and clicks **Buy**.
-2. Their wallet asks them to approve one transaction: `quantity × 100,000 ORM` goes **straight to the buyback vault** — the program won't send it anywhere else.
+2. Their wallet asks them to approve one transaction: `quantity ×` the live `$5` ORM price goes **straight to the buyback vault** — the program won't send it anywhere else. The page allows 3% above the quote it showed.
 3. When it confirms, the page re-reads the chain and the new eggs appear in "Your eggs".
 
-The program refuses, with a clear message on the page, if the wallet would go over 4 eggs, the price changed in the meantime (the multisig can change it), sales are paused, or the wallet lacks the ORM. The player also needs a little SOL (≈0.002) for the network fee and, on the first purchase, the small rent for their on-chain egg record.
+The program refuses, with a clear message on the page, if the wallet would go over 4 eggs, the live price moved above the buyer's maximum, the price cannot be read safely, sales are paused, or the wallet lacks the ORM. The player also needs a little SOL (≈0.002) for the network fee and, on the first purchase, the small rent for their on-chain egg record.
 
 ## When the game gets a backend later
 

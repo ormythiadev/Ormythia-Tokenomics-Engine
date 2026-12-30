@@ -3,16 +3,17 @@
 import { NextResponse } from "next/server";
 import { MAX_MESSAGE_AGE_SECS, dayIndex, parseCheckInMessage } from "../../../../lib/airdropDay";
 import { base58Decode, base58DecodeBytes } from "../../../../lib/base58";
+import { DEVICE_COOKIE, cookieValue } from "../../../../lib/server/auth";
 import { ed25519Verify } from "../../../../lib/server/ed25519";
+import { holdsMinimum, ormBalanceRaw } from "../../../../lib/server/ormBalance";
 import { checkBotId } from "botid/server";
-import { alertFarming, checkIn, idHash, networkOf } from "../../../../lib/server/store";
+import { alertFarming, checkIn, consumeNonce, idHash, networkOf } from "../../../../lib/server/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
-    // invisible bot check (Vercel BotID) — scripts can't mass-check-in wallets
     if (process.env.VERCEL) {
       const { isBot } = await checkBotId();
       if (isBot) {
@@ -20,8 +21,11 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Automated check-ins aren't allowed." }, { status: 403 });
       }
     }
-    const body = await req.json().catch(() => null);
-    const { wallet, message, signature, device } = body ?? {};
+    const text = await req.text();
+    if (text.length > 4_000) return NextResponse.json({ error: "bad request" }, { status: 413 });
+    let body: any;
+    try { body = JSON.parse(text); } catch { return NextResponse.json({ error: "bad request" }, { status: 400 }); }
+    const { wallet, message, signature } = body ?? {};
     if (typeof wallet !== "string" || typeof message !== "string" || typeof signature !== "string" || message.length > 500)
       return NextResponse.json({ error: "bad request" }, { status: 400 });
 
@@ -42,8 +46,21 @@ export async function POST(req: Request) {
     if (!ed25519Verify(new TextEncoder().encode(message), sig, pub))
       return NextResponse.json({ error: "signature does not match this wallet" }, { status: 401 });
 
-    const day = dayIndex(); // the server's clock decides the day, never the client
-    const dev = typeof device === "string" && /^[a-f0-9-]{16,64}$/.test(device) ? idHash("dev", device) : null;
+    if (!parsed.legacy) {
+      if (!parsed.nonce || !(await consumeNonce(wallet, parsed.nonce)))
+        return NextResponse.json({ error: "check-in nonce is missing or already used — try again" }, { status: 400 });
+    }
+
+    let raw: bigint;
+    try { raw = await ormBalanceRaw(wallet); } catch {
+      return NextResponse.json({ error: "could not read the $ORM balance — try again" }, { status: 503 });
+    }
+    if (!holdsMinimum(raw))
+      return NextResponse.json({ error: "Hold at least 1,000 $ORM to check in." }, { status: 403 });
+
+    const device = cookieValue(req, DEVICE_COOKIE);
+    const day = dayIndex();
+    const dev = device && /^[a-f0-9]{32}$/.test(device) ? idHash("dev", device) : null;
     const r = await checkIn(day, wallet, { net: idHash("net", networkOf(req)), dev });
     if ("refused" in r) {
       const ids = { net: idHash("net", networkOf(req)), dev };

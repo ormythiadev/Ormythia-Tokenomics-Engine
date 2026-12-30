@@ -3,7 +3,7 @@
 // each wallet lists the other wallets that shared its network or device (hashed) in that time.
 // POST { wallet, blocked: true|false } blocks / unblocks a wallet (blocked wallets never get airdrops).
 import { NextResponse } from "next/server";
-import { timingSafeEqual } from "node:crypto";
+import { bearer, safeEqual } from "../../../../lib/server/auth";
 import { blockedWallets, linkedWallets, recentCheckIns, setBlocked } from "../../../../lib/server/store";
 
 export const runtime = "nodejs";
@@ -12,9 +12,7 @@ export const dynamic = "force-dynamic";
 function authorized(req: Request): boolean {
   const want = process.env.FEED_HTTP_TOKEN;
   if (!want) return false;
-  const a = Buffer.from((req.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
-  const b = Buffer.from(want);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return safeEqual(bearer(req), want);
 }
 
 export async function GET(req: Request) {

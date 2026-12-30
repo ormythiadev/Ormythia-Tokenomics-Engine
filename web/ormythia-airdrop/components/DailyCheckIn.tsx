@@ -6,18 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
-import { MIN_HOLDING_ORM, ORM_MINT, checkInMessage, dayBounds, dayIndex, payoutTime } from "../lib/airdropDay";
+import { MIN_HOLDING_ORM, MIN_HOLDING_RAW, ORM_MINT, checkInMessage, dayBounds, dayIndex, payoutTime } from "../lib/airdropDay";
 import { base58Encode } from "../lib/base58";
-
-/** A random id kept in this browser — lets the server limit how many wallets one device checks in per day. */
-function deviceId(): string {
-  try {
-    let id = localStorage.getItem("ormy-device");
-    if (!id) { id = crypto.randomUUID(); localStorage.setItem("ormy-device", id); }
-    return id;
-  } catch { return ""; }
-}
 
 const fmtLocal = (unix: number) => new Date(unix * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 const fmtLeft = (secs: number) => {
@@ -31,7 +21,7 @@ export default function DailyCheckIn() {
   const { publicKey, signMessage } = useWallet();
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   const [state, setState] = useState<{ checkedIn: boolean; streak: number; inTonightsAirdrop: boolean } | null>(null);
-  const [orm, setOrm] = useState<number | null>(null);
+  const [orm, setOrm] = useState<bigint | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
@@ -49,12 +39,12 @@ export default function DailyCheckIn() {
   const refresh = useCallback(async () => {
     if (!publicKey) return setState(null);
     try {
-      const r = await fetch(`/api/airdrop/status?wallet=${publicKey.toBase58()}`, { cache: "no-store" });
+      const r = await fetch(`/api/airdrop/status?wallet=${publicKey.toBase58()}`, { cache: "no-store", credentials: "same-origin" });
       const j = await r.json();
       if (r.ok) setState({ checkedIn: j.checkedIn, streak: j.streak, inTonightsAirdrop: j.inTonightsAirdrop });
-      const ata = getAssociatedTokenAddressSync(new PublicKey(ORM_MINT), publicKey, false, TOKEN_2022_PROGRAM_ID);
-      const bal = await connection.getTokenAccountBalance(ata, "confirmed").catch(() => null);
-      setOrm(bal ? Number(bal.value.uiAmountString ?? 0) : 0);
+      const accounts = await connection.getParsedTokenAccountsByOwner(publicKey, { mint: new PublicKey(ORM_MINT) });
+      const raw = accounts.value.reduce((sum, x) => sum + BigInt(x.account.data.parsed.info.tokenAmount.amount ?? "0"), 0n);
+      setOrm(raw);
     } catch {
       /* shown as unknown */
     }
@@ -71,12 +61,16 @@ export default function DailyCheckIn() {
     setMsg(null);
     try {
       const wallet = publicKey.toBase58();
-      const message = checkInMessage(wallet, new Date().toISOString());
+      const nonceRes = await fetch(`/api/airdrop/nonce?wallet=${wallet}`, { cache: "no-store", credentials: "same-origin" });
+      const nonceJson = await nonceRes.json();
+      if (!nonceRes.ok || typeof nonceJson.nonce !== "string") throw new Error(nonceJson.error ?? "could not start check-in");
+      const message = checkInMessage(wallet, new Date().toISOString(), nonceJson.nonce);
       const sig = await signMessage(new TextEncoder().encode(message));
       const r = await fetch("/api/airdrop/checkin", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ wallet, message, signature: base58Encode(sig), device: deviceId() }),
+        credentials: "same-origin",
+        body: JSON.stringify({ wallet, message, signature: base58Encode(sig) }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? "check-in failed");
@@ -91,7 +85,8 @@ export default function DailyCheckIn() {
   };
 
   const bonus = state ? Math.min(state.checkedIn ? state.streak : state.streak + 1, 7) * 10 : 10;
-  const holdsEnough = orm !== null && orm >= MIN_HOLDING_ORM;
+  const holdsEnough = orm !== null && orm >= MIN_HOLDING_RAW;
+  const ormLabel = orm === null ? "…" : `${(Number(orm) / 1e6).toLocaleString()} $ORM`;
 
   return (
     <div style={{ maxWidth: 520, margin: "0 auto", fontFamily: "inherit" }}>
@@ -120,18 +115,18 @@ export default function DailyCheckIn() {
           <>
             <p style={{ marginTop: 16 }}>
               Streak <b>{state?.streak ?? 0}</b> day{state?.streak === 1 ? "" : "s"} · bonus +{bonus}% · Balance{" "}
-              {orm === null ? "…" : `${orm.toLocaleString()} $ORM`}
+              {ormLabel}
             </p>
             {state?.inTonightsAirdrop && <p style={{ color: "#27ae60" }}>✓ You're in tonight's 00:00 UTC airdrop.</p>}
             {state?.checkedIn ? (
               <p style={{ color: "#27ae60" }}>✓ Checked in for the {lockedWindow ? "next" : "tonight's"} airdrop ({fmtLocal(payout)}).</p>
             ) : (
-              <button onClick={checkIn} disabled={busy} style={{ padding: "10px 20px", borderRadius: 10, cursor: busy ? "wait" : "pointer" }}>
-                {busy ? "Sign in your wallet…" : "Check in (free)"}
+              <button onClick={checkIn} disabled={busy || !holdsEnough} style={{ padding: "10px 20px", borderRadius: 10, cursor: busy ? "wait" : "pointer" }}>
+                {busy ? "Sign in your wallet…" : holdsEnough ? "Check in (free)" : "Need 1,000 $ORM to check in"}
               </button>
             )}
             {orm !== null && !holdsEnough && (
-              <p style={{ color: "#c0392b" }}>Hold at least {MIN_HOLDING_ORM.toLocaleString()} $ORM to receive the airdrop (check-ins still build your streak).</p>
+              <p style={{ color: "#c0392b" }}>Hold at least {MIN_HOLDING_ORM.toLocaleString()} $ORM to check in.</p>
             )}
           </>
         ) : (
